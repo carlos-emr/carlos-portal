@@ -306,29 +306,48 @@ PLURAL_CATEGORIES: dict[str, tuple[str, ...]] = {
 }
 
 
-def plural_category(locale: str, count: int) -> str:
-    """The CLDR plural category of the whole number `count` in `locale`."""
+def plural_category(locale: str, count: float) -> str:
+    """The CLDR plural category of `count` in `locale`.
+
+    Counts are whole numbers in practice (minutes, seconds, messages); a fraction follows the CLDR
+    rules too, so a locale without that form still renders through the fallback instead of raising.
+    """
     n = abs(count)
+    whole = float(n).is_integer()
     language = locale.split("-", 1)[0]
     if language == "zh":
         return "other"
     if language == "pl":
+        if not whole:
+            return "other"
+        n = int(n)
         if n == 1:
             return "one"
         if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
             return "few"
         return "many"
     if language in ("fr", "pt"):
-        return "one" if n in (0, 1) else "other"
-    return "one" if n == 1 else "other"
+        return "one" if n < 2 else "other"
+    return "one" if whole and n == 1 else "other"
 
 
-def plural_text(text: Mapping[str, str], key: str, count: int, locale: str) -> str:
-    """The `key` text for `count`: `<key>_<category>`, else `<key>_other`.
+# The forms tried when a locale lacks the one its rule names: the English plural first, then the
+# forms a locale has when it has no "other" (Polish), then any form at all.
+PLURAL_FALLBACK_ORDER = ("other", "many", "few", "one", "zero", "two")
+
+
+def plural_text(text: Mapping[str, str], key: str, count: float, locale: str) -> str:
+    """The `key` text for `count`: `<key>_<category>`, else the first other form that exists.
 
     A counted message is one catalog key per plural form, never a word glued to a number. The
-    `_other` fallback is what keeps a half-translated locale rendering: a Polish "few" form not
-    written yet shows the English plural instead of raising KeyError.
+    fallback is what keeps a half-translated locale rendering: a Polish "few" form not written yet
+    shows the English plural instead of raising; a locale with no "other" form (Polish) renders its
+    "many" form for a count its rule cannot place. It never raises: with no form at all, the key
+    itself is returned, so a page still draws.
     """
-    form_key = f"{key}_{plural_category(locale, count)}"
-    return text[form_key] if form_key in text else text[f"{key}_other"]
+    category = plural_category(locale, count)
+    for candidate in (category, *PLURAL_FALLBACK_ORDER):
+        form_key = f"{key}_{candidate}"
+        if form_key in text:
+            return text[form_key]
+    return text.get(key, key)

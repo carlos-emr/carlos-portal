@@ -385,6 +385,34 @@ def test_plural_text_picks_the_form_and_falls_back_to_other() -> None:
     assert plural_text({"count_one": "one"}, "count", 1, "en") == "one"
 
 
+def test_plural_text_never_raises_for_a_locale_without_an_other_form() -> None:
+    """Polish has one/few/many and no "other"; a count its rule cannot place (a fraction) and a
+    count of 0 must still render, and a catalog with no form at all must not raise either."""
+    polish = {
+        "d_one": "{minutes} minuta",
+        "d_few": "{minutes} minuty",
+        "d_many": "{minutes} minut",
+    }
+    assert plural_category("pl", 0) == "many"
+    assert plural_text(polish, "d", 0, "pl") == "{minutes} minut"
+    assert plural_category("pl", 1.5) == "other"
+    assert plural_text(polish, "d", 1.5, "pl") == "{minutes} minut"
+    # With English merged in, as the pages have it, the English plural renders for that fraction.
+    merged = {
+        **portal_text("en"),
+        **{f"booking_slot_duration_{k[2:]}": v for k, v in polish.items()},
+    }
+    assert plural_text(merged, "booking_slot_duration", 1.5, "pl") == "{minutes} minutes"
+    # Fractions in the other languages follow CLDR: French and Portuguese keep "one" below 2.
+    assert plural_category("fr", 1.5) == "one"
+    assert plural_category("pt-BR", 0.5) == "one"
+    assert plural_category("en", 1.5) == "other"
+    assert plural_category("es", 1.5) == "other"
+    # No form at all: the key, never an exception.
+    assert plural_text({}, "d", 1, "en") == "d"
+    assert plural_text({"d": "plain"}, "d", 2, "pl") == "plain"
+
+
 # --------------------------------------------------------------------------------------------
 # Dates
 # --------------------------------------------------------------------------------------------
