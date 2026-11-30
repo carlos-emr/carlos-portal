@@ -1133,14 +1133,89 @@ def portal_admit(outer, row, now, *, recipient_id=RECIPIENT_ID, unsolicited=Fals
     if row is None or row["recipient_id"] != recipient_id or row["request_ref"] != ref:
         return "not_found"
     state = request_state_now(row, now)
-    if state in ("reserved", "submitted") and row["reserved_by"] == outer["message_id"]:
+    mine = row["reserved_by"] == outer["message_id"]
+    if mine and state in ("reserved", "submitted"):
         return "same_record"  # the same send again: a retry is answered, never a second window
+    if mine and state == "open" and row["state"] == "reserved":
+        # The same send retried after its own reservation lapsed (idle) and nobody took the
+        # window: the message row is reused (nothing new is stored) and the reservation is taken
+        # again. If another send took it, or the request ran out, this is the one 404 below.
+        return "same_record"
     if state != "open":
         return "not_found"
     sealed_files = outer["total_size"] - outer["envelope_size"]
     if outer["attachment_count"] > row["max_files"] or sealed_files > row["max_bytes"]:
         return "request_limit"
     return "created"
+
+
+def portal_complete(row, message_id, now):
+    """What the portal does with `complete` for a send, under the request row's lock (the same lock
+    a staff withdrawal and the expiry sweep take, so exactly one of them wins). Returns
+    (answer, new_row): received (the window becomes submitted), complete_again (the same send
+    completing a second time: 200, unchanged) or window_lost.
+
+    `complete` succeeds ONLY while the request is reserved by THIS message and the reservation has
+    not lapsed (`reserved_at` is the time of the last part this send stored). Anything else is
+    `window_lost`: the same 404 as any closed window, the message goes to cancelled and its parts
+    are deleted. A lapsed reservation is lost even if nobody else has taken the window yet, so the
+    answer never depends on a race with another send, and there are never two completed sends for
+    one window."""
+    if row is None:
+        return "window_lost", row
+    if row["state"] == "submitted" and row["reserved_by"] == message_id:
+        return "complete_again", row
+    state = request_state_now(row, now)
+    if state == "reserved" and row["reserved_by"] == message_id:
+        return "received", {**row, "state": "submitted"}
+    return "window_lost", row
+
+
+def portal_withdraw(row, now):
+    """What the portal does when CARLOS withdraws a request, under the same row lock. Returns
+    (answer, new_row): withdrawn, withdrawn_again, already_submitted or nothing_to_do (the
+    request has already run out)."""
+    if row is None:
+        return "not_found", row
+    if row["state"] == "withdrawn":
+        return "withdrawn_again", row
+    if row["state"] == "submitted":
+        return "already_submitted", row
+    if request_state_now(row, now) == "expired":
+        return "nothing_to_do", row
+    return "withdrawn", {**row, "state": "withdrawn"}
+
+
+def portal_step(row, step, now):
+    """One operation on a request row, for the sequence cases: ("create", message_id),
+    ("part", message_id), ("complete", message_id), ("withdraw",) or ("cancel", message_id).
+    Returns (answer, new_row). `part` refreshes the reservation like any stored part."""
+    kind = step[0]
+    if kind == "create":
+        outer = {
+            "request_ref": row["request_ref"],
+            "message_id": step[1],
+            "attachment_count": 1,
+            "total_size": 1_000,
+            "envelope_size": 100,
+        }
+        answer = portal_admit(outer, row, now)
+        if answer in ("created", "same_record") and request_state_now(row, now) != "submitted":
+            return answer, {**row, "state": "reserved", "reserved_by": step[1], "reserved_at": now}
+        return answer, row
+    if kind == "part":
+        if request_state_now(row, now) == "reserved" and row["reserved_by"] == step[1]:
+            return "stored", {**row, "reserved_at": now}
+        return "not_found", row
+    if kind == "complete":
+        return portal_complete(row, step[1], now)
+    if kind == "withdraw":
+        return portal_withdraw(row, now)
+    if kind == "cancel":
+        if request_state_now(row, now) == "reserved" and row["reserved_by"] == step[1]:
+            return "cancelled", {**row, "state": "open", "reserved_by": None, "reserved_at": None}
+        return "cancelled", row
+    raise ValueError(kind)
 
 
 # What the patient sees and what each means. `by` says who can make the claim true: the app, the
@@ -1262,6 +1337,25 @@ RULES = {
         "and which "
         "nothing in this version turns on"
     ),
+    "complete_needs_the_window": (
+        "complete succeeds only while the request is reserved by THIS message and the reservation "
+        "has not lapsed (reserved_at is the time of the last part this send stored); otherwise it "
+        "is the same 404 as any closed window, the message goes to cancelled and its parts are "
+        "deleted. A lapsed reservation is lost even if nobody else has taken the window, so the "
+        "answer never depends on a race, and there are never two completed sends for one window"
+    ),
+    "complete_vs_withdraw": (
+        "complete, a staff withdrawal and the expiry sweep all lock the REQUEST row first, so "
+        "exactly one wins: complete first gives received and the withdrawal then gets 409 "
+        "already_submitted; withdrawal first gives 200 withdrawn and complete then gets the 404 "
+        "(window lost, message cancelled, parts deleted)"
+    ),
+    "create_retry_after_lapse": (
+        "a create retried with the same message_id and the same outer record is always 200 and "
+        "stores nothing new; if its reservation had lapsed and the request is still open the "
+        "reservation is taken again (the only write); if another send took the window, or the "
+        "request ran out, it is the one 404 and the message is cancelled"
+    ),
     "clinic_files_only_what_it_asked": (
         "CARLOS files a message only if the request_ref names a request it issued for that "
         "recipient that is not withdrawn and not already answered by another message; otherwise a "
@@ -1336,13 +1430,14 @@ ROUTES = [
         "PUT",
         "/api/mycarlos/sends/{message_id}/envelope",
         "device assertion; body the sealed envelope",
-        "200, 409 chunk_conflict, 413",
+        "200, 404 (window lost), 409 chunk_conflict, 413",
     ],
     [
         "PUT",
         "/api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}",
-        "device assertion; body one sealed chunk (header X-Chunk-SHA256)",
-        "200, 409 chunk_conflict, 413",
+        "device assertion; body one sealed chunk (header X-Chunk-SHA256); a stored part refreshes "
+        "the reservation",
+        "200, 404 (window lost), 409 chunk_conflict, 413",
     ],
     [
         "GET",
@@ -1354,7 +1449,8 @@ ROUTES = [
         "POST",
         "/api/mycarlos/sends/{message_id}/complete",
         "device assertion; empty body",
-        "200 received; 409 cancelled; 422 chain_mismatch",
+        "200 received; 404 (window lost: same answer as any closed window; the message is "
+        "cancelled); 409 cancelled; 422 chain_mismatch",
     ],
     [
         "POST",
@@ -1433,7 +1529,19 @@ IDEMPOTENCY = [
         201,
         "created; the request is reserved",
     ],
-    ["create", "same outer record, byte for byte", 200, "nothing written"],
+    [
+        "create",
+        "same outer record, byte for byte",
+        200,
+        "nothing new stored; if its reservation had lapsed and the request is still open, the "
+        "reservation is taken again",
+    ],
+    [
+        "create",
+        "same outer record again, after another send took the window or the request ran out",
+        404,
+        "the one closed-window answer; the message is cancelled and its parts deleted",
+    ],
     [
         "create",
         "a request_ref that is unknown, another account's, used, withdrawn, expired or reserved "
@@ -1469,6 +1577,13 @@ IDEMPOTENCY = [
     ["envelope or chunk", "different bytes for the same place", 409, "chunk_conflict"],
     ["complete", "all parts present, chain matches", 200, "state received; request submitted"],
     ["complete", "again, once received", 200, "unchanged"],
+    [
+        "complete",
+        "the request was withdrawn, expired, idle-released or taken by another send meanwhile",
+        404,
+        "the one closed-window answer; the message is cancelled and its parts deleted; "
+        "never a second completed send for the window",
+    ],
     ["complete", "a part missing, or a hash that does not chain", 422, "chain_mismatch"],
     ["complete", "after a cancel", 409, "cancelled"],
     [
@@ -1530,9 +1645,15 @@ IDEMPOTENCY = [
     ["request withdraw", "the same request again", 200, "nothing written"],
     [
         "request withdraw",
-        "a request already submitted",
+        "a request already submitted (including one whose complete won the lock first)",
         409,
         "already_submitted; the message goes on to the clinic's system",
+    ],
+    [
+        "request withdraw",
+        "a request that has already run out",
+        200,
+        "nothing to withdraw; unchanged",
     ],
 ]
 
@@ -2299,12 +2420,161 @@ def build():
         unsolicited=True,
         mutate=lambda o: o.update(request_ref=None),
     )
+    lapsed = {"state": "reserved", "reserved_at": admit_now - 3601}
+    admission_case(
+        "the same send retried after its reservation lapsed, the request still open",
+        request_row(reserved_by=MESSAGE_ID, **lapsed),
+    )
+    admission_case(
+        "the same send retried after another send took the window",
+        request_row(reserved_by=OTHER_MESSAGE_ID, **reserved_recently),
+    )
+    admission_case(
+        "the same send retried after its reservation lapsed and the request ran out",
+        request_row(reserved_by=MESSAGE_ID, expires_at=admit_now - 1, **lapsed),
+    )
+
+    # --- complete cases: what the portal does with `complete`, under the request row's lock.
+    complete_cases = []
+
+    def complete_case(name, row, message_id=MESSAGE_ID, at=admit_now):
+        answer, after = portal_complete(row, message_id, at)
+        complete_cases.append(
+            {
+                "name": name,
+                "now": at,
+                "message_id": message_id,
+                "row": row,
+                "expect": answer,
+                "request_state_after": None if after is None else after["state"],
+            }
+        )
+
+    complete_case("reserved by this send", request_row(reserved_by=MESSAGE_ID, **reserved_recently))
+    complete_case(
+        "the last part arrived exactly an hour ago",
+        request_row(reserved_by=MESSAGE_ID, state="reserved", reserved_at=admit_now - 3600),
+    )
+    complete_case(
+        "complete again, once the window is submitted by this send",
+        request_row(state="submitted", reserved_by=MESSAGE_ID, reserved_at=admit_now - 600),
+    )
+    complete_case(
+        "the clinic withdrew the request during the upload",
+        request_row(state="withdrawn", reserved_by=MESSAGE_ID, reserved_at=admit_now - 600),
+    )
+    complete_case(
+        "the reservation lapsed and nobody took the window",
+        request_row(reserved_by=MESSAGE_ID, **lapsed),
+    )
+    complete_case(
+        "the reservation lapsed and another send took the window",
+        request_row(reserved_by=OTHER_MESSAGE_ID, **reserved_recently),
+    )
+    complete_case(
+        "the window was submitted by another send",
+        request_row(state="submitted", reserved_by=OTHER_MESSAGE_ID, reserved_at=admit_now - 60),
+    )
+    complete_case("no such request", None)
+
+    # --- withdraw cases (CARLOS staff, under the same lock).
+    withdraw_cases = []
+
+    def withdraw_case(name, row, at=admit_now):
+        answer, after = portal_withdraw(row, at)
+        withdraw_cases.append(
+            {
+                "name": name,
+                "now": at,
+                "row": row,
+                "expect": answer,
+                "request_state_after": None if after is None else after["state"],
+            }
+        )
+
+    withdraw_case("an open request", request_row())
+    withdraw_case(
+        "a request reserved by a send", request_row(reserved_by=MESSAGE_ID, **reserved_recently)
+    )
+    withdraw_case("a request already withdrawn", request_row(state="withdrawn"))
+    withdraw_case(
+        "a request already submitted",
+        request_row(state="submitted", reserved_by=MESSAGE_ID, reserved_at=admit_now - 600),
+    )
+    withdraw_case("a request that has run out", request_row(expires_at=admit_now - 1))
+    withdraw_case("no such request", None)
+
+    # --- sequences: the portal's answers when operations race for one window. Each sequence is
+    # applied one operation at a time (the request row's lock makes them a total order).
+    sequence_cases = []
+
+    def sequence_case(name, steps, start=None):
+        row = start if start is not None else request_row()
+        clock = admit_now
+        trace = []
+        for step in steps:
+            if step[0] == "tick":
+                clock += step[1]
+                trace.append(["tick", step[1]])
+                continue
+            answer, row = portal_step(row, step, clock)
+            trace.append([list(step), answer])
+        sequence_cases.append(
+            {
+                "name": name,
+                "steps": [list(s) for s in steps],
+                "trace": trace,
+                "final_state": row["state"],
+            }
+        )
+
+    a, b = MESSAGE_ID, OTHER_MESSAGE_ID
+    sequence_case(
+        "complete wins the lock, then the withdrawal",
+        [("create", a), ("complete", a), ("withdraw",)],
+    )
+    sequence_case(
+        "the withdrawal wins the lock, then complete",
+        [("create", a), ("withdraw",), ("complete", a)],
+    )
+    sequence_case(
+        "an idle send loses the window to a second send, which completes; the first then completes",
+        [("create", a), ("tick", 3601), ("create", b), ("complete", b), ("complete", a)],
+    )
+    sequence_case(
+        "a send retries its create after the lapse and then completes",
+        [("create", a), ("tick", 3601), ("create", a), ("complete", a)],
+    )
+    sequence_case(
+        "a retried create after another send took the window, then its complete",
+        [("create", a), ("tick", 3601), ("create", b), ("create", a), ("complete", a)],
+    )
+    sequence_case(
+        "a cancel reopens the window for a second send",
+        [("create", a), ("cancel", a), ("create", b), ("complete", b)],
+    )
+    sequence_case(
+        "a part keeps the reservation alive past an hour",
+        [("create", a), ("tick", 3000), ("part", a), ("tick", 3000), ("complete", a)],
+    )
+    sequence_case(
+        "a second complete after the first is unchanged",
+        [("create", a), ("complete", a), ("complete", a), ("create", b)],
+    )
     answers = {
         "created": [201, {"state": "queued"}],
         "same_record": [200, {"state": "queued"}],
         "not_found": [404, {"code": "not_found"}],
         "request_required": [422, {"code": "request_required"}],
         "request_limit": [422, {"code": "request_limit"}],
+        # complete and withdraw (the same closed-window answer, so nothing tells the cases apart)
+        "received": [200, {"state": "received"}],
+        "complete_again": [200, {"state": "received"}],
+        "window_lost": [404, {"code": "not_found"}],
+        "withdrawn": [200, {"state": "withdrawn"}],
+        "withdrawn_again": [200, {"state": "withdrawn"}],
+        "already_submitted": [409, {"code": "already_submitted"}],
+        "nothing_to_do": [200, {"state": "expired"}],
     }
 
     # --- the signing inputs: exactly the bytes a signature covers.
@@ -2551,6 +2821,9 @@ def build():
         "compact_cases": compact_cases,
         "request_cases": request_cases,
         "admission_cases": admission_cases,
+        "complete_cases": complete_cases,
+        "withdraw_cases": withdraw_cases,
+        "sequence_cases": sequence_cases,
         "outer_cases": outer_cases,
         "envelope_cases": envelope_cases,
         "pair_cases": pair_cases,

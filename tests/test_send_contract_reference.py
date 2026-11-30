@@ -22,6 +22,7 @@ check the one end-to-end vector and the properties the document claims.
 
 import hashlib
 import importlib.util
+import itertools
 import json
 import re
 from pathlib import Path
@@ -518,3 +519,89 @@ def test_every_request_rule_is_pinned_in_the_fixture_and_the_document_agrees_wit
     # A request can ask for no more than a message can hold.
     assert reference.check_request(reference.request_object(max_files=11)) == "bad_limit"
     assert reference.check_request(reference.request_object(max_files=10)) is None
+
+
+def test_complete_and_withdraw_follow_the_reference_and_a_lost_window_is_the_closed_answer():
+    for case in FIXTURE["complete_cases"]:
+        answer, _after = reference.portal_complete(case["row"], case["message_id"], case["now"])
+        assert answer == case["expect"], case["name"]
+    for case in FIXTURE["withdraw_cases"]:
+        answer, _after = reference.portal_withdraw(case["row"], case["now"])
+        assert answer == case["expect"], case["name"]
+    answers = FIXTURE["admission_answers"]
+    # A lost window on complete is the SAME answer and body as any closed window on create.
+    assert answers["window_lost"] == answers["not_found"] == [404, {"code": "not_found"}]
+    by_name = {case["name"]: case for case in FIXTURE["complete_cases"]}
+    for name in (
+        "the clinic withdrew the request during the upload",
+        "the reservation lapsed and nobody took the window",
+        "the reservation lapsed and another send took the window",
+        "the window was submitted by another send",
+    ):
+        assert by_name[name]["expect"] == "window_lost", name
+    assert by_name["the last part arrived exactly an hour ago"]["expect"] == "received"
+    sequences = {case["name"]: case for case in FIXTURE["sequence_cases"]}
+    wins = sequences["complete wins the lock, then the withdrawal"]
+    assert [t[1] for t in wins["trace"]] == ["created", "received", "already_submitted"]
+    assert wins["final_state"] == "submitted"
+    loses = sequences["the withdrawal wins the lock, then complete"]
+    assert [t[1] for t in loses["trace"]] == ["created", "withdrawn", "window_lost"]
+    assert loses["final_state"] == "withdrawn"
+    admissions_by_name = admissions()
+    assert (
+        admissions_by_name[
+            "the same send retried after its reservation lapsed, the request still open"
+        ]["expect"]
+        == "same_record"
+    )
+    for name in (
+        "the same send retried after another send took the window",
+        "the same send retried after its reservation lapsed and the request ran out",
+    ):
+        assert admissions_by_name[name]["expect"] == "not_found", name
+
+
+def test_there_are_never_two_completed_sends_for_one_window_in_any_order_of_events():
+    steps = [
+        ("create", reference.MESSAGE_ID),
+        ("create", reference.OTHER_MESSAGE_ID),
+        ("part", reference.MESSAGE_ID),
+        ("part", reference.OTHER_MESSAGE_ID),
+        ("complete", reference.MESSAGE_ID),
+        ("complete", reference.OTHER_MESSAGE_ID),
+        ("cancel", reference.MESSAGE_ID),
+        ("withdraw",),
+        ("tick", 3601),
+    ]
+    start = {
+        "request_ref": reference.REQUEST_REF,
+        "recipient_id": reference.RECIPIENT_ID,
+        "created_at": reference.REQUEST_CREATED_AT,
+        "expires_at": reference.REQUEST_EXPIRES_AT,
+        "max_files": 3,
+        "max_bytes": 40 * reference.MIB,
+        "state": "open",
+        "reserved_by": None,
+        "reserved_at": None,
+    }
+    checked = 0
+    for length in range(1, 6):
+        for sequence in itertools.product(steps, repeat=length):
+            row, clock = dict(start), reference.CREATED_AT + 60
+            completed, withdrawn_before = set(), False
+            for step in sequence:
+                if step[0] == "tick":
+                    clock += step[1]
+                    continue
+                answer, row = reference.portal_step(row, step, clock)
+                if step[0] == "withdraw" and answer == "withdrawn":
+                    withdrawn_before = True
+                if step[0] == "complete" and answer == "received":
+                    completed.add(step[1])
+                    # A window the clinic withdrew first is never completed afterwards.
+                    assert not withdrawn_before, sequence
+            assert len(completed) <= 1, sequence
+            if completed:
+                assert row["state"] == "submitted" and row["reserved_by"] in completed, sequence
+            checked += 1
+    assert checked == sum(len(steps) ** n for n in range(1, 6))  # every order up to five events

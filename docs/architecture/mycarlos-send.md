@@ -15,7 +15,8 @@ keys, no randomness).
 **Written:** 2026-11-23, revised the same day after the design review (nine must-fixes). **Revised
 2026-11-30: the request-only window** (Ben: "yes, update 103 with the request-only window"): a patient
 sends **only in answer to an upload request the clinic made** (see "Upload requests: the clinic asks
-first"); the three open decisions this adds are marked **Proposed, Ben to confirm** (Q5, Q13, Q14).
+first"); it adds the open decisions Q13 and Q14 and keeps Q5 (the scanner) open, all three marked
+**Proposed, Ben to confirm**.
 **Design background:** `/root/supervisor/for-ben/mycarlos-282-send-to-clinic-design-20261123.md` and
 `/root/supervisor/for-ben/patient-to-clinic-sending-20261130.md` (what exists today, and the sketch of the
 request window).
@@ -133,23 +134,41 @@ crashed app cannot hold a window shut.
 2. **The window closes on submit, on expiry or when the clinic withdraws it.** The first accepted `create`
    against an `open` request reserves it in the same transaction that stores the outer record; `complete`
    turns the reservation into `submitted`; `cancel` before `complete`, or an idle reservation, opens it
-   again; withdrawal ends it (an upload under way then fails at `complete` like any closed window).
-3. **A closed window answers 404 and says nothing else.** A `create` against a request that is unknown,
+   again; withdrawal ends it. The reservation's clock is **`reserved_at`, the time of the last part this
+   send stored** (every accepted part, and the `create`, refresh it).
+3. **`complete` needs the window.** It succeeds **only while the request is reserved by this message and
+   the reservation has not lapsed**. In every other case (the clinic withdrew the request, the reservation
+   went idle for more than `reservation_idle_seconds`, another send took the window, or another send already
+   submitted it) the answer is **the same 404 as any closed window**, the message goes to `cancelled` and its
+   parts are deleted. **A lapsed reservation is lost even if nobody has taken the window yet**, so the answer
+   never depends on a race with another send, and **there are never two completed sends for one window** (the
+   reference proves it over every order of up to five events). A part stored after the reservation lapsed gets
+   the same 404. `complete` again by the send that already completed is `200`, unchanged.
+4. **`complete`, a staff withdrawal and the expiry sweep take the request row's lock first**, so exactly one
+   wins, in the order they get the lock. If `complete` wins, the request is `submitted`, the send goes on to
+   the clinic's system and the withdrawal gets `409 already_submitted`. If the withdrawal wins, the request
+   is `withdrawn` and `complete` gets the 404 above (message cancelled, parts deleted). If the sweep wins,
+   an unused request is `expired`; a reserved request is never expired under its upload.
+5. **A `create` retried by the same send** (same `message_id`, same outer record) is always `200` and stores
+   nothing new. If its reservation had lapsed and the request is still `open`, the retry **takes the
+   reservation again** (the message row is reused; that is the only write). If another send took the window
+   or the request ran out, it is the one 404 and the message is cancelled.
+6. **A closed window answers 404 and says nothing else.** A `create` against a request that is unknown,
    another account's, used, withdrawn, expired or reserved by another send gets **one answer, 404, with the
    same body for all of them**, so a refusal never tells whether the request ever existed. (Two answers do
    say something, and only for a live request of the device's own account, which the device already knows:
    `422 request_limit` when the send has more files or more sealed bytes than the request allows, and the
    `200` for the **same** send retried, which is the idempotency rule, not a second window.)
-4. **`request_ref: null` is refused** (`422 request_required`) unless the clinic's capabilities say
+7. **`request_ref: null` is refused** (`422 request_required`) unless the clinic's capabilities say
    `unsolicited_send`. That capability **defaults to false, and this version defines no way to turn it on**
    (Q13: proposed, Ben to confirm). It exists so that a later, separately approved decision does not
    need a new object shape.
-5. **CARLOS files only what it asked for**, whatever the portal checked: a message whose `request_ref` is not
+8. **CARLOS files only what it asked for**, whatever the portal checked: a message whose `request_ref` is not
    one CARLOS issued for that recipient, that is withdrawn, or that another message already answered, is
    refused with a signed `refused` (`no_such_request`, `request_closed`; `request_required` for a null;
    `request_limit_exceeded` for a message over the request's files or bytes). A dishonest portal can skip
    its own checks; it cannot make CARLOS file an unsolicited message.
-6. **Single use is per request, not per patient.** A second request is a new `request_ref`; CARLOS decides
+9. **Single use is per request, not per patient.** A second request is a new `request_ref`; CARLOS decides
    how many open requests one patient may have (proposed: one open request per patient and kind).
 
 **What the patient sees.** The request card (who asked, what, why, until when, how many files), a Send step
@@ -251,7 +270,8 @@ revocation channel** for a device that has not seen a revocation.
 | Request | Case | Answer | Effect |
 |---|---|---|---|
 | create | first request, against a live `request_ref` | 201 | created; the request is reserved |
-| create | same outer record, byte for byte | 200 | nothing written |
+| create | same outer record, byte for byte | 200 | nothing new stored; if its reservation had lapsed and the request is still `open`, the reservation is taken again (the only write) |
+| create | same outer record again, after another send took the window or the request ran out | 404 | the one closed-window answer; the message is cancelled and its parts deleted |
 | create | a `request_ref` that is unknown, another account's, used, withdrawn, expired or reserved by another send | 404 | the same answer and body for all of them: it says nothing about whether the request exists |
 | create | `request_ref` null while `unsolicited_send` is false | 422 `request_required` | refused |
 | create | more files, or more sealed bytes, than the live request allows | 422 `request_limit` | refused |
@@ -265,6 +285,7 @@ revocation channel** for a device that has not seen a revocation.
 | envelope or chunk | different bytes for the same place | 409 `chunk_conflict` | nothing changed |
 | complete | all parts present, chain matches | 200 `received` | state `received`; the request becomes `submitted` |
 | complete | again, once received | 200 | unchanged |
+| complete | the request was withdrawn, expired, idle-released or taken by another send meanwhile | 404 | the one closed-window answer; the message is cancelled and its parts deleted; never a second completed send for the window |
 | complete | a part missing, or a hash that does not chain | 422 `chain_mismatch` | unchanged |
 | complete | after a cancel | 409 `cancelled` | unchanged |
 | cancel | before complete | 200 | everything deleted, state `cancelled`; the request is `open` again |
@@ -282,7 +303,8 @@ revocation channel** for a device that has not seen a revocation.
 | request create (CARLOS staff) | a different body for the same `request_ref` | 409 `request_conflict` | nothing changed |
 | request withdraw | an open or reserved request | 200 | `withdrawn` |
 | request withdraw | the same request again | 200 | nothing written |
-| request withdraw | a request already submitted | 409 `already_submitted` | the message goes on to the clinic's system |
+| request withdraw | a request already submitted (including one whose `complete` won the lock first) | 409 `already_submitted` | the message goes on to the clinic's system |
+| request withdraw | a request that has already run out | 200 | nothing to withdraw; unchanged |
 
 Concurrent **cancel and complete** are ordered by one row lock on the message: the first wins; the
 other gets the 409 above.
@@ -442,10 +464,10 @@ with the bounded reader.
 |---|---|---|
 | `GET /api/mycarlos/send-capabilities` | what the clinic can receive (below) | 200; 404 when not enabled |
 | `POST /api/mycarlos/sends` | create: the outer record, naming a live `request_ref` | 201, 200, **404 (no live request: one answer for every closed window)**, 409, 410, 422 (including `request_required`, `request_limit`) |
-| `PUT /api/mycarlos/sends/{message_id}/envelope` | the sealed envelope | 200, 409, 413 |
-| `PUT /api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}` | one sealed chunk (`X-Chunk-SHA256`) | 200, 409, 413 |
+| `PUT /api/mycarlos/sends/{message_id}/envelope` | the sealed envelope | 200, 404 (window lost), 409, 413 |
+| `PUT /api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}` | one sealed chunk (`X-Chunk-SHA256`); each stored part refreshes the reservation | 200, 404 (window lost), 409, 413 |
 | `GET /api/mycarlos/sends/{message_id}` | state, and each part held with its SHA-256 | 200; 404 |
-| `POST /api/mycarlos/sends/{message_id}/complete` | verify and close the upload | 200; 409; 422 |
+| `POST /api/mycarlos/sends/{message_id}/complete` | verify and close the upload, **only while the request is reserved by this message** | 200; **404 (window lost: the closed-window answer; the message is cancelled)**; 409; 422 |
 | `POST /api/mycarlos/sends/{message_id}/cancel` | cancel, **only before complete** | 200; 409 `use_recall` |
 | `POST /api/mycarlos/sends/{message_id}/recall` | the device-signed recall (compact) | 200 `recall_requested`; 409 |
 | `GET /api/mycarlos/sends` | list states (`?after&limit`, at most 50) | 200 |
@@ -468,7 +490,9 @@ CARLOS right `_portal.upload_request` can obtain)**, the payment-request and boo
 | `POST /internal/carlos/upload-requests/{request_ref}/withdraw` | withdraw an open or reserved request | 200, 409 `already_submitted`, 404 |
 
 **Internal routes (CARLOS only; job `upload-sync`; the single permission `portal.upload_request.collect`)**,
-the sign-up claim and result pattern:
+the sign-up claim and result pattern. (The `portal.upload_request.*` names follow the payment-request
+pattern, `portal.payment.*`, because the permission belongs to the request feature; they are intentionally
+not under `portal.mycarlos.delivery.*`, which is the clinic-to-patient delivery family.)
 
 | Method and path | Purpose | Answers |
 |---|---|---|
@@ -660,11 +684,11 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 | S-14 | **Key substitution by the portal** | the inbox key is named only by a signed statement checked against the pinned clinic keys | `inbox_key_cases`; a test with a forged statement |
 | S-15 | **Nonce reuse after a crash** | the content key is never persisted; a restart is a new message and a new key | the interrupted-send rule |
 | S-16 | **Existence oracle across devices** | ids scoped to the device; the same 404 for another's or none | the idempotency rows |
+| S-17 | **A dishonest portal lowers limits or hides the feature** | a denial of service only; capabilities carry no key and no secret | stated residual |
 | S-18 | **Inbox-key rollback or replay** | per-link high-water serial, equal-serial revoked wins, 30-day statements, `key_revoked` refusal | `inbox_key_cases` |
 | S-19 | **Recall that lands before the claim, or about another message** | stored recall keyed by (device, message_id, chain_head), portal withholds from claim, binding check | `recall_binding_cases` |
-| S-17 | **A dishonest portal lowers limits or hides the feature** | a denial of service only; capabilities carry no key and no secret | stated residual |
 | S-20 | **An unsolicited upload** (a patient or the portal sends what the clinic never asked for) | every send names a live `request_ref` (portal check); `unsolicited_send` false by default; **CARLOS files only a request it issued** and answers a signed `refused`, so a portal that skips its checks still cannot get a message filed | `request_required`, `no_such_request` cases; the admission cases |
-| S-21 | **Replay or reuse of a closed window** | single use: reserved at create, `submitted` at complete; closed on expiry or withdrawal; CARLOS marks the request answered in the same transaction that files the message | the admission cases; the idempotency rows |
+| S-21 | **Replay or reuse of a closed window, or two completed sends for one window** | single use: reserved at create, `submitted` at complete, and `complete` needs the live reservation of this message; `complete`, withdrawal and expiry take the request row's lock; closed on expiry or withdrawal; CARLOS marks the request answered in the same transaction that files the message | the admission, complete, withdraw and sequence cases; the property test over every order of up to five events |
 | S-22 | **A closed window shows whether the request ever existed** | one 404 with one body for every closed, used, unknown, other-account or reserved-by-another case | `not_found` admission cases |
 | S-23 | **A forged request** ("your clinic asks you to send ...") from a dishonest portal | the request is clinic-signed (ES256, own domain), checked against the pinned keys, and the app shows nothing that fails; it is sealed to the device so the portal cannot read or alter the words | `request_cases`; the signing-domain test |
 | S-24 | **Request words leak** | sealed to the device, never in the portal's record or any log; the portal learns only the opaque fields | `portal_does_not_learn` |
