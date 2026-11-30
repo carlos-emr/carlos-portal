@@ -355,7 +355,10 @@ function appearancePage({ initial = 'system', answers = [] } = {}) {
       HTMLSelectElement: class extends HTMLElement {},
       fetch: (url, options) => {
         requests.push({ url, options, body: String(options.body) });
-        const reply = replies.shift() ?? { ok: true };
+        const reply = {
+          headers: { get: () => 'application/json' },
+          ...(replies.shift() ?? { ok: true }),
+        };
         return reply.reject ? Promise.reject(new Error('offline')) : Promise.resolve(reply);
       },
     },
@@ -398,7 +401,12 @@ test('System removes the theme attribute and lets the device decide again', asyn
 });
 
 test('a choice that could not be saved goes back to the stored one and says so', async () => {
-  for (const reply of [{ ok: false }, { reject: true }]) {
+  for (const reply of [
+    { ok: false },
+    { reject: true },
+    { ok: true, redirected: true },
+    { ok: true, headers: { get: () => 'text/html; charset=utf-8' } },
+  ]) {
     const page = appearancePage({ initial: 'light', answers: [reply] });
     await page.choose('high-contrast');
     assert.equal(page.attributes['data-theme'], 'light');
@@ -417,6 +425,15 @@ test('quick clicks are saved one after another and end on the last choice', asyn
     ['theme=light&csrf_token=FAKE-csrf-token', 'theme=dark&csrf_token=FAKE-csrf-token'],
   );
   assert.equal(page.attributes['data-theme'], 'dark');
+});
+
+test('a failed first save does not put the old look back over a later click', async () => {
+  const page = appearancePage({ initial: 'system', answers: [{ ok: false }, { ok: true }] });
+  const first = page.choose('light');
+  const second = page.choose('dark');
+  await Promise.all([first, second]);
+  assert.equal(page.attributes['data-theme'], 'dark');
+  assert.equal(page.radios.find((r) => r.checked).value, 'dark');
 });
 
 test('a page with no appearance form is left alone', () => {

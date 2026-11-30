@@ -380,7 +380,8 @@ def test_saving_needs_the_csrf_token_and_a_signed_in_session() -> None:
 
 def test_an_unknown_status_shows_no_notice() -> None:
     client, _ = signed_in_client()
-    # The words are also in the form's data-saved-text (for the script), so look for the notice itself.
+    # The words are also in the form's data-saved-text (for the script), so look for the
+    # notice itself.
     notice = '<p class="form-notice" role="status">Preferences saved.</p>'
     assert notice not in client.get("/portal/preferences?status=other").text
     assert notice in client.get("/portal/preferences?status=saved").text

@@ -604,12 +604,14 @@ const setupAppearanceForm = () => {
   // What the server holds. Saves go one after another, so quick clicks end on the last choice.
   let storedTheme = checkedTheme();
   let saving = Promise.resolve();
+  let latest = 0;
   form.addEventListener("change", (event) => {
     const radio = event.target;
     if (!(radio instanceof HTMLInputElement) || radio.name !== "theme") {
       return;
     }
     const theme = radio.value;
+    const mine = ++latest;
     applyAppearance(theme);
     const tokenField = form.querySelector('input[name="csrf_token"]');
     const body = new URLSearchParams({
@@ -627,13 +629,20 @@ const setupAppearanceForm = () => {
         body,
       })
         .then((response) => {
-          if (!response.ok) {
+          // A redirect (the session ended: sign-in page) or a page that is not JSON is no save.
+          const type = response.headers ? response.headers.get("Content-Type") || "" : "";
+          if (!response.ok || response.redirected || !type.includes("json")) {
             throw new Error("not saved");
           }
           storedTheme = theme;
           announce(form.dataset.savedText || "");
         })
         .catch(() => {
+          if (mine !== latest) {
+            // A later click is still to be saved; it sets the look, so a failed earlier save
+            // must not put the old one back over it.
+            return;
+          }
           applyAppearance(storedTheme);
           const previous = form.querySelector(`input[name="theme"][value="${storedTheme}"]`);
           if (previous instanceof HTMLInputElement) {
