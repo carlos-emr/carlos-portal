@@ -156,7 +156,8 @@ crashed app cannot hold a window shut.
 5. **A `create` retried by the same send** (same `message_id`, same outer record) is always `200` and stores
    nothing new. If its reservation had lapsed and the request is still `open`, the retry **takes the
    reservation again** (the message row is reused; that is the only write). If another send took the window
-   or the request ran out, it is the one 404 and the message is cancelled.
+   or the request ran out, it is the one 404 and the message is cancelled: that first retry is the 404, and
+   the message is then a tombstone, so any later retry for the same id is `410 gone`.
 6. **A closed window answers 404 and says nothing else.** A `create` against a request that is unknown,
    another account's, used, withdrawn, expired or reserved by another send gets **one answer, 404, with the
    same body for all of them**, so a refusal never tells whether the request ever existed. (Two answers do
