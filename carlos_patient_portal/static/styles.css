@@ -628,6 +628,19 @@ h2 {
   line-height: 1.4;
 }
 
+/* The idle warning's buttons side by side: Stay signed in, then Logout to its right. They wrap onto
+   two lines only when the screen is too narrow for both (large text on a small phone). */
+.portal-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.portal-modal-actions form {
+  margin: 0;
+}
+
 .form-error {
   margin: 0;
   padding: 8px 10px;

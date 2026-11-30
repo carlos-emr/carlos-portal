@@ -89,6 +89,11 @@ def test_the_dashboard_carries_its_idle_numbers_keepalive_and_warning():
     assert 'role="alertdialog"' in page
     assert text["idle_warning_title"] in page
     assert text["idle_stay_signed_in"] in page
+    # Stay signed in comes first in the markup (first focus, the default, and the left button);
+    # Logout follows it in the same row, so it sits to its right.
+    dialog = page[page.index('id="portal-idle-warning"'):]
+    actions = dialog[dialog.index('class="portal-modal-actions"'):]
+    assert actions.index("data-idle-stay") < actions.index('action="http://testserver/portal/logout"')
     # The warning's words carry the placeholder the script fills; nothing is filled in here.
     assert 'data-idle-body-template="' in page and "{seconds}" in page
 

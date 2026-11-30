@@ -630,11 +630,14 @@
     >
       <h2 id="portal-idle-title">{{ text.idle_warning_title }}</h2>
       <p id="portal-idle-body"></p>
-      <button class="primary-action" type="button" data-idle-stay>{{ text.idle_stay_signed_in }}</button>
-      <form method="post" action="{{ url_for('portal_logout') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button class="secondary-action" type="submit">{{ text.logout }}</button>
-      </form>
+      {# Stay signed in first (it takes the first focus and is the default); Logout beside it, to its right. #}
+      <div class="portal-modal-actions">
+        <button class="primary-action" type="button" data-idle-stay>{{ text.idle_stay_signed_in }}</button>
+        <form method="post" action="{{ url_for('portal_logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="secondary-action" type="submit">{{ text.logout }}</button>
+        </form>
+      </div>
     </section>
   </div>
 </body>
