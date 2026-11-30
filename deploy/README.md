@@ -44,6 +44,86 @@ environment and Compose defaults trust only that address. If `PORTAL_DOCKER_SUBN
 deployment. Compose supplies the same value to Uvicorn and the application's trust policy; wildcard
 or multi-address proxy trust is rejected.
 
+## Getting the HTTPS certificate
+
+The portal must be served over HTTPS with a certificate that browsers and myCarlos trust. A
+self-signed certificate does not work: patients' browsers warn, and myCarlos refuses the connection.
+The steps below use the example hostname `portal.example.ca`; replace it everywhere with your own.
+
+1. **A domain name and its DNS record.** Choose the hostname patients will use (for example
+   `portal.example.ca`, a name under a domain the clinic controls). Create an `A` record (and an `AAAA`
+   record if the host has an IPv6 address) pointing it at the host that runs nginx, and wait for it to
+   resolve (`dig +short portal.example.ca`). Ports 80 and 443 must be reachable from the internet:
+   Let's Encrypt checks control of the name over port 80, now and at every renewal, even though
+   patients only use 443.
+2. **Put the hostname into the nginx file.** In your copy of `carlos_patient_portal/deploy/nginx.conf`,
+   replace `portal.example.invalid` in every `server_name` and in the redirect (the supplied file uses
+   an `.invalid` name on purpose, so it cannot be mistaken for a real one), and enable the file. Run
+   `sudo nginx -t` and reload nginx.
+3. **A free Let's Encrypt certificate with certbot's nginx plugin.** Install certbot and its nginx
+   plugin from your operating system's packages (or from certbot's own instructions), then run:
+
+   ```bash
+   sudo certbot --nginx -d portal.example.ca
+   ```
+
+   Certbot finds the `server` blocks for that name, obtains the certificate and replaces the
+   `ssl_certificate` and `ssl_certificate_key` paths in `nginx.conf` with
+   `/etc/letsencrypt/live/portal.example.ca/fullchain.pem` and `.../privkey.pem`. Review what it
+   changed (`git diff`, or compare with the supplied file) and keep the supplied `ssl_protocols`,
+   `ssl_ciphers`, `ssl_session_*` and logging settings: if certbot adds an `include` of its own TLS
+   options, the portal's stricter lines must still win. Then run `sudo nginx -t` and reload nginx. If
+   you would rather not have certbot edit the file, use `sudo certbot certonly --nginx -d
+   portal.example.ca` and set the two paths yourself.
+4. **Automatic renewal.** Certificates last 90 days. The certbot package installs a systemd timer
+   that tries to renew twice a day and renews when 30 days or fewer remain, and its nginx plugin
+   reloads nginx afterwards. Check that the timer exists, and that renewal works, now and not on
+   the last day:
+
+   ```bash
+   systemctl list-timers | grep certbot
+   sudo certbot renew --dry-run
+   ```
+
+   A package without a timer (some minimal images) needs a cron or systemd timer you write
+   yourself running `certbot renew`. Do not count on expiry reminder emails from Let's Encrypt:
+   they are no longer sent, so monitor the date yourself (next step).
+5. **Verify the live certificate, its chain and its expiry date.** From any machine, not the
+   server itself:
+
+   ```bash
+   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca -verify_return_error 2>&1 | grep -E "Verify return code|subject=|issuer="
+   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca 2>/dev/null | openssl x509 -noout -subject -issuer -dates
+   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca 2>/dev/null | openssl x509 -noout -checkend 1209600 && echo "valid for at least 14 more days"
+   ```
+
+   The first shows `Verify return code: 0 (ok)`, which means the full chain (your certificate plus
+   the intermediate the server sends) leads to a root the client trusts. The second shows the name,
+   the issuer and the `notAfter` expiry date. The third fails when fewer than 14 days remain; run it
+   from a scheduled monitor and alert on it. On the server, `sudo certbot certificates` lists every
+   certificate and its expiry.
+
+**What breaks if the certificate expires or is wrong.** Browsers show a full-page warning on the
+sign-in pages, and patients cannot reasonably continue. myCarlos treats the portal as unreachable:
+linking a device and checking documents fail with "The portal request could not be completed. Check
+your connection and device clock, then try again." (the message does not say the certificate is the
+cause, so an expiry looks like an outage to the patient). The server-to-server calls from CARLOS also
+stop. Treat an expired certificate as an incident, and check the date before blaming the network.
+
+**Alternatives.** If the clinic's hosting already provides it, a managed certificate works equally
+well: a cloud load balancer's managed certificate (for example from the provider's certificate
+service) or Cloudflare. Only the source of the certificate changes. Keep an edge that applies the
+rules in the supplied `nginx.conf` (the access-log format that keeps request targets out of the log,
+the limits on the CARLOS source addresses, the TLS floor) and keep the trusted-proxy settings above
+consistent with the real proxy address. A CDN or load balancer that terminates TLS sees patient
+traffic in clear text, so record that third party in the per-clinic evidence in
+[`REAL_DATA_READINESS.md`](REAL_DATA_READINESS.md) before introducing patient information.
+
+**Development only.** myCarlos debug builds can trust a bundled FAKE test root so they can talk to
+a local test portal. That root, and any certificate made from it, is for development and tests only.
+Never install it on a production host, never use a certificate it issued in production, and never
+ask patients to trust it; a release build of myCarlos does not trust it at all.
+
 ## Prepare one clinic
 
 Copy the five examples and restrict access before adding credentials:
