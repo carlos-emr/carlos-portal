@@ -63,9 +63,8 @@ The steps below use the example hostname `portal.example.ca`; replace it everywh
    `ssl_certificate_key` paths (`/etc/nginx/tls/patient-portal.fullchain.pem` and `.key`) do not exist
    yet, and certbot's nginx plugin needs a configuration that loads. Bootstrap in one of two ways:
 
-   - **A short-lived placeholder pair** at those two paths, only so nginx can start (it works while
-     nginx already serves other sites). Delete it once step 3 has replaced the paths, and never serve
-     patients with it:
+   - **A short-lived placeholder pair** at those two paths, only so that `nginx -t` passes and nginx
+     loads the file. Delete it once step 3 has replaced the paths, and never serve patients with it:
 
      ```bash
      sudo install -d -m 0755 /etc/nginx/tls
@@ -78,9 +77,24 @@ The steps below use the example hostname `portal.example.ca`; replace it everywh
      --standalone -d portal.example.ca` (certbot runs its own listener on port 80, so nginx must not
      be using port 80 at that moment), then set the two paths in the file to
      `/etc/letsencrypt/live/portal.example.ca/fullchain.pem` and `.../privkey.pem`. That certificate's
-     renewal is remembered as the standalone listener, which cannot bind port 80 while nginx runs, so
-     once nginx is up run step 3's command as well (certbot offers to reinstall the existing
-     certificate and records the nginx plugin for renewal), then check renewal in step 4.
+     renewal is remembered as the standalone listener, which cannot bind port 80 while nginx runs, and
+     running step 3's command on it only reinstalls the certificate without changing how it renews. Once
+     nginx is up, switch its renewal to the nginx plugin (certbot 2.3.0 or later; check
+     `certbot --version`, because older distribution packages have no `reconfigure`):
+
+     ```bash
+     sudo certbot reconfigure --cert-name portal.example.ca --nginx --deploy-hook "systemctl reload nginx"
+     ```
+
+     It re-runs a dry run with the new settings and saves them only if that succeeds. With an older
+     certbot, issue the certificate the standalone way but let every renewal stop and start nginx
+     itself, accepting a short outage at each renewal:
+
+     ```bash
+     sudo certbot certonly --standalone -d portal.example.ca --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx"
+     ```
+
+     Then check renewal in step 4.
 
    Then run `sudo nginx -t` and reload nginx.
 3. **A free Let's Encrypt certificate with certbot's nginx plugin.** Install certbot and its nginx
