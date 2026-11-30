@@ -58,8 +58,31 @@ The steps below use the example hostname `portal.example.ca`; replace it everywh
    patients only use 443.
 2. **Put the hostname into the nginx file.** In your copy of `carlos_patient_portal/deploy/nginx.conf`,
    replace `portal.example.invalid` in every `server_name` and in the redirect (the supplied file uses
-   an `.invalid` name on purpose, so it cannot be mistaken for a real one), and enable the file. Run
-   `sudo nginx -t` and reload nginx.
+   an `.invalid` name on purpose, so it cannot be mistaken for a real one), and enable the file.
+   **On a fresh host `nginx -t` now fails**, because the supplied `ssl_certificate` and
+   `ssl_certificate_key` paths (`/etc/nginx/tls/patient-portal.fullchain.pem` and `.key`) do not exist
+   yet, and certbot's nginx plugin needs a configuration that loads. Bootstrap in one of two ways:
+
+   - **A short-lived placeholder pair** at those two paths, only so nginx can start (it works while
+     nginx already serves other sites). Delete it once step 3 has replaced the paths, and never serve
+     patients with it:
+
+     ```bash
+     sudo install -d -m 0755 /etc/nginx/tls
+     sudo openssl req -x509 -nodes -newkey rsa:2048 -days 2 -subj "/CN=portal.example.ca" \
+       -keyout /etc/nginx/tls/patient-portal.key -out /etc/nginx/tls/patient-portal.fullchain.pem
+     sudo chmod 0600 /etc/nginx/tls/patient-portal.key
+     ```
+
+   - **Or get the first certificate before enabling the file**, with `sudo certbot certonly
+     --standalone -d portal.example.ca` (certbot runs its own listener on port 80, so nginx must not
+     be using port 80 at that moment), then set the two paths in the file to
+     `/etc/letsencrypt/live/portal.example.ca/fullchain.pem` and `.../privkey.pem`. That certificate's
+     renewal is remembered as the standalone listener, which cannot bind port 80 while nginx runs, so
+     once nginx is up run step 3's command as well (certbot offers to reinstall the existing
+     certificate and records the nginx plugin for renewal), then check renewal in step 4.
+
+   Then run `sudo nginx -t` and reload nginx.
 3. **A free Let's Encrypt certificate with certbot's nginx plugin.** Install certbot and its nginx
    plugin from your operating system's packages (or from certbot's own instructions), then run:
 
@@ -70,15 +93,27 @@ The steps below use the example hostname `portal.example.ca`; replace it everywh
    Certbot finds the `server` blocks for that name, obtains the certificate and replaces the
    `ssl_certificate` and `ssl_certificate_key` paths in `nginx.conf` with
    `/etc/letsencrypt/live/portal.example.ca/fullchain.pem` and `.../privkey.pem`. Review what it
-   changed (`git diff`, or compare with the supplied file) and keep the supplied `ssl_protocols`,
-   `ssl_ciphers`, `ssl_session_*` and logging settings: if certbot adds an `include` of its own TLS
-   options, the portal's stricter lines must still win. Then run `sudo nginx -t` and reload nginx. If
-   you would rather not have certbot edit the file, use `sudo certbot certonly --nginx -d
-   portal.example.ca` and set the two paths yourself.
-4. **Automatic renewal.** Certificates last 90 days. The certbot package installs a systemd timer
-   that tries to renew twice a day and renews when 30 days or fewer remain, and its nginx plugin
-   reloads nginx afterwards. Check that the timer exists, and that renewal works, now and not on
-   the last day:
+   changed (`git diff`, or compare with the supplied file). Certbot normally also adds
+   `include /etc/letsencrypt/options-ssl-nginx.conf;` (and sometimes an `ssl_dhparam` line) to the
+   `server` block. **Remove those lines**: that file sets `ssl_protocols`, `ssl_ciphers`,
+   `ssl_session_*` and `ssl_prefer_server_ciphers`, which the supplied block already sets, and nginx
+   does not let two lines for the same directive compete: `nginx -t` fails with "directive is
+   duplicate". Keep the supplied TLS and logging settings, then run `sudo nginx -t`, reload nginx and
+   delete the placeholder pair if you made one.
+
+   If you would rather not have certbot edit the file, use the form that only obtains the
+   certificate, set the two paths yourself, and give it a deploy hook so nginx is reloaded when the
+   certificate is renewed (without an installer, a renewed certificate would sit on disk while nginx
+   keeps serving the old one until it expires):
+
+   ```bash
+   sudo certbot certonly --nginx -d portal.example.ca --deploy-hook "systemctl reload nginx"
+   ```
+4. **Automatic renewal.** Certbot's default is 90-day certificates (Let's Encrypt has announced
+   shorter lifetimes, so check the current figure). The certbot package installs a systemd timer
+   that tries to renew twice a day and, by certbot's default, renews when 30 days or fewer remain.
+   With `--nginx` the plugin reloads nginx afterwards; with `certonly` the deploy hook above does.
+   Check that the timer exists, and that renewal works, now and not on the last day:
 
    ```bash
    systemctl list-timers | grep certbot
@@ -92,13 +127,15 @@ The steps below use the example hostname `portal.example.ca`; replace it everywh
    server itself:
 
    ```bash
-   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca -verify_return_error 2>&1 | grep -E "Verify return code|subject=|issuer="
+   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca -verify_hostname portal.example.ca -verify_return_error 2>&1 | grep -E "Verify return code|subject=|issuer="
    echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca 2>/dev/null | openssl x509 -noout -subject -issuer -dates
    echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca 2>/dev/null | openssl x509 -noout -checkend 1209600 && echo "valid for at least 14 more days"
    ```
 
    The first shows `Verify return code: 0 (ok)`, which means the full chain (your certificate plus
-   the intermediate the server sends) leads to a root the client trusts. The second shows the name,
+   the intermediate the server sends) leads to a root the client trusts, **and** (because of
+   `-verify_hostname`, OpenSSL 1.1.0 or later) that the certificate is for `portal.example.ca`; without
+   that option a valid certificate for some other name also prints `0 (ok)`. The second shows the name,
    the issuer and the `notAfter` expiry date. The third fails when fewer than 14 days remain; run it
    from a scheduled monitor and alert on it. On the server, `sudo certbot certificates` lists every
    certificate and its expiry.
@@ -119,10 +156,13 @@ consistent with the real proxy address. A CDN or load balancer that terminates T
 traffic in clear text, so record that third party in the per-clinic evidence in
 [`REAL_DATA_READINESS.md`](REAL_DATA_READINESS.md) before introducing patient information.
 
-**Development only.** myCarlos debug builds can trust a bundled FAKE test root so they can talk to
-a local test portal. That root, and any certificate made from it, is for development and tests only.
-Never install it on a production host, never use a certificate it issued in production, and never
-ask patients to trust it; a release build of myCarlos does not trust it at all.
+**Development only.** myCarlos debug Android builds trust, besides the phone's system authorities, one
+bundled FAKE test root, through the debug-only `debug-overrides` of Android's network security
+configuration (a resource that exists only in the debug source set), so that they can talk to a local
+test portal. That root, and any certificate made from it, is for development and tests only. Never
+install it on a production host, never use a certificate it issued in production, and never ask
+patients to trust it; a release build of myCarlos does not contain or trust it, and trusts only the
+phone's system authorities.
 
 ## Prepare one clinic
 
