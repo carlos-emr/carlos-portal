@@ -327,12 +327,22 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Verificar",
     "mfa_verification_failed": "No se pudo completar la verificación en dos pasos.",
     "modal_close": "Aceptar",
+    "idle_warning_title": "Su sesión está a punto de terminar",
+    "idle_warning_body": (
+        "Por su privacidad, se cerrará su sesión en {seconds} segundos si no continúa conectado."
+    ),
+    "idle_stay_signed_in": "Seguir conectado",
+    "signed_out_idle_notice": "Se cerró su sesión porque la página estuvo inactiva.",
     "module_navigation": "Módulos del portal",
     "mfa_method": "Método",
     "new_password": "Nueva contraseña",
     "new_password_confirmation": "Confirmar nueva contraseña",
     "next": "Siguiente",
-    "no_email_passwords": "No hay contraseñas de documentos",
+    "no_email_passwords": (
+        "Aún no hay contraseñas de documentos. Las contraseñas de los documentos cifrados que su "
+        "clínica envía fuera de myCarlos (por ejemplo, un PDF por correo electrónico) aparecen "
+        "aquí cuando su clínica las proporciona."
+    ),
     "no_matching_email_passwords": "No hay contraseñas de documentos que coincidan",
     "open_reset_page": "Abrir la página de restablecimiento",
     "password_label": "Contraseña",

@@ -450,7 +450,9 @@ def test_the_patient_reads_the_amount_tax_and_due_date_and_opening_marks_it_read
     assert "Includes 5.18 CAD in tax" in opened.text
     assert "Pay at the front desk or call 555-0100." in opened.text
     assert "You cannot pay on this site" in opened.text
-    assert "<form" not in opened.text.split('class="message-detail payment-request-detail"')[1]
+    # The request itself has no form: the idle sign-out dialog (#149) after the page does.
+    detail = opened.text.split('class="message-detail payment-request-detail"')[1]
+    assert "<form" not in detail.split('id="portal-idle-warning"')[0]
     assert listed[0]["state"] == "read"
     assert listed[0]["read_at"] is not None
     assert len(audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_READ)) == 1
@@ -559,7 +561,9 @@ def test_a_patient_opening_another_patients_live_request_gets_the_same_page_as_a
         # The page echoes the address the caller asked for (the language switch keeps it), so the
         # id in that path is the one thing that may differ.
         html = re.sub(r"/portal/messages/payment/\d+", "/portal/messages/payment/<id>", html)
-        return re.sub(r'(name="csrf_token" value=")[^"]*', r"\1", html)
+        html = re.sub(r'(name="csrf_token" value=")[^"]*', r"\1", html)
+        # The idle sign-out script is given the same per-page token (#149).
+        return re.sub(r'(data-idle-csrf-token=")[^"]*', r"\1", html)
 
     assert live.status_code == unknown.status_code == 404
     # Nothing tells the two apart: not the status, the page, or any amount, title or reference.
