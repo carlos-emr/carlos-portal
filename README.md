@@ -1378,8 +1378,7 @@ is refused on every route.
     one is `409` `sign-up request invite conflicts` too. **`demographic_no` is not tied to the
     request**: the request holds the details the patient typed, not a patient number, so the portal
     cannot check that the number belongs to it and binds the invite to whatever number the job
-    names (CARLOS's match is trusted; the invite's proof still has to match the patient's own
-    details when they sign up). The invite layer's refusals are `409` and are written to the audit
+    names (CARLOS's match is trusted). The invite layer's refusals are `409` and are written to the audit
     trail as failures of the job (reason `account_exists`, `pending_invite_exists`,
     `preparation_in_progress`, `preparation_conflict`, `cannot_resend`), so a job key cannot probe
     patient numbers without a trace; the answer for "a portal account exists" and "a pending invite
