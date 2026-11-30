@@ -50,15 +50,9 @@ from carlos_patient_portal.internal_routes import (
     invite_payload,
 )
 from carlos_patient_portal.invites import (
-    AcceptedInviteError,
-    AccountAlreadyExistsError,
     InviteNotFoundError,
     InvitePreparationConflictError,
-    InvitePreparationInProgressError,
     InvitePreparationKeyUnavailableError,
-    PendingInviteExistsError,
-    RevokedInviteError,
-    SupersededInviteError,
 )
 from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.models import (
@@ -69,7 +63,13 @@ from carlos_patient_portal.models import (
 )
 from carlos_patient_portal.runtime import MAX_DATABASE_ID
 from carlos_patient_portal.signup_claims import (
+    INVITE_REFUSAL_ACCOUNT_EXISTS,
+    INVITE_REFUSAL_CANNOT_RESEND,
+    INVITE_REFUSAL_CONFLICT,
+    INVITE_REFUSAL_IN_PROGRESS,
+    INVITE_REFUSAL_PENDING_EXISTS,
     MAX_SIGNUP_CLAIM_BATCH,
+    SignupInviteRefusedError,
     SignupInviteTooSoonError,
     SignupInviteUnavailableError,
     SignupLeaseExpiredError,
@@ -104,6 +104,16 @@ SIGNUP_INVITE_CONFLICT_DETAIL = "sign-up request invite conflicts"
 SIGNUP_INVITE_UNAVAILABLE_DETAIL = "invite preparation unavailable"
 SIGNUP_INVITE_RESEND_TOO_SOON_DETAIL = "invite resend too soon"
 SIGNUP_INVITE_CANNOT_RESEND_DETAIL = "invite cannot be resent"
+# One text for "a portal account exists" and "a pending invite exists": a job key that names patient
+# numbers must not be able to tell the two apart (or probe either) from the answer.
+SIGNUP_INVITE_EXISTS_DETAIL = "an invite cannot be prepared for this patient"
+SIGNUP_INVITE_REFUSAL_DETAILS = {
+    INVITE_REFUSAL_ACCOUNT_EXISTS: SIGNUP_INVITE_EXISTS_DETAIL,
+    INVITE_REFUSAL_PENDING_EXISTS: SIGNUP_INVITE_EXISTS_DETAIL,
+    INVITE_REFUSAL_IN_PROGRESS: INVITE_PREPARATION_IN_PROGRESS,
+    INVITE_REFUSAL_CONFLICT: "invite preparation conflicts",
+    INVITE_REFUSAL_CANNOT_RESEND: SIGNUP_INVITE_CANNOT_RESEND_DETAIL,
+}
 
 DEFAULT_SIGNUP_CLAIM_BATCH = 10
 # `secrets.token_urlsafe(32)`: 43 characters of URL-safe base64.
@@ -322,7 +332,11 @@ def register_internal_signup_routes(
     def refusal_response(
         session: Session, principal: JobPrincipal, refusal: SignupResultRefusal
     ) -> JSONResponse:
-        """Audit a refused lease or request check, and answer it with the fixed text."""
+        """Audit a refused lease, request or invite check, and answer it with the fixed text.
+
+        An invite-layer refusal has already undone its own work (it ran in a savepoint), so the
+        audit row is written into the same transaction and committed with the answer.
+        """
         record_signup_refusal(
             session,
             refusal,
@@ -340,6 +354,11 @@ def register_internal_signup_routes(
             return JSONResponse(status_code=409, content={"detail": SIGNUP_LEASE_EXPIRED_DETAIL})
         if isinstance(refusal, SignupRequestClosedError):
             return JSONResponse(status_code=409, content={"detail": SIGNUP_REQUEST_CLOSED_DETAIL})
+        if isinstance(refusal, SignupInviteRefusedError):
+            return JSONResponse(
+                status_code=409,
+                content={"detail": SIGNUP_INVITE_REFUSAL_DETAILS[refusal.reason]},
+            )
         return JSONResponse(status_code=409, content={"detail": SIGNUP_INVITE_CONFLICT_DETAIL})
 
     @app.post(
@@ -380,19 +399,11 @@ def register_internal_signup_routes(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=SIGNUP_INVITE_UNAVAILABLE_DETAIL,
             ) from exc
-        except AccountAlreadyExistsError as exc:
-            raise HTTPException(status_code=409, detail="portal account already exists") from exc
-        except PendingInviteExistsError as exc:
-            raise HTTPException(status_code=409, detail="pending invite already exists") from exc
         except InvitePreparationKeyUnavailableError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=SIGNUP_INVITE_UNAVAILABLE_DETAIL,
             ) from exc
-        except InvitePreparationInProgressError as exc:
-            raise HTTPException(status_code=409, detail=INVITE_PREPARATION_IN_PROGRESS) from exc
-        except InvitePreparationConflictError as exc:
-            raise HTTPException(status_code=409, detail="invite preparation conflicts") from exc
         return invite_payload(invite, invite_token=invite_token)
 
     @app.post(
@@ -480,22 +491,11 @@ def register_internal_signup_routes(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=SIGNUP_INVITE_UNAVAILABLE_DETAIL,
             ) from exc
-        except (
-            InviteNotFoundError,
-            RevokedInviteError,
-            AcceptedInviteError,
-            SupersededInviteError,
-        ) as exc:
-            raise HTTPException(status_code=409, detail=SIGNUP_INVITE_CANNOT_RESEND_DETAIL) from exc
         except InvitePreparationKeyUnavailableError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=SIGNUP_INVITE_UNAVAILABLE_DETAIL,
             ) from exc
-        except InvitePreparationInProgressError as exc:
-            raise HTTPException(status_code=409, detail=INVITE_PREPARATION_IN_PROGRESS) from exc
-        except InvitePreparationConflictError as exc:
-            raise HTTPException(status_code=409, detail="invite preparation conflicts") from exc
         return invite_payload(invite, invite_token=invite_token)
 
     @app.post(

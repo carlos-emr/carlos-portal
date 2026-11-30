@@ -80,8 +80,7 @@ KNOWN_DETAILS = {
     "sign-up request already has a different result",
     "sign-up result is invalid",
     "invite preparation unavailable",
-    "portal account already exists",
-    "pending invite already exists",
+    "an invite cannot be prepared for this patient",
     "invite delivery conflicts",
 }
 PATIENT = 3100
@@ -496,15 +495,24 @@ def test_the_patient_must_not_already_have_an_account_or_a_pending_invite() -> N
         patient = invite.demographic_no
     has_pending = prepare(client, second, token_two, patient=patient)
 
-    assert (has_account.status_code, has_account.json()) == (
-        409,
-        {"detail": "portal account already exists"},
-    )
-    assert (has_pending.status_code, has_pending.json()) == (
-        409,
-        {"detail": "pending invite already exists"},
-    )
+    # One text for both, so a job key naming patient numbers cannot tell an account from a pending
+    # invite (or probe either) from the answer.
+    expected = {"detail": "an invite cannot be prepared for this patient"}
+    assert (has_account.status_code, has_account.json()) == (409, expected)
+    assert (has_pending.status_code, has_pending.json()) == (409, expected)
     assert [row.prepared_invite_id for row in stored_rows(app)] == [None, None]
+    # ...but each refusal is on the audit trail with its real reason, as the job's own failure,
+    # carrying the request's keyed hash and nothing the caller sent.
+    refusals = [
+        row
+        for row in audit_rows(app, AUDIT_EVENT_SIGNUP_RESULT)
+        if row.reason in {"account_exists", "pending_invite_exists"}
+    ]
+    assert sorted(row.reason for row in refusals) == ["account_exists", "pending_invite_exists"]
+    for row in refusals:
+        assert row.outcome == "failure"
+        assert row.actor_type == "system"
+        assert row.actor_id == "job:signup-poll"
 
 
 def test_details_that_cannot_be_read_make_no_invite() -> None:

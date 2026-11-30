@@ -37,13 +37,14 @@ Disclosure and refusals are deliberately plain:
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from hmac import compare_digest
 from math import ceil
 from secrets import token_urlsafe
+from typing import TypeVar
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -51,6 +52,14 @@ from sqlalchemy.orm import Session
 from carlos_patient_portal.audit import record_audit_event
 from carlos_patient_portal.identity import IdentityProof, verify_identity_proof
 from carlos_patient_portal.invites import (
+    AcceptedInviteError,
+    AccountAlreadyExistsError,
+    InviteNotFoundError,
+    InvitePreparationConflictError,
+    InvitePreparationInProgressError,
+    PendingInviteExistsError,
+    RevokedInviteError,
+    SupersededInviteError,
     activate_prepared_invite,
     prepare_create_invite,
     prepare_resend_invite,
@@ -140,6 +149,77 @@ class SignupInviteConflictError(SignupResultRefusal):
     """The request already has a prepared invite of another operation, or has none to commit."""
 
     reason = "invite_conflict"
+
+
+_CallResult = TypeVar("_CallResult")
+
+
+class SignupInviteRefusedError(SignupResultRefusal):
+    """The invite layer refused to prepare an invite for the number the job named.
+
+    `reason` (audit only) says which: an account or a pending invite already exists, another
+    preparation is in progress or conflicts, or there is nothing that can be resent. The route
+    answers the two existence reasons with one text, so a job key cannot tell them apart, and
+    audits every one: a refusal that was only raised would be rolled back and leave no row.
+    """
+
+    def __init__(self, health_card_hash: str | None, reason: str) -> None:
+        super().__init__(health_card_hash)
+        self.reason = reason
+
+
+INVITE_REFUSAL_ACCOUNT_EXISTS = "account_exists"
+INVITE_REFUSAL_PENDING_EXISTS = "pending_invite_exists"
+INVITE_REFUSAL_IN_PROGRESS = "preparation_in_progress"
+INVITE_REFUSAL_CONFLICT = "preparation_conflict"
+INVITE_REFUSAL_CANNOT_RESEND = "cannot_resend"
+
+
+def _invite_refusal_reason(exc: Exception) -> str | None:
+    """The audit reason for an invite-layer refusal, or None for any other error."""
+    if isinstance(exc, AccountAlreadyExistsError):
+        return INVITE_REFUSAL_ACCOUNT_EXISTS
+    if isinstance(exc, PendingInviteExistsError):
+        return INVITE_REFUSAL_PENDING_EXISTS
+    if isinstance(exc, InvitePreparationInProgressError):
+        return INVITE_REFUSAL_IN_PROGRESS
+    if isinstance(exc, InvitePreparationConflictError):
+        return INVITE_REFUSAL_CONFLICT
+    if isinstance(
+        exc, (InviteNotFoundError, RevokedInviteError, AcceptedInviteError, SupersededInviteError)
+    ):
+        return INVITE_REFUSAL_CANNOT_RESEND
+    return None
+
+
+def _audited_invite_call(
+    signup_request: PatientPortalSignupRequest,
+    session: Session,
+    call: Callable[..., _CallResult],
+    *args: object,
+    **kwargs: object,
+) -> _CallResult:
+    """Run an invite-layer call; turn its refusals into one the route audits before answering.
+
+    The call runs in a savepoint, so whatever it began is undone when it refuses while the
+    request's lock and the transaction stay, and the route can write the audit row and commit it
+    with the answer (raising out of the route instead would roll the whole transaction back and
+    leave no row).
+    """
+    try:
+        with session.begin_nested():
+            return call(session, *args, **kwargs)
+    except (
+        AccountAlreadyExistsError,
+        PendingInviteExistsError,
+        InvitePreparationConflictError,
+        InviteNotFoundError,
+        RevokedInviteError,
+        AcceptedInviteError,
+        SupersededInviteError,
+    ) as exc:
+        reason = _invite_refusal_reason(exc) or INVITE_REFUSAL_CONFLICT
+        raise SignupInviteRefusedError(signup_request.health_card_hash, reason) from exc
 
 
 class SignupInviteUnavailableError(Exception):
@@ -586,8 +666,10 @@ def prepare_signup_invite(  # NOSONAR
         details = decrypt_signup_request(signup_request, encryption_keys=encryption_keys)
     except (SignupRequestKeyUnavailableError, SignupRequestPayloadError) as exc:
         raise SignupInviteUnavailableError() from exc
-    invite, invite_token = prepare_create_invite(
+    invite, invite_token = _audited_invite_call(
+        signup_request,
         session,
+        prepare_create_invite,
         demographic_no,
         actor,
         actor_id=actor_id,
@@ -758,8 +840,10 @@ def prepare_signup_invite_resend(  # NOSONAR
         remaining = resend_cooldown - (current_time - sent_at)
         if remaining > timedelta(0):
             raise SignupInviteTooSoonError(max(1, ceil(remaining.total_seconds())))
-    return prepare_resend_invite(
+    return _audited_invite_call(
+        signup_request,
         session,
+        prepare_resend_invite,
         original.id,
         actor,
         delivery_operation_id=delivery_operation_id,
