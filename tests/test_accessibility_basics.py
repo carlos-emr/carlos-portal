@@ -207,7 +207,8 @@ def test_what_a_button_changes_by_its_words_alone_is_announced() -> None:
     assert 'role="status"' in region and 'aria-live="polite"' in region
     assert 'getElementById("portal-live-status")' in script
     # Revealing, reveal failed, copied, copy failed.
-    assert script.count("announce(") == 4  # the four uses
+    # The four uses above, plus the Appearance form's "saved" and "could not be saved".
+    assert script.count("announce(") == 6
     css = STYLES.read_text(encoding="utf-8")
     assert re.search(r"\.sr-only\s*\{[^}]*clip:", css, re.S)
 

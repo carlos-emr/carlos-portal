@@ -233,7 +233,11 @@ async function checkAppearanceModes(page) {
   // An earlier build kept High contrast in its own cookie: it must still read as High contrast, and
   // any new choice must replace it.
   await choose('System', null);
-  await page.context().addCookies([{ name: 'portal_contrast', value: 'more', url: page.url() }]);
+  // At the site's root path, as the server set it (a cookie made from a page URL would be scoped to
+  // that page's directory, and the server's deletion at "/" would never match it).
+  await page.context().addCookies([
+    { name: 'portal_contrast', value: 'more', domain: new URL(page.url()).hostname, path: '/' },
+  ]);
   await page.reload();
   assert(await theme() === 'high-contrast', 'the earlier build\'s contrast cookie did not read as High contrast');
   assert(await group.getByRole('radio', { name: 'High contrast', exact: true }).isChecked(),

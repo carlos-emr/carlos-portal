@@ -306,8 +306,10 @@ def test_choosing_another_theme_after_high_contrast_turns_it_off() -> None:
 
 def test_an_earlier_builds_contrast_cookie_shows_as_high_contrast_until_a_new_choice() -> None:
     client, _ = signed_in_client()
-    client.cookies.set(THEME_COOKIE_NAME, "dark")
-    client.cookies.set(LEGACY_CONTRAST_COOKIE_NAME, "more")
+    # Set for the host the portal answers as, as a browser that received them from it would hold
+    # them, so the deletion below matches the same cookie.
+    client.cookies.set(THEME_COOKIE_NAME, "dark", domain="testserver.local")
+    client.cookies.set(LEGACY_CONTRAST_COOKIE_NAME, "more", domain="testserver.local")
     page = client.get("/portal/preferences").text
     assert HTML_TAG.search(page).group(0) == '<html lang="en" data-theme="high-contrast">'
     assert COLOR_SCHEME_META.search(page).group(1) == "dark"
@@ -378,8 +380,10 @@ def test_saving_needs_the_csrf_token_and_a_signed_in_session() -> None:
 
 def test_an_unknown_status_shows_no_notice() -> None:
     client, _ = signed_in_client()
-    assert "Preferences saved." not in client.get("/portal/preferences?status=other").text
-    assert "Preferences saved." in client.get("/portal/preferences?status=saved").text
+    # The words are also in the form's data-saved-text (for the script), so look for the notice itself.
+    notice = '<p class="form-notice" role="status">Preferences saved.</p>'
+    assert notice not in client.get("/portal/preferences?status=other").text
+    assert notice in client.get("/portal/preferences?status=saved").text
 
 
 # --- Where the choice applies ---------------------------------------------------------------------

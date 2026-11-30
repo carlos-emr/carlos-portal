@@ -612,12 +612,12 @@ h2 {
   cursor: not-allowed;
 }
 
-/* Preferences: Appearance is four choices (System, Light, Dark, High contrast), side by side where
-   they fit and two by two where they do not. */
+/* Preferences: Appearance is four choices (System, Light, Dark, High contrast), two by two: the
+   form is a narrow column, and "High contrast" needs room at larger text sizes. */
 .segmented-control-four {
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  /* One pixel of the border colour between the options, so a wrapped second row has its divider
-     too (the left border the other controls use would stand at the start of that row). */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* One pixel of the border colour between the options, so the second row has its divider too (the
+     left border the other controls use would stand at the start of that row). */
   gap: 1px;
   background: var(--border-control);
 }
