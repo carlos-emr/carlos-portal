@@ -745,6 +745,14 @@ Permissions are deliberately narrow:
 - `portal.contact.review`: list and approve/reject pending patient contact changes.
 - `portal.booking_prompt.manage`: check booking eligibility, create, list, and withdraw booking
   prompts.
+- `portal.payment.manage`: create (idempotently, by operation id and invoice reference), list,
+  withdraw and mark paid the patient's payment requests. A request carries an amount due now in
+  cents with its tax portion, a category from a closed list, an opaque invoice reference, a due
+  date and a status: no description, no names, no free text. The portal takes no payment; the
+  patient reads the request under Messages, and CARLOS marks it paid. Settings:
+  `PATIENT_PORTAL_PAYMENT_REQUEST_TTL_DAYS` (default 90) and `PATIENT_PORTAL_PAYMENT_INSTRUCTIONS`
+  (the clinic's own plain-text "how to pay", at most 500 characters; without it the patient is told
+  to contact the clinic). An email "message waiting" notice is not sent yet.
 - `portal.booking_prompt.sync`: list patients' pending picks of offered times and report whether
   CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see *CARLOS jobs* below), and
   the two sync endpoints take that job and nobody else. The job is refused by every other internal
@@ -1362,7 +1370,7 @@ is refused on every route.
     retires, the delivery that releases it) name the actor as **`system`** with the actor id
     `job:signup-poll`, never `staff`: no person made it. (The invite layer takes an `actor_type` of
     `staff`, the default, or `system`; anything else is refused.) The invite's id is recorded on
-    the request, and no two requests can hold the same invite (a unique index, migration 0028).
+    the request, and no two requests can hold the same invite (a unique index, migration 0030).
     Preparing again with the same `delivery_operation_id` returns the same invite and token;
     another operation for a request that has one is `409`
     `sign-up request invite conflicts`. The invite layer's own `409`s apply (`portal account already
@@ -1406,7 +1414,7 @@ is refused on every route.
   health card number, date of birth, email or lease token is ever audited or logged.
 - **Backlog and cleanup.** Reported requests no longer count toward the backlog. The expiry purge
   keeps a request whose lease is still running past its TTL, so its result can still be recorded.
-- Migration `0027_signup_prepared_invite` (the invite route, after `0026_mycarlos_push_handles`) adds
+- Migration `0029_signup_prepared_invite` (the invite route, after `0028_payment_requests`) adds
   `prepared_invite_id` to the signup table; downgrade is refused while a request holds one.
   Migration `0025_signup_claim` follows
   `0024_avail_device_removed`. It adds the lease and result

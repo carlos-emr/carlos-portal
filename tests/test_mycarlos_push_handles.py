@@ -475,13 +475,18 @@ def test_apns_saying_410_revokes_the_destination_and_deletes_the_token(db) -> No
 
 def test_the_revision_follows_the_signup_claim_and_the_line_has_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config_for_tests())
-    heads = script.get_heads()
-    assert len(heads) == 1
+    (head,) = script.get_heads()
+    # Later revisions follow it (0027 added the audit outcome "resumed", 0028 payment requests,
+    # 0029 and 0030 the sign-up invite): one line, no branch.
+    assert head == "0030_signup_invite_unique"
     revision = script.get_revision("0026_mycarlos_push_handles")
+    assert revision is not None
     assert revision.down_revision == "0025_signup_claim"
-    # It is on the line to the head (later revisions build on it).
-    assert "0026_mycarlos_push_handles" in {r.revision for r in script.walk_revisions()}
-    # alembic_version.version_num is VARCHAR(32) on PostgreSQL.
+    assert script.get_revision("0027_mfa_resumed_outcome").down_revision == (
+        "0026_mycarlos_push_handles"
+    )
+    assert len(head) <= 32  # alembic_version.version_num is VARCHAR(32) on PostgreSQL
+    # It is on the line to the head, and every revision id fits that column.
     assert all(len(r.revision) <= 32 for r in script.walk_revisions())
 
 

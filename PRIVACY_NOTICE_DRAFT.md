@@ -29,7 +29,7 @@ The portal processes information you or authorized clinic staff provide to ident
 - Your username, email address, phone number, clinic and patient identifiers, account status and contact changes.
 - Information used to match an invitation, such as your email, date of birth and health card details. Verification records and encrypted data needed to deliver invitations or other messages may be retained.
 - Protected password-verification values, sessions, verification challenges, recovery requests and their outcomes. Your password is stored as a verification hash rather than a readable password.
-- Information about linked devices, including public keys, identifiers, a device label and approval or removal status, along with document-delivery and receipt records.
+- Information about linked devices, including public keys, identifiers, a device label and approval or removal status, the time the device last checked in, and the fingerprint (a 64-character code, not a document or a name) of the latest point in its vault's history that the device reported, with the time it reported it (the portal does not record the device's address, software or what it asked for; you and your clinic can see when the device last checked in, and your clinic's system can also see the fingerprint), along with document-delivery and receipt records.
 - Information needed for any other enabled clinic service. **[DESCRIBE THE ACTUAL SERVICE AND THE INFORMATION IT USES.]**
 
 These records support identity checks, delivery, recovery, security and the operation of your clinic's service. **[CLINIC AND LEGAL REVIEW TO CONFIRM PURPOSES, APPLICABLE AUTHORITY OR CONSENT ARRANGEMENTS, AND ANY OTHER USES OR DISCLOSURES.]** Providing information for an account does not by itself authorize every possible use of your health information.
@@ -41,6 +41,10 @@ Browser sessions and security cookies help keep you signed in and protect accoun
 The service can send verification codes, account notices and reset links through its configured email or SMS services. Those providers receive your address or number and the message they must deliver. Email and SMS can expose information through mailboxes, shared devices, notification previews and provider records. A reset link or code can grant access, so do not share it.
 
 The portal can hold encrypted copies of passwords used to open clinic email attachments and reveal them after authorized access. This differs from the encryption used for myCarlos delivery packages. **[IDENTIFY THE EMAIL AND SMS PROVIDERS, COUNTRIES OF PROCESSING, MESSAGE CONTENT, AND HOW LONG THEY KEEP DELIVERY RECORDS.]**
+
+## Payment requests
+
+Where enabled, clinic staff can ask you to pay an invoice. The portal holds only the request: an amount due, the part of it that is tax, a fixed reason (an uninsured service, a form or note, a missed appointment, or other), a due date, a random reference that only the clinic's record system can match to an invoice, and its status (sent, read, paid, withdrawn or expired). It holds no description of the care, no invoice number and no name beyond the staff member who sent it. You can read the request under Messages together with the clinic's own instructions for paying. **The portal does not take a payment, a card number or a bank detail.** The clinic marks the request paid once it has recorded your payment, and the portal keeps that status and the times it changed. A request, its audit history and any backup copy can outlast removal from your Messages. **[CLINIC TO CONFIRM THE PAYMENT INSTRUCTIONS IT SHOWS, WHO MAY SEND REQUESTS, AND ANY SEPARATE NOTICE FOR AN EMAIL "MESSAGE WAITING" NOTICE IF ONE IS ADDED.]**
 
 ## Encrypted delivery to myCarlos
 

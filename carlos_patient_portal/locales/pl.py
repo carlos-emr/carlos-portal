@@ -99,6 +99,23 @@ TEXT: dict[str, str] = {
     "booking_prompt_suggested_by_clinic": "Przychodnia proponuje tę wizytę.",
     "booking_prompt_title_annual_exam": "Proszę umówić coroczne badanie",
     "booking_prompt_title_follow_up": "Proszę umówić wizytę kontrolną",
+    "payment_request_amount": "Kwota do zapłaty",
+    "payment_request_contact": "Skontaktuj się z {clinic_name}, aby uzgodnić płatność.",
+    "payment_request_due": "Termin: {due}",
+    "payment_request_how_to_pay": "Jak zapłacić",
+    "payment_request_includes_tax": "W tym podatek: {tax}",
+    "payment_request_no_online": (
+        "Nie można zapłacić na tej stronie. Klinika oznaczy ten wniosek jako opłacony, gdy "
+        "zarejestruje Twoją płatność."
+    ),
+    "payment_request_status_open": "Prośba o płatność",
+    "payment_request_status_paid": "Płatność otrzymana. Dziękujemy.",
+    "payment_request_form_or_note_title": "Prośba o płatność za formularz lub zaświadczenie",
+    "payment_request_missed_appointment_title": "Prośba o płatność za nieodbytą wizytę",
+    "payment_request_other_title": "Twoja klinika prosi o płatność",
+    "payment_request_uninsured_service_title": (
+        "Prośba o płatność za usługę nieobjętą ubezpieczeniem"
+    ),
     "booking_prompt_title_lab_review": (
         "Proszę umówić wizytę w celu omówienia wyników badań laboratoryjnych"
     ),
@@ -203,7 +220,11 @@ TEXT: dict[str, str] = {
         "weryfikacji. Personel przychodni sprawdzi odpowiadające im dane w kartotece CARLOS."
     ),
     "contact_change_success_heading": "Dane kontaktowe zaktualizowane",
+    "contact_email": "E-mail",
+    "contact_hours": "Godziny otwarcia",
+    "contact_phone": "Telefon",
     "contact_the_clinic": "Proszę skontaktować się z przychodnią",
+    "contact_website": "Strona internetowa",
     "copy": "Proszę skopiować",
     "copy_failed": "Proszę zaznaczyć i skopiować ręcznie",
     "copied": "Skopiowano",
@@ -251,6 +272,17 @@ TEXT: dict[str, str] = {
         "skonfigurowana):"
     ),
     "documents": "Dokumenty",
+    "documents_link_mycarlos": (
+        "Proszę połączyć myCarlos, aby odbierać dokumenty na swoim urządzeniu."
+    ),
+    "documents_nothing_waiting": "Nic nie czeka.",
+    "documents_waiting_few": (
+        "Czekają {count} dokumenty. Proszę otworzyć myCarlos, aby je odebrać."
+    ),
+    "documents_waiting_many": (
+        "Czeka {count} dokumentów. Proszę otworzyć myCarlos, aby je odebrać."
+    ),
+    "documents_waiting_one": "Czeka {count} dokument. Proszę otworzyć myCarlos, aby go odebrać.",
     "email": "E-mail",
     "email_codes_rate": "Kody e-mail można wysłać ponownie raz na minutę.",
     "email_password": "Hasło dokumentu",
@@ -300,6 +332,10 @@ TEXT: dict[str, str] = {
     ),
     "mfa_new_code_sent_email": "Nowy kod został wysłany e-mailem.",
     "mfa_new_code_sent_sms": "Nowy kod został wysłany SMS-em.",
+    "mfa_resumed_notice": (
+        "Kod logowania wysłany o {time} UTC jest nadal ważny. Wpisz go poniżej. "
+        "Nie wysłano nowego kodu."
+    ),
     "mfa_rate_limited_few": (
         "Kod został niedawno wysłany. Proszę spróbować ponownie za {seconds} sekundy."
     ),
@@ -357,6 +393,17 @@ TEXT: dict[str, str] = {
     ),
     "password_reset_success_heading": "Hasło zresetowane",
     "password_reset_update": "Proszę zaktualizować hasło",
+    "preferences": "Preferencje",
+    "preferences_appearance": "Wygląd",
+    "preferences_appearance_legend": "Motyw kolorystyczny",
+    "appearance_system": "Systemowy",
+    "appearance_light": "Jasny",
+    "appearance_dark": "Ciemny",
+    "appearance_high_contrast": "Wysoki kontrast",
+    "appearance_high_contrast_help": "Wyraźniejszy tekst i obramowania oraz grubszy obrys fokusu.",
+    "preferences_save": "Zapisz preferencje",
+    "preferences_saved": "Preferencje zapisane.",
+    "preferences_language": "Język",
     "password_updated": "Hasło zaktualizowane",
     "patient_dashboard": "Panel pacjenta",
     "phone": "Telefon",
@@ -364,6 +411,10 @@ TEXT: dict[str, str] = {
     "phone_confirmation_code": "Kod potwierdzający numer telefonu",
     "confirm_phone": "Proszę potwierdzić numer telefonu",
     "resend_phone_confirmation": "Proszę wysłać kolejny kod",
+    "phone_confirmation_sent_to": "Kod potwierdzający został wysłany SMS-em na numer {number}.",
+    "phone_confirmation_expired": (
+        "Kod potwierdzający wysłany na numer {number} wygasł. Proszę wysłać kolejny kod."
+    ),
     "previous": "Poprzednia",
     "provider": "Pracownik medyczny",
     "provider_options_truncated": (
