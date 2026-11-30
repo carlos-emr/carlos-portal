@@ -437,13 +437,17 @@ def test_the_axe_check_runs_in_both_colour_schemes_and_with_forced_colours() -> 
     # The choice made in Preferences is checked too, each way it can be set, then put back.
     for mode in (
         "chosen dark'",
-        "chosen dark, high contrast'",
-        "chosen light, high contrast'",
+        "chosen high contrast'",
         "chosen light on a dark device'",
+        "chosen high contrast on a dark device'",
+        "chosen high contrast on a light device'",
     ):
         assert mode in script, mode
-    assert "setAttribute('data-theme'" in script and "setAttribute('data-contrast'" in script
-    assert "setAppearance(previous.theme, previous.contrast)" in script
+    # High contrast is a theme, so the only attribute is data-theme.
+    assert "setAttribute('data-theme'" in script and "data-contrast" not in script
+    assert "setAppearance(previous)" in script
+    # The browser's cascade must give the black-and-white palette whatever the device says.
+    assert "expectHighContrast(" in script
 
 
 # --- Both palettes: every token pair, computed from the stylesheet --------------------------------
@@ -466,6 +470,9 @@ DARK_FOLLOWS_DEVICE = ':root:not([data-theme="light"]) {'
 DARK_CHOSEN = ':root[data-theme="dark"] {'
 
 
+HIGH_CONTRAST_CHOSEN = ':root[data-theme="high-contrast"] {'
+
+
 def _palettes() -> dict[str, dict[str, str]]:
     css = STYLES.read_text(encoding="utf-8")
     light_block = _block(css, ":root {")
@@ -473,7 +480,8 @@ def _palettes() -> dict[str, dict[str, str]]:
     declared = re.compile(r"--([a-z-]+):\s*(#[0-9a-fA-F]{6});")
     light = dict(declared.findall(light_block))
     dark = {**light, **dict(declared.findall(dark_block))}
-    return {"light": light, "dark": dark}
+    high_contrast = {**light, **dict(declared.findall(_block(css, HIGH_CONTRAST_CHOSEN)))}
+    return {"light": light, "dark": dark, "high-contrast": high_contrast}
 
 
 PALETTES = _palettes()
@@ -509,6 +517,72 @@ def test_borders_the_focus_ring_and_the_blue_are_visible_in_both_palettes(scheme
     # The status borders are decoration beside text that already says it; the blue as text is
     # not used (the text tokens above are).
     assert palette["on-accent"].lower() == "#ffffff"
+
+
+def test_high_contrast_is_black_and_white_with_strong_borders_like_mycarlos() -> None:
+    palette = PALETTES["high-contrast"]
+    # myCarlos's high-contrast theme: black ground, white text and borders, a yellow accent for what
+    # is acted on, cyan for the focus ring (and, here, plain links), pale red and green on black.
+    for surface in SURFACES:
+        assert palette[surface].lower() in {"#000000", "#202020"}, surface
+    for token in ("page", "surface", "surface-subtle", "surface-topbar"):
+        assert palette[token].lower() == "#000000", token
+    for token in TEXT_TOKENS[:-1]:
+        assert palette[token].lower() == "#ffffff", token
+    for token in ("line", "border-soft", "border-card", "border-control"):
+        assert palette[token].lower() == "#ffffff", token
+    assert (
+        palette["carlos-blue"].lower() == "#ffff00" and palette["brand-text"].lower() == "#ffff00"
+    )
+    assert palette["on-accent"].lower() == "#000000"
+    assert palette["focus-ring"].lower() == "#00ffff"
+    assert palette["warn-border"].lower() == "#ffff00"
+    # Every text pair is at least 7:1 (WCAG AAA), and borders, the ring and the accent 3:1.
+    for text in TEXT_TOKENS:
+        for surface in SURFACES:
+            ratio = _contrast(palette[text], palette[surface])
+            assert ratio >= 7.0, f"high contrast: {text} on {surface} is {ratio:.2f}:1"
+    for text, background in [
+        ("warn-text", "warn-bg"),
+        ("error-text", "error-bg"),
+        ("success-text", "success-bg"),
+        ("on-accent", "carlos-blue"),
+        ("on-accent", "brand-bg"),
+    ]:
+        ratio = _contrast(palette[text], palette[background])
+        assert ratio >= 7.0, f"high contrast: {text} on {background} is {ratio:.2f}:1"
+    for token in ("border-control", "focus-ring", "carlos-blue"):
+        for surface in SURFACES:
+            ratio = _contrast(palette[token], palette[surface])
+            assert ratio >= 3.0, f"high contrast: {token} on {surface} is {ratio:.2f}:1"
+    # The links are the focus ring's cyan, which is 7:1 or more on black.
+    assert _contrast(palette["focus-ring"], palette["surface"]) >= 7.0
+
+
+def test_the_high_contrast_theme_defines_every_token_and_wins_over_the_device() -> None:
+    css = STYLES.read_text(encoding="utf-8")
+    light = set(re.findall(r"--([a-z-]+):\s*#", _block(css, ":root {")))
+    chosen = set(re.findall(r"--([a-z-]+):\s*#", _block(css, HIGH_CONTRAST_CHOSEN)))
+    assert light == chosen
+    assert "color-scheme: dark;" in _block(css, HIGH_CONTRAST_CHOSEN)
+    # Same specificity as the device's dark block and a chosen Dark, and after both, so it wins.
+    assert css.index(HIGH_CONTRAST_CHOSEN) > css.index(DARK_CHOSEN)
+    assert css.index(HIGH_CONTRAST_CHOSEN) > css.index("@media (prefers-color-scheme: dark)")
+    # The thick focus ring for every kind of focusable control, as the device's more-contrast block.
+    for control in ("a", "button", "input", "select", "textarea", "[tabindex]"):
+        assert f':where([data-theme="high-contrast"]) {control}:focus-visible' in css
+    assert css.count("outline: 4px solid var(--focus-ring);") == 2
+    # High contrast is a theme: nothing is keyed on a second attribute any more.
+    assert "data-contrast" not in css
+    # Plain links are cyan and underlined, and links drawn as buttons keep their own colours.
+    rule = re.search(
+        r':root\[data-theme="high-contrast"\]\s+a:any-link:not\((.*?)\)\s*\{(.*?)\}', css, re.S
+    )
+    assert rule is not None
+    excluded, declarations = rule.groups()
+    assert "color: var(--focus-ring);" in declarations and "underline" in declarations
+    for button_like in (".primary-action", ".secondary-action", ".skip-link", ".module-link"):
+        assert button_like in excluded
 
 
 def test_the_dark_palette_defines_every_token_the_light_one_does() -> None:
@@ -557,24 +631,6 @@ def test_the_chosen_light_theme_is_not_darkened_by_the_device() -> None:
     assert "\n  :root {" not in media
 
 
-def test_the_high_contrast_switch_has_the_same_declarations_as_the_devices_setting() -> None:
-    css = STYLES.read_text(encoding="utf-8")
-    media = _block(css, "@media (prefers-contrast: more) {")
-    from_device = _block(media, ":root:not([data-theme]),\n  :root[data-theme] {")
-    chosen = _block(css, ':root[data-contrast="more"] {')
-    declaration = re.compile(r"--[a-z-]+:\s*var\(--[a-z-]+\);")
-    assert declaration.findall(chosen) == declaration.findall(from_device) != []
-    # The thicker focus outline too, on every kind of focusable control the media block covers.
-    for control in ("a", "button", "input", "select", "textarea", "[tabindex]"):
-        assert f':where([data-contrast="more"]) {control}:focus-visible' in css
-    assert css.count("outline: 4px solid var(--focus-ring);") == 2
-    # It comes after every palette it adjusts, so it wins at the same specificity.
-    assert css.index(':root[data-contrast="more"] {') > css.index(DARK_CHOSEN)
-    assert css.index(':root[data-contrast="more"] {') > css.index(
-        "@media (prefers-color-scheme: dark)"
-    )
-
-
 def _cascade_rules(css: str) -> list[tuple[int, list[str], str | None, dict[str, str]]]:
     """The rules deciding the palette and contrast tokens: (position, selectors, media, decls)."""
     dark_media = "@media (prefers-color-scheme: dark) {"
@@ -598,10 +654,10 @@ def _cascade_rules(css: str) -> list[tuple[int, list[str], str | None, dict[str,
             _block(_block(css, contrast_media), contrast_selectors),
         ),
         (
-            css.index(':root[data-contrast="more"] {'),
-            [':root[data-contrast="more"]'],
+            css.index(HIGH_CONTRAST_CHOSEN),
+            [HIGH_CONTRAST_CHOSEN.removesuffix(" {")],
             None,
-            _block(css, ':root[data-contrast="more"] {'),
+            _block(css, HIGH_CONTRAST_CHOSEN),
         ),
     ]
     declaration = re.compile(r"(--[a-z-]+):\s*([^;]+);")
@@ -622,9 +678,9 @@ def _selector_matches(selector: str, attributes: dict[str, str | None]) -> bool:
     return True
 
 
-def _cascaded(css: str, token: str, *, device_dark, device_more, theme, contrast) -> str:
+def _cascaded(css: str, token: str, *, device_dark, device_more, theme) -> str:
     """What `token` comes to on <html>, by specificity then source order, with var() resolved."""
-    attributes = {"data-theme": theme, "data-contrast": contrast}
+    attributes = {"data-theme": theme}
     best: tuple[tuple[int, int], str] | None = None
     for position, selectors, media, declarations in _cascade_rules(css):
         if token not in declarations:
@@ -646,28 +702,30 @@ def _cascaded(css: str, token: str, *, device_dark, device_more, theme, contrast
             device_dark=device_dark,
             device_more=device_more,
             theme=theme,
-            contrast=contrast,
         )
     return value
 
 
 @pytest.mark.parametrize("device_dark", [False, True])
 @pytest.mark.parametrize("device_more", [False, True])
-@pytest.mark.parametrize("theme", [None, "light", "dark"])
-@pytest.mark.parametrize("contrast", [None, "more"])
+@pytest.mark.parametrize("theme", [None, "light", "dark", "high-contrast"])
 def test_the_cascade_gives_the_right_tokens_for_every_device_and_choice(
-    device_dark, device_more, theme, contrast
+    device_dark, device_more, theme
 ) -> None:
     """The device's setting and the patient's choice combine as documented, whichever way in.
 
     No choice made, on a dark device with "more contrast", must get both: the dark palette's
     strong text and border (the dark block is more specific than a bare `:root`, so the
-    contrast block names `:root:not([data-theme])` too).
+    contrast block names `:root:not([data-theme])` too). High contrast chosen is its own
+    black-and-white palette whatever the device says.
     """
     css = STYLES.read_text(encoding="utf-8")
     dark = theme == "dark" or (theme is None and device_dark)
-    more = contrast == "more" or device_more
-    palette = PALETTES["dark" if dark else "light"]
+    more = device_more
+    if theme == "high-contrast":
+        palette = PALETTES["high-contrast"]
+    else:
+        palette = PALETTES["dark" if dark else "light"]
     expected = {
         "--text": palette["text-strong"] if more else palette["text"],
         "--muted": palette["text-strong"] if more else palette["muted"],
@@ -682,11 +740,10 @@ def test_the_cascade_gives_the_right_tokens_for_every_device_and_choice(
             device_dark=device_dark,
             device_more=device_more,
             theme=theme,
-            contrast=contrast,
         )
         assert got.lower() == wanted.lower(), (
             f"{token} with dark device={device_dark}, more-contrast device={device_more}, "
-            f"theme={theme}, contrast={contrast}: {got} != {wanted}"
+            f"theme={theme}: {got} != {wanted}"
         )
 
 
@@ -746,11 +803,16 @@ def test_no_colour_is_hard_coded_outside_the_palettes() -> None:
     # A chosen Dark repeats the device's dark palette and the logo's white backing.
     dark_chosen = _block(css, DARK_CHOSEN)
     dark_chosen_logo = _block(css, ':root[data-theme="dark"] .brand-logo {')
+    # High contrast is a palette of its own, with the same white backing for the logo.
+    high_contrast = _block(css, HIGH_CONTRAST_CHOSEN)
+    high_contrast_logo = _block(css, ':root[data-theme="high-contrast"] .brand-logo {')
     outside = (
         css.replace(light, "")
         .replace(dark_media, "")
         .replace(dark_chosen, "")
         .replace(dark_chosen_logo, "")
+        .replace(high_contrast, "")
+        .replace(high_contrast_logo, "")
     )
     literals = re.findall(r"#[0-9a-fA-F]{3,6}\b", outside)
     # Every colour is a token, so the dark palette and the contrast modes reach all of them.

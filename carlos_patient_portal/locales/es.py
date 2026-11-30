@@ -388,6 +388,9 @@ TEXT: dict[str, str] = {
     ),
     "preferences_save": "Guardar preferencias",
     "preferences_saved": "Preferencias guardadas.",
+    "preferences_save_failed": (
+        "No se pudo guardar su elección, así que la página volvió a la anterior."
+    ),
     "preferences_language": "Idioma",
     "password_updated": "Contraseña actualizada",
     "patient_dashboard": "Panel del paciente",

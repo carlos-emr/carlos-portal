@@ -414,6 +414,7 @@ TEXT: dict[str, str] = {
     "appearance_high_contrast_help": "Wyraźniejszy tekst i obramowania oraz grubszy obrys fokusu.",
     "preferences_save": "Zapisz preferencje",
     "preferences_saved": "Preferencje zapisane.",
+    "preferences_save_failed": "Nie udało się zapisać wyboru, więc strona wróciła do poprzedniego.",
     "preferences_language": "Język",
     "password_updated": "Hasło zaktualizowane",
     "patient_dashboard": "Panel pacjenta",

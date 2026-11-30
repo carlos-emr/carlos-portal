@@ -273,3 +273,153 @@ test('relative times are written in the page language and leave an invalid date 
   assert.equal(elements[1].textContent, 'written date');
   assert.equal(elements[1].appended.length, 0);
 });
+
+// Preferences > Appearance: a choice applies at once and is posted in the background.
+function appearancePage({ initial = 'system', answers = [] } = {}) {
+  class Element {}
+  class HTMLElement extends Element {}
+  class HTMLInputElement extends HTMLElement {}
+  class HTMLFormElement extends HTMLElement {}
+  const radio = (value) => {
+    const input = new HTMLInputElement();
+    input.name = 'theme';
+    input.value = value;
+    input.checked = value === initial;
+    return input;
+  };
+  const radios = ['system', 'light', 'dark', 'high-contrast'].map(radio);
+  const token = new HTMLInputElement();
+  token.name = 'csrf_token';
+  token.value = 'FAKE-csrf-token';
+  const listeners = {};
+  const form = new HTMLFormElement();
+  form.action = 'https://portal.example.invalid/portal/preferences';
+  form.dataset = { savedText: 'FAKE saved', failedText: 'FAKE not saved' };
+  form.addEventListener = (type, callback) => {
+    listeners[type] = callback;
+  };
+  form.querySelector = (selector) => {
+    if (selector === 'input[name="theme"]:checked') return radios.find((r) => r.checked) ?? null;
+    if (selector === 'input[name="csrf_token"]') return token;
+    const wanted = /input\[name="theme"\]\[value="([\w-]+)"\]/.exec(selector);
+    return wanted ? radios.find((r) => r.value === wanted[1]) ?? null : null;
+  };
+  const attributes = {};
+  const root = {
+    setAttribute: (name, value) => {
+      attributes[name] = value;
+    },
+    removeAttribute: (name) => {
+      delete attributes[name];
+    },
+  };
+  if (initial !== 'system') attributes['data-theme'] = initial;
+  const meta = {
+    content: 'light dark',
+    setAttribute(name, value) {
+      if (name === 'content') this.content = value;
+    },
+  };
+  const live = { textContent: '' };
+  const timers = [];
+  const requests = [];
+  const document = {
+    addEventListener: () => {},
+    documentElement: root,
+    getElementById: (id) => (id === 'portal-live-status' ? live : null),
+    querySelector: (selector) => {
+      if (selector === 'form[data-appearance-form]') return form;
+      if (selector === 'meta[name="color-scheme"]') return meta;
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  const replies = [...answers];
+  vm.runInNewContext(
+    source,
+    {
+      document,
+      window: {
+        addEventListener: () => {},
+        setTimeout: (callback) => {
+          timers.push(callback);
+        },
+      },
+      navigator: {},
+      URLSearchParams,
+      Element,
+      HTMLElement,
+      HTMLButtonElement: class extends HTMLElement {},
+      HTMLInputElement,
+      HTMLFormElement,
+      HTMLSelectElement: class extends HTMLElement {},
+      fetch: (url, options) => {
+        requests.push({ url, options, body: String(options.body) });
+        const reply = replies.shift() ?? { ok: true };
+        return reply.reject ? Promise.reject(new Error('offline')) : Promise.resolve(reply);
+      },
+    },
+    { filename: 'portal.js' },
+  );
+  const choose = async (value) => {
+    for (const r of radios) r.checked = r.value === value;
+    listeners.change({ target: radios.find((r) => r.value === value) });
+    // Let the chained fetch settle, then run the live-region timer announce() sets.
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const callback of timers.splice(0)) callback();
+  };
+  return { attributes, meta, live, requests, radios, choose };
+}
+
+test('a chosen appearance applies at once, with the CSRF token, and says it was saved', async () => {
+  const page = appearancePage();
+  await page.choose('high-contrast');
+  assert.equal(page.attributes['data-theme'], 'high-contrast');
+  assert.equal(page.meta.content, 'dark');
+  assert.equal(page.requests.length, 1);
+  const [request] = page.requests;
+  assert.equal(request.options.method, 'POST');
+  assert.equal(request.options.credentials, 'same-origin');
+  assert.equal(request.options.headers.Accept, 'application/json');
+  assert.equal(request.body, 'theme=high-contrast&csrf_token=FAKE-csrf-token');
+  assert.equal(page.live.textContent, 'FAKE saved');
+});
+
+test('System removes the theme attribute and lets the device decide again', async () => {
+  const page = appearancePage({ initial: 'dark' });
+  assert.equal(page.attributes['data-theme'], 'dark');
+  await page.choose('system');
+  assert.equal('data-theme' in page.attributes, false);
+  assert.equal(page.meta.content, 'light dark');
+  await page.choose('light');
+  assert.equal(page.attributes['data-theme'], 'light');
+  assert.equal(page.meta.content, 'light');
+});
+
+test('a choice that could not be saved goes back to the stored one and says so', async () => {
+  for (const reply of [{ ok: false }, { reject: true }]) {
+    const page = appearancePage({ initial: 'light', answers: [reply] });
+    await page.choose('high-contrast');
+    assert.equal(page.attributes['data-theme'], 'light');
+    assert.equal(page.meta.content, 'light');
+    assert.equal(page.radios.find((r) => r.checked).value, 'light');
+    assert.equal(page.live.textContent, 'FAKE not saved');
+  }
+});
+
+test('quick clicks are saved one after another and end on the last choice', async () => {
+  const page = appearancePage();
+  await page.choose('light');
+  await page.choose('dark');
+  assert.deepEqual(
+    page.requests.map((request) => request.body),
+    ['theme=light&csrf_token=FAKE-csrf-token', 'theme=dark&csrf_token=FAKE-csrf-token'],
+  );
+  assert.equal(page.attributes['data-theme'], 'dark');
+});
+
+test('a page with no appearance form is left alone', () => {
+  const page = appearancePage();
+  assert.ok(page.requests.length === 0);
+});

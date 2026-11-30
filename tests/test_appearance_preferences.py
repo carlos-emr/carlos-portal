@@ -14,9 +14,11 @@
 
 """The Preferences module: appearance (System, Light, Dark, and High contrast) and language.
 
-The choice is two cookies, applied on the server as `data-theme` and `data-contrast` on `<html>`
-(so there is no flash), and the language buttons moved here from the signed-in header. Synthetic
-accounts and values only.
+The choice is one cookie, applied on the server as `data-theme` on `<html>` (so there is no
+flash); High contrast is one of the four themes, not a switch. Each choice applies as it is made
+(the page posts it and asks for JSON; the Save button is only for a browser without script), and
+an earlier build's `portal_contrast=more` cookie reads as High contrast. The language buttons
+moved here from the signed-in header. Synthetic accounts and values only.
 """
 
 import re
@@ -28,10 +30,9 @@ from fastapi.testclient import TestClient
 from carlos_patient_portal import web_support
 from carlos_patient_portal.appearance import (
     APPEARANCE_COOKIE_MAX_AGE_SECONDS,
-    CONTRAST_COOKIE_NAME,
+    LEGACY_CONTRAST_COOKIE_NAME,
     THEME_COOKIE_NAME,
     Appearance,
-    normalize_contrast,
     normalize_theme,
     read_appearance,
     set_appearance_cookies,
@@ -55,6 +56,7 @@ NEW_KEYS = (
     "appearance_high_contrast_help",
     "preferences_save",
     "preferences_saved",
+    "preferences_save_failed",
     "preferences_language",
 )
 HTML_TAG = re.compile(r"<html\b[^>]*>")
@@ -65,51 +67,72 @@ COLOR_SCHEME_META = re.compile(r'<meta name="color-scheme" content="([^"]*)">')
 
 
 def test_no_cookie_and_unknown_values_read_as_the_default() -> None:
-    assert read_appearance({}) == Appearance("system", "standard")
+    assert read_appearance({}) == Appearance("system")
     assert read_appearance(None) == Appearance()
     assert read_appearance(object()) == Appearance()
-    hostile = {THEME_COOKIE_NAME: 'dark"><script>', CONTRAST_COOKIE_NAME: "MORE"}
+    hostile = {THEME_COOKIE_NAME: 'dark"><script>', LEGACY_CONTRAST_COOKIE_NAME: "MORE"}
     assert read_appearance(hostile) == Appearance()
     assert read_appearance({THEME_COOKIE_NAME: "Dark"}) == Appearance(), "values are exact"
     assert read_appearance({THEME_COOKIE_NAME: ""}).theme == "system"
 
 
-@pytest.mark.parametrize("value", [None, 7, ["dark"], b"dark", "", "dark ", "DARK", "auto"])
-def test_a_theme_or_contrast_that_is_not_on_the_allow_list_is_the_default(value) -> None:
+@pytest.mark.parametrize(
+    "value", [None, 7, ["dark"], b"dark", "", "dark ", "DARK", "auto", "High-Contrast", "more"]
+)
+def test_a_theme_that_is_not_on_the_allow_list_is_the_default(value) -> None:
     assert normalize_theme(value) == "system"
-    assert normalize_contrast(value) == "standard"
+
+
+@pytest.mark.parametrize("theme", ["system", "light", "dark", "high-contrast"])
+def test_each_of_the_four_choices_reads_back_as_itself(theme) -> None:
+    assert normalize_theme(theme) == theme
+    assert read_appearance({THEME_COOKIE_NAME: theme}) == Appearance(theme)
 
 
 def test_the_html_attributes_are_set_only_for_what_was_explicitly_chosen() -> None:
     assert str(Appearance().html_attributes) == ""
-    assert str(Appearance("system", "standard").html_attributes) == ""
+    assert str(Appearance("system").html_attributes) == ""
     assert str(Appearance("dark").html_attributes) == ' data-theme="dark"'
     assert str(Appearance("light").html_attributes) == ' data-theme="light"'
-    assert str(Appearance("system", "more").html_attributes) == ' data-contrast="more"'
-    assert (
-        str(Appearance("dark", "more").html_attributes) == ' data-theme="dark" data-contrast="more"'
-    )
+    assert str(Appearance("high-contrast").html_attributes) == ' data-theme="high-contrast"'
+    # There is no second attribute: High contrast is a theme, not a switch on top of one.
+    assert "data-contrast" not in str(Appearance("high-contrast").html_attributes)
 
 
 def test_the_color_scheme_meta_says_both_until_one_is_chosen() -> None:
     assert Appearance().color_scheme == "light dark"
-    assert Appearance("system", "more").color_scheme == "light dark"
     assert Appearance("light").color_scheme == "light"
-    assert Appearance("dark", "more").color_scheme == "dark"
+    assert Appearance("dark").color_scheme == "dark"
+    # High contrast is a black-ground palette: it says dark, as myCarlos's does.
+    assert Appearance("high-contrast").color_scheme == "dark"
+
+
+def test_an_earlier_builds_contrast_cookie_reads_as_the_high_contrast_theme() -> None:
+    assert read_appearance({LEGACY_CONTRAST_COOKIE_NAME: "more"}) == Appearance("high-contrast")
+    # Whatever theme cookie sits beside it, until a new choice replaces it.
+    both = {THEME_COOKIE_NAME: "dark", LEGACY_CONTRAST_COOKIE_NAME: "more"}
+    assert read_appearance(both) == Appearance("high-contrast")
+    # The old "standard" value, or anything else, changes nothing.
+    for value in ("standard", "MORE", "yes", "", "more "):
+        beside = {THEME_COOKIE_NAME: "dark", LEGACY_CONTRAST_COOKIE_NAME: value}
+        assert read_appearance(beside) == Appearance("dark"), value
 
 
 @pytest.mark.parametrize("secure", [True, False])
-def test_the_choice_is_two_year_long_http_only_lax_cookies_for_the_whole_site(secure) -> None:
+def test_the_choice_is_a_year_long_http_only_lax_cookie_for_the_whole_site(secure) -> None:
     response = Response()
-    set_appearance_cookies(response, Appearance("dark", "more"), secure=secure)
+    set_appearance_cookies(response, Appearance("high-contrast"), secure=secure)
     cookies = {value.split("=", 1)[0]: value for value in response.headers.getlist("set-cookie")}
-    assert set(cookies) == {THEME_COOKIE_NAME, CONTRAST_COOKIE_NAME}
-    for name, expected in ((THEME_COOKIE_NAME, "dark"), (CONTRAST_COOKIE_NAME, "more")):
-        header = cookies[name]
-        assert header.startswith(f"{name}={expected};")
-        assert f"Max-Age={APPEARANCE_COOKIE_MAX_AGE_SECONDS}" in header
-        assert "Path=/" in header and "HttpOnly" in header and "SameSite=lax" in header
-        assert ("Secure" in header) is secure
+    assert set(cookies) == {THEME_COOKIE_NAME, LEGACY_CONTRAST_COOKIE_NAME}
+    header = cookies[THEME_COOKIE_NAME]
+    assert header.startswith(f"{THEME_COOKIE_NAME}=high-contrast;")
+    assert f"Max-Age={APPEARANCE_COOKIE_MAX_AGE_SECONDS}" in header
+    assert "Path=/" in header and "HttpOnly" in header and "SameSite=lax" in header
+    assert ("Secure" in header) is secure
+    # The earlier build's second cookie is deleted by the same answer.
+    removed = cookies[LEGACY_CONTRAST_COOKIE_NAME]
+    assert removed.startswith(f"{LEGACY_CONTRAST_COOKIE_NAME}=;") or '=""' in removed
+    assert "Max-Age=0" in removed and "Path=/" in removed
 
 
 # --- The strings: all seven languages -------------------------------------------------------------
@@ -160,52 +183,101 @@ def test_the_sidebar_has_a_preferences_tab_right_after_help() -> None:
     assert 'href="/portal/preferences"' in client.get("/portal/help").text
 
 
-def test_appearance_is_a_named_radio_group_of_three_and_high_contrast_a_described_checkbox() -> (
-    None
-):
+def test_appearance_is_one_named_radio_group_of_four_with_high_contrast_its_own_mode() -> None:
     client, _ = signed_in_client()
     page = client.get("/portal/preferences").text
     group = page[page.index('<fieldset class="preference-group">') : page.index("</fieldset>")]
     assert "<legend>Colour scheme</legend>" in group
-    radios = re.findall(r'<input type="radio" name="theme" value="(\w+)"( checked)?>', group)
-    assert radios == [("system", " checked"), ("light", ""), ("dark", "")]
-    for label in ("System", "Light", "Dark"):
-        assert f"<span>{label}</span>" in group
-    # High contrast is its own checkbox, off by default, described by the line under it.
-    assert re.search(
-        r'<input type="checkbox" name="contrast" value="more" '
-        r'aria-describedby="preferences-contrast-help">',
-        page,
+    radios = re.findall(
+        r'<input type="radio" name="theme" value="([\w-]+)"[^>]*?( checked)?>', group
     )
+    assert radios == [("system", " checked"), ("light", ""), ("dark", ""), ("high-contrast", "")]
+    for label in ("System", "Light", "Dark", "High contrast"):
+        assert f"<span>{label}</span>" in group
+    # High contrast is a radio like the others (no checkbox on top of Light or Dark), described by
+    # the line under the group.
+    assert 'type="checkbox"' not in page
+    assert 'name="contrast"' not in page
+    assert re.search(r'value="high-contrast" aria-describedby="preferences-contrast-help"', group)
     assert 'id="preferences-contrast-help"' in page
-    assert "High contrast" in page and "Save preferences" in page
-    # The form is a POST with the CSRF token.
+    # The form is a POST with the CSRF token, and the script's hooks.
     assert re.search(r'method="post" action="[^"]*/portal/preferences"', page)
+    assert "data-appearance-form" in page and "data-saved-text=" in page
+    assert "data-failed-text=" in page
     assert CSRF_TOKEN_PATTERN.search(page) is not None
 
 
-def test_saving_dark_with_high_contrast_sets_the_cookies_and_the_html_attributes() -> None:
+def test_the_save_button_is_there_only_without_script() -> None:
+    client, _ = signed_in_client()
+    page = client.get("/portal/preferences").text
+    # Inside <noscript>: a browser with script never shows it, since each choice applies at once.
+    assert re.search(r"<noscript>\s*<button[^>]*>Save preferences</button>\s*</noscript>", page)
+    assert page.count("Save preferences") == 1
+
+
+def test_saving_high_contrast_sets_the_cookie_and_the_html_attribute() -> None:
     client, _ = signed_in_client()
     token = preferences_form_token(client)
     saved = client.post(
         "/portal/preferences",
-        data={"csrf_token": token, "theme": "dark", "contrast": "more"},
+        data={"csrf_token": token, "theme": "high-contrast"},
         follow_redirects=False,
     )
     assert saved.status_code == 303
     assert saved.headers["location"] == "/portal/preferences?status=saved"
-    assert client.cookies.get(THEME_COOKIE_NAME) == "dark"
-    assert client.cookies.get(CONTRAST_COOKIE_NAME) == "more"
+    assert client.cookies.get(THEME_COOKIE_NAME) == "high-contrast"
 
     page = client.get("/portal/preferences?status=saved").text
     html = HTML_TAG.search(page).group(0)
-    assert html == '<html lang="en" data-theme="dark" data-contrast="more">'
+    assert html == '<html lang="en" data-theme="high-contrast">'
     assert COLOR_SCHEME_META.search(page).group(1) == "dark"
     assert "Preferences saved." in page
     # The form shows what is chosen.
-    assert re.search(r'name="theme" value="dark" checked', page)
-    assert re.search(r'name="contrast" value="more"[^>]*checked', page)
-    assert not re.search(r'name="theme" value="system" checked', page)
+    assert re.search(r'name="theme" value="high-contrast"[^>]* checked', page)
+    assert not re.search(r'name="theme" value="system"[^>]* checked', page)
+
+
+def test_the_script_saves_a_choice_without_leaving_the_page() -> None:
+    client, _ = signed_in_client()
+    token = preferences_form_token(client)
+    answer = client.post(
+        "/portal/preferences",
+        data={"csrf_token": token, "theme": "dark"},
+        headers={"Accept": "application/json"},
+        follow_redirects=False,
+    )
+    # No redirect and no reload: a small JSON answer, and the cookie is set all the same.
+    assert answer.status_code == 200
+    assert answer.json() == {"theme": "dark"}
+    assert answer.headers["cache-control"] == "no-store"
+    assert client.cookies.get(THEME_COOKIE_NAME) == "dark"
+    assert HTML_TAG.search(client.get("/portal/help").text).group(0) == (
+        '<html lang="en" data-theme="dark">'
+    )
+
+
+def test_the_script_answer_still_needs_the_csrf_token() -> None:
+    client, _ = signed_in_client()
+    refused = client.post(
+        "/portal/preferences",
+        data={"theme": "dark"},
+        headers={"Accept": "application/json"},
+        follow_redirects=False,
+    )
+    assert refused.status_code == 403
+    assert THEME_COOKIE_NAME not in client.cookies
+
+
+def test_a_hand_edited_theme_in_the_script_answer_is_the_default() -> None:
+    client, _ = signed_in_client()
+    answer = client.post(
+        "/portal/preferences",
+        data={"csrf_token": preferences_form_token(client), "theme": 'dark"><x'},
+        headers={"Accept": "application/json"},
+        follow_redirects=False,
+    )
+    assert answer.status_code == 200
+    assert answer.json() == {"theme": "system"}
 
 
 def test_light_is_chosen_explicitly_and_system_sets_no_attribute_at_all() -> None:
@@ -222,36 +294,56 @@ def test_light_is_chosen_explicitly_and_system_sets_no_attribute_at_all() -> Non
     assert COLOR_SCHEME_META.search(page).group(1) == "light dark"
 
 
-def test_an_unchecked_high_contrast_box_turns_it_back_off() -> None:
+def test_choosing_another_theme_after_high_contrast_turns_it_off() -> None:
     client, _ = signed_in_client()
-    save_preferences(client, theme="dark", contrast="more")
-    assert 'data-contrast="more"' in client.get("/portal/help").text
+    save_preferences(client, theme="high-contrast")
+    assert 'data-theme="high-contrast"' in client.get("/portal/help").text
     save_preferences(client, theme="dark")
-    assert client.cookies.get(CONTRAST_COOKIE_NAME) == "standard"
-    assert "data-contrast" not in client.get("/portal/help").text
+    assert client.cookies.get(THEME_COOKIE_NAME) == "dark"
+    page = client.get("/portal/help").text
+    assert 'data-theme="dark"' in page and "high-contrast" not in HTML_TAG.search(page).group(0)
+
+
+def test_an_earlier_builds_contrast_cookie_shows_as_high_contrast_until_a_new_choice() -> None:
+    client, _ = signed_in_client()
+    client.cookies.set(THEME_COOKIE_NAME, "dark")
+    client.cookies.set(LEGACY_CONTRAST_COOKIE_NAME, "more")
+    page = client.get("/portal/preferences").text
+    assert HTML_TAG.search(page).group(0) == '<html lang="en" data-theme="high-contrast">'
+    assert COLOR_SCHEME_META.search(page).group(1) == "dark"
+    # The form shows High contrast as the chosen mode, and nothing else.
+    assert re.search(r'name="theme" value="high-contrast"[^>]* checked', page)
+    assert not re.search(r'name="theme" value="dark"[^>]* checked', page)
+    # Any new choice replaces it: the old cookie is deleted, so the new one is what is read.
+    saved = save_preferences(client, theme="light")
+    assert saved.status_code == 303
+    assert LEGACY_CONTRAST_COOKIE_NAME not in client.cookies
+    page = client.get("/portal/help").text
+    assert HTML_TAG.search(page).group(0) == '<html lang="en" data-theme="light">'
 
 
 @pytest.mark.parametrize(
-    ("theme", "contrast"),
+    "theme",
     [
-        ('dark"><script>alert(1)</script>', "more"),
-        ("DARK", "MORE"),
-        ("", "yes"),
-        ("light\r\nSet-Cookie: x=1", "more "),
+        'dark"><script>alert(1)</script>',
+        "DARK",
+        "",
+        "light\r\nSet-Cookie: x=1",
+        "more",
+        "High-Contrast",
     ],
 )
-def test_a_hand_edited_form_can_only_ever_get_the_default_look(theme: str, contrast: str) -> None:
+def test_a_hand_edited_form_can_only_ever_get_the_default_look(theme: str) -> None:
     client, _ = signed_in_client()
     token = preferences_form_token(client)
     response = client.post(
         "/portal/preferences",
-        data={"csrf_token": token, "theme": theme, "contrast": contrast},
+        # A "contrast" field from a page of the earlier build changes nothing: only theme counts.
+        data={"csrf_token": token, "theme": theme, "contrast": "more"},
         follow_redirects=False,
     )
     assert response.status_code == 303
     assert client.cookies.get(THEME_COOKIE_NAME) == "system"
-    wanted = "more" if contrast == "more" else "standard"
-    assert client.cookies.get(CONTRAST_COOKIE_NAME) == wanted
     assert "<script>alert" not in client.get("/portal/preferences").text
     assert "x=1" not in "".join(response.headers.get_list("set-cookie"))
 
@@ -259,7 +351,7 @@ def test_a_hand_edited_form_can_only_ever_get_the_default_look(theme: str, contr
 def test_a_hand_edited_cookie_is_never_echoed_into_the_page() -> None:
     client = TestClient(migrated_development_app())
     client.cookies.set(THEME_COOKIE_NAME, 'dark" onload="alert(1)')
-    client.cookies.set(CONTRAST_COOKIE_NAME, "<b>more</b>")
+    client.cookies.set(LEGACY_CONTRAST_COOKIE_NAME, "<b>more</b>")
     page = client.get("/").text
     assert HTML_TAG.search(page).group(0) == '<html lang="en">'
     assert "onload" not in page and "<b>more</b>" not in page
@@ -296,13 +388,10 @@ def test_an_unknown_status_shows_no_notice() -> None:
 @pytest.mark.parametrize("path", ["/", "/auth/password-reset"])
 def test_the_choice_applies_to_the_pages_before_sign_in_too(path: str) -> None:
     client = TestClient(migrated_development_app())
-    client.cookies.set(THEME_COOKIE_NAME, "dark")
-    client.cookies.set(CONTRAST_COOKIE_NAME, "more")
+    client.cookies.set(THEME_COOKIE_NAME, "high-contrast")
     response = client.get(path)
     assert response.status_code == 200
-    assert HTML_TAG.search(response.text).group(0) == (
-        '<html lang="en" data-theme="dark" data-contrast="more">'
-    )
+    assert HTML_TAG.search(response.text).group(0) == '<html lang="en" data-theme="high-contrast">'
     assert COLOR_SCHEME_META.search(response.text).group(1) == "dark"
     # Different per browser, so nothing may be cached and shared.
     assert response.headers["cache-control"] == "no-store"
@@ -383,6 +472,8 @@ def test_the_preferences_page_is_fully_translated_in_every_language(option) -> N
         "appearance_high_contrast",
         "appearance_high_contrast_help",
         "preferences_save",
+        "preferences_saved",
+        "preferences_save_failed",
         "preferences_language",
     ):
         assert text[key] in page, f"{option.code}: {key}"

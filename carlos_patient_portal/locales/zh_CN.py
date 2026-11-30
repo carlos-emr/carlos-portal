@@ -312,6 +312,7 @@ TEXT: dict[str, str] = {
     "appearance_high_contrast_help": "文字和边框更醒目，焦点轮廓更粗。",
     "preferences_save": "保存偏好设置",
     "preferences_saved": "偏好设置已保存。",
+    "preferences_save_failed": "无法保存您的选择，页面已恢复为之前的设置。",
     "preferences_language": "语言",
     "password_updated": "密码已更新",
     "patient_dashboard": "患者主页",

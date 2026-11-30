@@ -179,6 +179,71 @@ async function assertAccessiblePage(page, surface) {
   await assertNoSeriousAxeIssues(page, surface);
 }
 
+// Preferences > Appearance: four choices in one radio group (System, Light, Dark, High contrast); a
+// choice applies the moment it is made, with no page load and no Save button; the server then
+// paints the same choice first on the next load; an earlier build's `portal_contrast=more` cookie
+// reads as High contrast; and High contrast really is black and white with a yellow accent, like
+// myCarlos's, not a sharper dark. The seeded appearance (System) is put back at the end.
+async function checkAppearanceModes(page) {
+  await page.locator('.module-nav').getByRole('link', { name: 'Preferences', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === portalPathname('/portal/preferences'));
+  await page.getByRole('heading', { name: 'Preferences', exact: true }).waitFor();
+  const group = page.getByRole('group', { name: 'Colour scheme', exact: true });
+  const theme = () => page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  assert(await group.getByRole('radio').count() === 4,
+    'Appearance should be one group of four: System, Light, Dark and High contrast');
+  assert(await page.locator('input[type="checkbox"], input[name="contrast"]').count() === 0,
+    'High contrast is a choice in the group, not a checkbox');
+  assert(await page.getByRole('button', { name: 'Save preferences', exact: true }).count() === 0,
+    'with script a choice applies at once: the Save button is only for a browser without script');
+  const choose = async (label, expected) => {
+    // A marker proves the page was not reloaded: it would be gone after a navigation.
+    await page.evaluate(() => { window.carlosNoReload = true; });
+    await group.locator('label.segmented-option', { hasText: label }).click();
+    await page.waitForFunction(
+      (wanted) => document.documentElement.getAttribute('data-theme') === wanted,
+      expected,
+    );
+    assert(await page.evaluate(() => window.carlosNoReload === true),
+      `choosing ${label} reloaded the page`);
+    await page.locator('#portal-live-status').filter({ hasText: 'Preferences saved.' }).waitFor();
+    // The same choice is what the server paints first on the next load.
+    await page.reload();
+    assert(await theme() === expected, `${label} was not kept after a reload`);
+    assert(await group.getByRole('radio', { name: label, exact: true }).isChecked(),
+      `${label} is not shown as chosen after a reload`);
+  };
+  await choose('Dark', 'dark');
+  await choose('Light', 'light');
+  await choose('High contrast', 'high-contrast');
+  const look = await page.evaluate(() => {
+    const style = (selector, property) => getComputedStyle(document.querySelector(selector))[property];
+    return {
+      page: style('body', 'backgroundColor'),
+      text: style('h1', 'color'),
+      border: style('.settings-section', 'borderTopColor'),
+      scheme: document.querySelector('meta[name="color-scheme"]').getAttribute('content'),
+    };
+  });
+  assert(look.scheme === 'dark', `High contrast says color-scheme ${look.scheme}, not dark`);
+  assert(['rgb(0, 0, 0)'].includes(look.page), `High contrast should sit on black, not ${look.page}`);
+  assert(look.border === 'rgb(255, 255, 255)', `High contrast borders should be white, not ${look.border}`);
+  await assertAccessiblePage(page, 'Preferences page in High contrast');
+  await page.screenshot({ path: screenshotPath('patient-portal-preferences-high-contrast'), fullPage: true });
+  // An earlier build kept High contrast in its own cookie: it must still read as High contrast, and
+  // any new choice must replace it.
+  await choose('System', null);
+  await page.context().addCookies([{ name: 'portal_contrast', value: 'more', url: page.url() }]);
+  await page.reload();
+  assert(await theme() === 'high-contrast', 'the earlier build\'s contrast cookie did not read as High contrast');
+  assert(await group.getByRole('radio', { name: 'High contrast', exact: true }).isChecked(),
+    'the earlier build\'s contrast cookie is not shown as High contrast');
+  await choose('Light', 'light');
+  assert(!(await page.context().cookies()).some((cookie) => cookie.name === 'portal_contrast'),
+    'choosing a new appearance should delete the earlier contrast cookie');
+  await choose('System', null);
+}
+
 // Stands in for the CARLOS polling job: reports a result for the patient's pending pick on the
 // seeded offer. The browser run has no CARLOS and no internal API token, so the seed script calls
 // the same service function the internal choice-result endpoint uses.
@@ -1285,6 +1350,7 @@ function screenshotPath(name) {
     );
 
     await page.setViewportSize({ width: 390, height: 844 });
+    await checkAppearanceModes(page);
     await page.locator('.module-nav').getByRole('link', { name: 'Account', exact: true }).click();
     await page.waitForURL((url) => url.pathname === portalPathname('/portal/account'));
     await page.getByRole('heading', { name: 'Account' }).waitFor();

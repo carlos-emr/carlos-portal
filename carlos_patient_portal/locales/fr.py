@@ -410,6 +410,9 @@ TEXT: dict[str, str] = {
     ),
     "preferences_save": "Enregistrer les préférences",
     "preferences_saved": "Préférences enregistrées.",
+    "preferences_save_failed": (
+        "Votre choix n’a pas pu être enregistré; la page est revenue au précédent."
+    ),
     "preferences_language": "Langue",
     "password_updated": "Mot de passe mis à jour",
     "patient_dashboard": "Tableau de bord du patient",
