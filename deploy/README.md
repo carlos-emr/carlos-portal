@@ -78,21 +78,29 @@ The steps below use the example hostname `portal.example.ca`; replace it everywh
      be using port 80 at that moment), then set the two paths in the file to
      `/etc/letsencrypt/live/portal.example.ca/fullchain.pem` and `.../privkey.pem`. That certificate's
      renewal is remembered as the standalone listener, which cannot bind port 80 while nginx runs, and
-     running step 3's command on it only reinstalls the certificate without changing how it renews. Once
-     nginx is up, switch its renewal to the nginx plugin (certbot 2.3.0 or later; check
-     `certbot --version`, because older distribution packages have no `reconfigure`):
+     running step 3's command on it only reinstalls the certificate without changing how it renews.
+     Decide how renewal will work **before** the first issuance, because nginx is not running yet:
 
-     ```bash
-     sudo certbot reconfigure --cert-name portal.example.ca --nginx --deploy-hook "systemctl reload nginx"
-     ```
+     - **Certbot 2.3.0 or later** (check `certbot --version`; older distribution packages have no
+       `reconfigure`): issue it plainly, and once nginx is up switch its renewal to the nginx plugin:
 
-     It re-runs a dry run with the new settings and saves them only if that succeeds. With an older
-     certbot, issue the certificate the standalone way but let every renewal stop and start nginx
-     itself, accepting a short outage at each renewal:
+       ```bash
+       sudo certbot reconfigure --cert-name portal.example.ca --nginx --deploy-hook "systemctl reload nginx"
+       ```
 
-     ```bash
-     sudo certbot certonly --standalone -d portal.example.ca --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx"
-     ```
+       It re-runs a dry run with the new settings and saves them only if that succeeds. The dry run
+       can prompt, so in a script add `-n` (`--non-interactive`).
+     - **An older certbot, or if you accept a short outage at each renewal:** put the hooks on the
+       **first** issuance, so every renewal stops and starts nginx itself:
+
+       ```bash
+       sudo certbot certonly --standalone -d portal.example.ca --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx"
+       ```
+
+       If the certificate already exists, running that again offers to keep it, and keeping saves no
+       hooks: choose "Renew & replace" (one more issuance against Let's Encrypt's rate limits), or
+       add `pre_hook = systemctl stop nginx` and `post_hook = systemctl start nginx` under
+       `[renewalparams]` in `/etc/letsencrypt/renewal/portal.example.ca.conf`.
 
      Then check renewal in step 4.
 
