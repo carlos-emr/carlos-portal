@@ -49,14 +49,24 @@ def test_the_fixture_is_exactly_what_the_generator_makes():
 
 def test_every_listed_case_gives_its_expected_answer_from_the_reference_validators():
     for item in FIXTURE["outer_cases"]:
-        assert (reference.check_outer(item["object"], now=item["now"]) or "accept") == item[
-            "expect"
-        ], item["name"]
+        result = reference.check_outer(
+            item["object"], now=item["now"], unsolicited=item["unsolicited"]
+        )
+        assert (result or "accept") == item["expect"], item["name"]
     for item in FIXTURE["envelope_cases"]:
         working = reference.PHASES[item["phase"]]
-        assert (reference.check_envelope(item["object"], working) or "accept") == item["expect"], (
-            item["name"]
+        result = reference.check_envelope(item["object"], working, item["unsolicited"])
+        assert (result or "accept") == item["expect"], item["name"]
+    for item in FIXTURE["request_cases"]:
+        result = reference.check_request(item["object"], item["now"])
+        assert (result or "accept") == item["expect"], item["name"]
+    outer = FIXTURE["end_to_end"]["outer"]
+    for item in FIXTURE["admission_cases"]:
+        value = {**outer, "request_ref": item["request_ref"]}
+        result = reference.portal_admit(
+            value, item["row"], item["now"], unsolicited=item["unsolicited"]
         )
+        assert result == item["expect"], item["name"]
     for item in FIXTURE["ack_cases"]:
         assert (reference.check_ack(item["object"]) or "accept") == item["expect"], item["name"]
     for item in FIXTURE["recall_cases"]:
@@ -85,12 +95,20 @@ def test_exactly_these_cases_are_accepted_and_every_other_is_refused_with_a_reas
         "exactly as built",
         "with a clock inside its lifetime",
         "created_at ahead of the clock within the skew",
+        "no request_ref while unsolicited_send is on (reserved, not enabled by this version)",
     }
     assert accepted(FIXTURE["envelope_cases"]) == {
         "exactly as built",
         "a line feed in the body is allowed",
         "text and no attachment",
         "video in phase 2",
+        "no request_ref while unsolicited_send is on (reserved)",
+    }
+    assert accepted(FIXTURE["request_cases"]) == {
+        "as built",
+        "a line feed in the words is allowed",
+        "words of exactly 512 bytes",
+        "a window of exactly 30 days",
     }
     assert accepted(FIXTURE["ack_cases"]) == {
         "collected",
@@ -117,6 +135,7 @@ def test_exactly_these_cases_are_accepted_and_every_other_is_refused_with_a_reas
     for key in (
         "outer_cases",
         "envelope_cases",
+        "request_cases",
         "ack_cases",
         "recall_cases",
         "inbox_key_cases",
@@ -135,7 +154,7 @@ def test_the_version_is_exactly_the_integer_one_everywhere():
         by_name = {case["name"]: case for case in FIXTURE[key]}
         for label in ("2", "as text", "true", "1.0", "null"):
             assert by_name[f"version {label}"]["expect"] == "unsupported_version", (key, label)
-    for key in ("ack_cases", "recall_cases"):
+    for key in ("ack_cases", "recall_cases", "request_cases"):
         for case in FIXTURE[key]:
             if case["name"].startswith("version"):
                 assert case["expect"] == "unsupported_version"
@@ -233,6 +252,7 @@ def test_a_signature_covers_a_domain_and_the_canonical_bytes_never_the_payload_a
         "ack": FIXTURE["acks"]["collected"],
         "recall": FIXTURE["recall"],
         "inbox_key": FIXTURE["inbox_key"],
+        "request": FIXTURE["request"],
     }
     inputs = set()
     for kind, item in kinds.items():
@@ -242,10 +262,10 @@ def test_a_signature_covers_a_domain_and_the_canonical_bytes_never_the_payload_a
         assert expected != payload
         assert expected.startswith((len(reference.SIGN_DOMAINS[kind])).to_bytes(8, "big"))
         inputs.add(expected)
-    assert len(inputs) == 4
+    assert len(inputs) == 5
     # The same payload under two domains gives two different inputs: no cross-purpose replay.
     same = b"{}"
-    assert len({reference.signing_input(kind, same) for kind in reference.SIGN_DOMAINS}) == 4
+    assert len({reference.signing_input(kind, same) for kind in reference.SIGN_DOMAINS}) == 5
     assert FIXTURE["compact_form"].count("canonical(parse(payload)) == payload") == 1
 
 
@@ -300,7 +320,7 @@ def test_the_document_carries_the_limits_and_the_defaults_the_fixture_has():
     for phase in ("phase1", "phase2_video"):
         assert phase in FIXTURE["phases"] and phase in DOC
     assert "Ben may change any" in DOC
-    for question in range(1, 13):
+    for question in range(1, 15):
         assert f"| Q{question} |" in DOC, question
 
 
@@ -346,3 +366,155 @@ def test_canonical_bytes_are_i_json_and_the_text_unassigned_rule_is_stated():
     for step in FIXTURE["check_order"]:
         assert step
     assert [step[0] for step in FIXTURE["check_order"]] == ["1", "2", "3", "4", "5"]
+
+
+# --- the request-only window (upload requests) ---------------------------------------------------
+
+
+def admissions():
+    return {case["name"]: case for case in FIXTURE["admission_cases"]}
+
+
+def test_a_closed_window_gives_one_answer_that_says_nothing_about_the_request():
+    cases = admissions()
+    closed = [
+        "no such request",
+        "another account's request",
+        "a request already used by another send",
+        "a request reserved by another send",
+        "a reservation idle for exactly an hour still holds",
+        "a withdrawn request",
+        "an open request past its time",
+    ]
+    for name in closed:
+        assert cases[name]["expect"] == "not_found", name
+    # One status and one body for all of them: nothing tells the cases apart.
+    answer = FIXTURE["admission_answers"]["not_found"]
+    assert answer == [404, {"code": "not_found"}]
+    assert {tuple(map(str, FIXTURE["admission_answers"][cases[n]["expect"]])) for n in closed} == {
+        tuple(map(str, answer))
+    }
+    # The two other refusals are for a live request of the device's own account, or for no request.
+    assert (
+        cases["a request that allows one file when the send has two"]["expect"] == "request_limit"
+    )
+    assert cases["no request_ref while unsolicited_send is off"]["expect"] == "request_required"
+
+
+def test_the_window_is_for_exactly_one_send_and_a_retry_is_not_a_second_window():
+    cases = admissions()
+    assert cases["an open request"]["expect"] == "created"
+    assert cases["a request already used by this send, retried"]["expect"] == "same_record"
+    assert cases["a request reserved by this send, retried"]["expect"] == "same_record"
+    # A reservation holds the request against expiry, and lapses only when idle for over an hour.
+    assert (
+        cases["a request reserved by this send does not run out under the upload"]["expect"]
+        == "same_record"
+    )
+    assert (
+        cases["a reservation idle for more than an hour opens the request again"]["expect"]
+        == "created"
+    )
+    assert reference.LIMITS["reservation_idle_seconds"] == 3600
+    states, transitions = FIXTURE["request_states"], FIXTURE["request_transitions"]
+    assert set(states) == set(transitions)
+    for source, targets in transitions.items():
+        assert set(targets) <= set(states), source
+    for final in ("submitted", "withdrawn", "expired"):
+        assert transitions[final] == [], final
+    # Only an open request can be reserved, only a reservation can be submitted, none reopens.
+    assert [s for s, t in transitions.items() if "reserved" in t] == ["open"]
+    assert [s for s, t in transitions.items() if "submitted" in t] == ["reserved"]
+    assert "open" not in transitions["submitted"]
+    for state, meaning in states.items():
+        assert meaning["by"] and meaning["never_means"], state
+    assert not {"read", "seen", "reviewed"} & set(states)
+
+
+def test_unsolicited_sending_is_off_by_default_and_every_send_names_its_request():
+    caps = FIXTURE["capabilities"]
+    assert caps["defaults"]["unsolicited_send"] is False
+    assert {"unsolicited_send", "upload_requests"} <= set(caps["fields"])
+    assert "unsolicited_send" in DOC and "defaults to false" in DOC
+    for key in ("outer_cases", "envelope_cases"):
+        by_name = {case["name"]: case for case in FIXTURE[key]}
+        off = by_name["no request_ref while unsolicited_send is off"]
+        assert off["expect"] == "request_required" and off["unsolicited"] is False
+    outer = FIXTURE["end_to_end"]["outer"]
+    envelope = FIXTURE["end_to_end"]["envelope"]
+    assert outer["request_ref"] == envelope["request_ref"] == FIXTURE["identifiers"]["request_ref"]
+    assert reference.OPAQUE_REF.match(outer["request_ref"])
+    # A request_ref in the signed envelope that the outer record does not carry is a pair failure.
+    by_name = {case["name"]: case for case in FIXTURE["pair_cases"]}
+    other = "a request_ref in the signed envelope that the portal's outer record does not carry"
+    assert by_name[other]["expect"] == "pair_request_ref"
+
+
+def test_the_words_of_a_request_reach_the_patient_but_never_the_portal():
+    request = FIXTURE["request"]
+    for words in ("need", "why", "provider"):
+        assert words in request["object"] and words not in request["portal_fields"], words
+    assert "device" in request["sealed_to"] and "never reads the words" in request["sealed_to"]
+    assert request["signed_by"].startswith("a clinic signing key")
+    assert reference.check_request(request["object"]) is None
+    assert any(
+        "what an upload request asks for" in line for line in FIXTURE["portal_does_not_learn"]
+    )
+    payload = bytes.fromhex(request["canonical"]["hex"])
+    assert payload == reference.canonical(request["object"])
+    assert len(payload) <= reference.LIMITS["request_max_bytes"]
+    assert bytes.fromhex(request["signing_input"]["hex"]) == reference.signing_input(
+        "request", payload
+    )
+
+
+def test_the_document_names_the_request_window_its_job_key_its_permission_and_its_staff_right():
+    for line in (
+        "Upload requests: the clinic asks first",
+        "`upload-sync`",
+        "`portal.upload_request.collect`",
+        "`portal.upload_request.manage`",
+        "`_portal.upload_request`",
+        "Proposed, Ben to confirm",
+        "request-only first",
+        "requesting provider's inbox",
+        "one answer, 404, with the",
+        "`request_ref`",
+    ):
+        assert line in DOC, line
+    assert DOC.count("Proposed, Ben to confirm") >= 3  # Q5 (scanner), Q13 and Q14
+    for reason in (
+        "no_such_request",
+        "request_closed",
+        "request_required",
+        "request_limit_exceeded",
+    ):
+        assert f"`{reason}`" in DOC and reason in FIXTURE["refusal_reasons"], reason
+    # The old job is gone: collecting is `upload-sync`, a separate key from the other jobs.
+    assert "send-sync" not in DOC
+    routes = {(method, path): auth for method, path, auth, _ in FIXTURE["routes"]}
+    collect = [a for (m, p), a in routes.items() if p.startswith("/internal/carlos/mycarlos/sends")]
+    assert collect and all("job upload-sync, portal.upload_request.collect" in a for a in collect)
+    staff = [a for (m, p), a in routes.items() if "/upload-requests" in p and "internal" in p]
+    assert len(staff) == 3 and all("portal.upload_request.manage" in a for a in staff)
+
+
+def test_every_request_rule_is_pinned_in_the_fixture_and_the_document_agrees_with_it():
+    for rule in (
+        "request_single_use",
+        "request_closed_answer",
+        "request_required",
+        "clinic_files_only_what_it_asked",
+    ):
+        assert FIXTURE["rules"][rule], rule
+    assert (
+        "says nothing about whether the request exists" in FIXTURE["rules"]["request_closed_answer"]
+    )
+    limits = FIXTURE["limits"]
+    assert limits["request_lifetime_max_seconds"] == 30 * 24 * 3600 and "at most 30 days" in DOC
+    assert limits["request_words_max_bytes"] == 512 and "1 to 512 bytes" in DOC
+    assert limits["request_provider_max_chars"] == 120
+    assert limits["reservation_idle_seconds"] == 3600 and "3600" in DOC
+    # A request can ask for no more than a message can hold.
+    assert reference.check_request(reference.request_object(max_files=11)) == "bad_limit"
+    assert reference.check_request(reference.request_object(max_files=10)) is None

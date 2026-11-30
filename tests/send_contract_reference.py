@@ -72,6 +72,13 @@ LIMITS = {
     "sealed_key_bytes": 80,
     "ref_chars": 22,
     "id_chars_max": 128,
+    # The upload request (the clinic asks first): the signed object, the plain-words fields and the
+    # window. A request lives at most 30 days; a reservation held by a send that goes quiet lapses.
+    "request_max_bytes": 2048,
+    "request_lifetime_max_seconds": 30 * 24 * 3600,
+    "request_words_max_bytes": 512,
+    "request_provider_max_chars": 120,
+    "reservation_idle_seconds": 3600,
 }
 
 # What a deployment may turn on. Phase 1 fits database blobs; phase 2 (video) needs object storage.
@@ -105,6 +112,7 @@ SIGN_DOMAINS = {
     "ack": b"mycarlos-send/1 ack-signature",
     "recall": b"mycarlos-send/1 recall-signature",
     "inbox_key": b"mycarlos-send/1 inbox-key-signature",
+    "request": b"mycarlos-send/1 request-signature",
 }
 
 # Fixed FAKE identifiers (UUID version 4 shape).
@@ -122,6 +130,15 @@ CREATED_AT = 1_792_450_800
 EXPIRES_AT = CREATED_AT + 3 * 24 * 3600
 FAKE_INBOX_PUBLIC_KEY = bytes(range(32))
 FAKE_REF = "AbCdEfGhIjKlMnOpQrStUv"  # 22 characters: a random 128-bit handle in the real thing
+REQUEST_REF = (
+    "Rq0123456789AbCdEfGhIj"  # the clinic's opaque handle for an upload request (22 chars)
+)
+OTHER_REQUEST_REF = "Rq9876543210ZyXwVuTsRq"
+REQUEST_CREATED_AT = CREATED_AT - 86_400  # staff asked a day before the patient sends
+REQUEST_EXPIRES_AT = REQUEST_CREATED_AT + 7 * 86_400  # the default window: seven days
+REQUEST_PROVIDER = "Dr. FAKE Provider"
+REQUEST_NEED = "FAKE: a recent blood test result, as a PDF or a photo."
+REQUEST_WHY = "FAKE: so the doctor can review it before your next visit."
 
 UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -353,7 +370,11 @@ def attachment(attachment_id, name, media_type, size, plaintext_sha256, head, pr
     }
 
 
-def envelope_object(attachments, body="FAKE message: please see the attached FAKE results."):
+def envelope_object(
+    attachments,
+    body="FAKE message: please see the attached FAKE results.",
+    request_ref=REQUEST_REF,
+):
     return {
         "attachments": attachments,
         "body": body,
@@ -365,6 +386,7 @@ def envelope_object(attachments, body="FAKE message: please see the attached FAK
         "in_reply_to": None,
         "message_id": MESSAGE_ID,
         "recipient_id": RECIPIENT_ID,
+        "request_ref": request_ref,
         "typ": "mycarlos-send-envelope",
         "v": VERSION,
     }
@@ -376,7 +398,9 @@ def sealed_size(size):
     return size + chunks * LIMITS["aead_tag"]
 
 
-def outer_object(envelope_ciphertext, visible, chain_head, sealed_key, kid):
+def outer_object(
+    envelope_ciphertext, visible, chain_head, sealed_key, kid, request_ref=REQUEST_REF
+):
     return {
         "attachment_count": len(visible),
         "attachments": visible,
@@ -391,6 +415,7 @@ def outer_object(envelope_ciphertext, visible, chain_head, sealed_key, kid):
         "kind": "documents" if visible else "message",
         "message_id": MESSAGE_ID,
         "recipient_id": RECIPIENT_ID,
+        "request_ref": request_ref,
         "sealed_key": sealed_key,
         "sealed_key_kid": kid,
         "total_size": len(envelope_ciphertext) + sum(item["size"] for item in visible),
@@ -454,8 +479,59 @@ def inbox_key_statement(
     }
 
 
+def request_object(**changes):
+    """An upload request: the clinic asks the patient for something, once, until a time. Signed by a
+    clinic signing key (ES256) and sealed to the device's own key; the portal holds only the
+    opaque fields (see PORTAL_REQUEST_FIELDS), never the words."""
+    value = {
+        "clinic_id": CLINIC_ID,
+        "created_at": REQUEST_CREATED_AT,
+        "expires_at": REQUEST_EXPIRES_AT,
+        "kid": CLINIC_KID,
+        "max_bytes": 40 * MIB,
+        "max_files": 3,
+        "need": REQUEST_NEED,
+        "provider": REQUEST_PROVIDER,
+        "recipient_id": RECIPIENT_ID,
+        "request_ref": REQUEST_REF,
+        "typ": "mycarlos-send-request",
+        "v": VERSION,
+        "why": REQUEST_WHY,
+    }
+    value.update(changes)
+    return value
+
+
 # --- the reference validators (the contract in code) --------------------------------------------
 
+REQUEST_FIELDS = {
+    "clinic_id",
+    "created_at",
+    "expires_at",
+    "kid",
+    "max_bytes",
+    "max_files",
+    "need",
+    "provider",
+    "recipient_id",
+    "request_ref",
+    "typ",
+    "v",
+    "why",
+}
+# What the PORTAL holds of a request: opaque fields only. The plain words (need, why, provider)
+# travel sealed to the device and never reach it.
+PORTAL_REQUEST_FIELDS = [
+    "request_ref",
+    "recipient_id",
+    "created_at",
+    "expires_at",
+    "max_files",
+    "max_bytes",
+    "state",
+    "reserved_by",
+    "reserved_at",
+]
 OUTER_FIELDS = {
     "attachment_count",
     "attachments",
@@ -470,6 +546,7 @@ OUTER_FIELDS = {
     "kind",
     "message_id",
     "recipient_id",
+    "request_ref",
     "sealed_key",
     "sealed_key_kid",
     "total_size",
@@ -488,6 +565,7 @@ ENVELOPE_FIELDS = {
     "in_reply_to",
     "message_id",
     "recipient_id",
+    "request_ref",
     "typ",
     "v",
 }
@@ -555,6 +633,11 @@ REFUSAL_REASONS = [
     "owner_group_missing",
     "not_enabled",
     "key_revoked",
+    # The upload request rules: CARLOS files only what it asked for, once, inside the window.
+    "no_such_request",
+    "request_closed",
+    "request_required",
+    "request_limit_exceeded",
 ]
 # Why a recall was not honoured.
 RECALL_REFUSAL_REASONS = ["recall_too_late", "recall_unknown_message"]
@@ -631,7 +714,18 @@ def check_times(created_at, expires_at, now):
     return None
 
 
-def check_outer(obj, working=PHASES["phase1"], now=None):
+def check_request_ref(value, unsolicited):
+    """A send names the upload request it answers: 22 characters of base64url, the clinic's own
+    random handle. `null` is refused (request_required) unless the clinic's capabilities say
+    `unsolicited_send` (default false; this version defines no way to turn it on)."""
+    if value is None:
+        return None if unsolicited else "request_required"
+    if not isinstance(value, str) or not OPAQUE_REF.match(value):
+        return "bad_ref"
+    return None
+
+
+def check_outer(obj, working=PHASES["phase1"], now=None, unsolicited=False):
     """None when the outer record is acceptable, else the first reason (a stable name)."""
     if not isinstance(obj, dict):
         return "not_object"
@@ -646,6 +740,9 @@ def check_outer(obj, working=PHASES["phase1"], now=None):
     for field in ("clinic_id", "recipient_id", "device_key_id", "sealed_key_kid"):
         if not id_text(obj[field]):
             return "bad_id"
+    reason = check_request_ref(obj["request_ref"], unsolicited)
+    if reason:
+        return reason
     for field in ("chain_head", "envelope_sha256"):
         if not hex64(obj[field]):
             return "bad_hash"
@@ -707,7 +804,7 @@ def check_outer(obj, working=PHASES["phase1"], now=None):
     return None
 
 
-def check_envelope(obj, working=PHASES["phase1"]):
+def check_envelope(obj, working=PHASES["phase1"], unsolicited=False):
     """None when the (decrypted, signature-checked elsewhere) envelope is acceptable."""
     if not isinstance(obj, dict):
         return "not_object"
@@ -723,6 +820,9 @@ def check_envelope(obj, working=PHASES["phase1"]):
     for field in ("clinic_id", "recipient_id", "device_key_id"):
         if not id_text(obj[field]):
             return "bad_id"
+    reason = check_request_ref(obj["request_ref"], unsolicited)
+    if reason:
+        return reason
     if obj["in_reply_to"] is not None:
         return "reply_not_supported"  # reserved: null in v1
     if not is_int(obj["created_at"]) or not is_int(obj["expires_at"]):
@@ -808,7 +908,14 @@ def check_pair(outer, envelope):
     held) describe the same message. The signed envelope's chain heads are the ones that count."""
     if outer["message_id"] != envelope["message_id"]:
         return "pair_message"
-    for field in ("clinic_id", "recipient_id", "device_key_id", "created_at", "expires_at"):
+    for field in (
+        "clinic_id",
+        "recipient_id",
+        "device_key_id",
+        "created_at",
+        "expires_at",
+        "request_ref",
+    ):
         if outer[field] != envelope[field]:
             return "pair_" + field
     if outer["attachment_count"] != len(envelope["attachments"]):
@@ -934,6 +1041,108 @@ def check_inbox_key(obj, now, *, link_clinic_id=CLINIC_ID, known=None):
     return None
 
 
+def check_request(
+    obj,
+    now=None,
+    *,
+    link_clinic_id=CLINIC_ID,
+    link_recipient_id=RECIPIENT_ID,
+    working=PHASES["phase1"],
+):
+    """What the app checks of an upload request, after its signature (by a pinned clinic key) and
+    its canonical bytes have verified and it has been opened with the device's own key. A request
+    that fails here is not shown as a request."""
+    if not isinstance(obj, dict):
+        return "not_object"
+    if "v" in obj and not version_ok(obj):
+        return "unsupported_version"
+    if set(obj) != REQUEST_FIELDS:
+        return "unknown_or_missing_field"
+    if obj["typ"] != "mycarlos-send-request":
+        return "bad_type"
+    if not isinstance(obj["request_ref"], str) or not OPAQUE_REF.match(obj["request_ref"]):
+        return "bad_ref"
+    for field in ("clinic_id", "recipient_id", "kid"):
+        if not id_text(obj[field]):
+            return "bad_id"
+    if obj["clinic_id"] != link_clinic_id:
+        return "clinic_mismatch"
+    if obj["recipient_id"] != link_recipient_id:
+        return "recipient_mismatch"
+    provider = obj["provider"]
+    if (
+        not isinstance(provider, str)
+        or not 1 <= len(provider) <= LIMITS["request_provider_max_chars"]
+    ):
+        return "bad_provider"
+    reason = check_text(provider, name=True)
+    if reason:
+        return "provider_" + reason
+    for field in ("need", "why"):
+        words = obj[field]
+        if not isinstance(words, str) or not words.strip():
+            return field + "_empty"
+        if len(words.encode("utf-8")) > LIMITS["request_words_max_bytes"]:
+            return field + "_too_long"
+        reason = check_text(words)
+        if reason:
+            return field + "_" + reason
+    if not is_int(obj["created_at"]) or not is_int(obj["expires_at"]):
+        return "bad_number"
+    if obj["expires_at"] <= obj["created_at"]:
+        return "bad_lifetime"
+    if obj["expires_at"] - obj["created_at"] > LIMITS["request_lifetime_max_seconds"]:
+        return "lifetime_too_long"
+    if not is_int(obj["max_files"]) or not 1 <= obj["max_files"] <= LIMITS["attachments_max"]:
+        return "bad_limit"
+    if not is_int(obj["max_bytes"]) or not 1 <= obj["max_bytes"] <= working["message_max_bytes"]:
+        return "bad_limit"
+    if now is not None:
+        if obj["created_at"] > now + LIMITS["created_skew_seconds"]:
+            return "bad_time"
+        if obj["expires_at"] <= now:
+            return "expired"
+    return None
+
+
+def request_state_now(row, now):
+    """The state a request is really in at `now`: an open request past its time is expired, and a
+    reservation whose send went quiet for the idle period is open again (unless the request has
+    run out). A reservation still holding keeps the request from expiring under the upload."""
+    state = row["state"]
+    if state == "reserved" and now - row["reserved_at"] > LIMITS["reservation_idle_seconds"]:
+        state = "open"
+    if state == "open" and now >= row["expires_at"]:
+        return "expired"
+    return state
+
+
+def portal_admit(outer, row, now, *, recipient_id=RECIPIENT_ID, unsolicited=False):
+    """What the portal does with a create (POST /sends) for the request it names. `row` is the
+    portal's own row for that request_ref, or None. Returns one of: created, same_record,
+    request_required, request_limit, not_found.
+
+    `not_found` is ONE answer (404, the same body) for every way a window can be shut or absent:
+    no such request, another account's request, a request already used, one withdrawn, one that
+    ran out, one reserved by another send. It says nothing about which, so a closed window never
+    shows whether the request ever existed. `request_limit` is only answered for a live request of
+    this device's own recipient, which the device already knows."""
+    ref = outer["request_ref"]
+    if ref is None:
+        return "created" if unsolicited else "request_required"
+    if row is None or row["recipient_id"] != recipient_id or row["request_ref"] != ref:
+        return "not_found"
+    state = request_state_now(row, now)
+    if state in ("reserved", "submitted") and row["reserved_by"] == outer["message_id"]:
+        return "same_record"  # the same send again: a retry is answered, never a second window
+    if state != "open":
+        return "not_found"
+    sealed_files = outer["total_size"] - outer["envelope_size"]
+    if outer["attachment_count"] > row["max_files"] or sealed_files > row["max_bytes"]:
+        return "request_limit"
+    return "created"
+
+
 # What the patient sees and what each means. `by` says who can make the claim true: the app, the
 # portal (an unsigned claim the device cannot verify) or the clinic system (signed, verified against
 # the link's pinned clinic keys). The words never say read, seen or reviewed.
@@ -998,7 +1207,68 @@ TRANSITIONS = {
     "recalled": [],
     "cancelled": [],
 }
+# The upload request (the clinic asks first). The portal keeps these states; the clinic's system
+# keeps its own copy and is the authority on withdrawal.
+REQUEST_STATES = {
+    "open": {
+        "by": "portal-claim",
+        "means": "the clinic asked, the window has not been used and has not run out",
+        "never_means": "that the patient has seen it",
+    },
+    "reserved": {
+        "by": "portal-claim",
+        "means": "one send is uploading against it; no other send can use the window",
+        "never_means": "that anything has reached the clinic",
+    },
+    "submitted": {
+        "by": "portal-claim",
+        "means": "a send finished uploading against it; the window is used and closed for good",
+        "never_means": "that the clinic has collected, filed or read it",
+    },
+    "withdrawn": {
+        "by": "clinic-signed",
+        "means": "the clinic took the request back before it was used",
+        "never_means": "anything about a send that had already finished",
+    },
+    "expired": {
+        "by": "portal-claim",
+        "means": "the time ran out before any send used the window",
+        "never_means": "that the patient did anything wrong",
+    },
+}
+REQUEST_TRANSITIONS = {
+    "open": ["reserved", "withdrawn", "expired"],
+    "reserved": ["open", "submitted", "withdrawn"],
+    "submitted": [],
+    "withdrawn": [],
+    "expired": [],
+}
 RULES = {
+    "request_single_use": (
+        "a request is a window for ONE send: the first create against an open request reserves it "
+        "in the same transaction that stores the outer record; complete turns the reservation into "
+        "submitted and the window never opens again; a cancel before complete, or an idle "
+        "reservation, opens it again until it expires; a second patient send needs a new request"
+    ),
+    "request_closed_answer": (
+        "a send against a request that is unknown, another account's, used, withdrawn, expired or "
+        "reserved by another send gets one answer, 404, with the same body for all of them: the "
+        "refusal says nothing about whether the request exists"
+    ),
+    "request_required": (
+        "every send names a live request_ref in its outer record and, sealed, in its signed "
+        "envelope, and the two must be equal; a null request_ref is refused (request_required) "
+        "unless the clinic's capabilities say unsolicited_send, which is false by default "
+        "and which "
+        "nothing in this version turns on"
+    ),
+    "clinic_files_only_what_it_asked": (
+        "CARLOS files a message only if the request_ref names a request it issued for that "
+        "recipient that is not withdrawn and not already answered by another message; otherwise a "
+        "signed refused (no_such_request, request_closed, request_required or "
+        "request_limit_exceeded); the portal's checks are not relied on, a dishonest portal can "
+        "skip them"
+    ),
     "after_a_signed_collected": (
         "only the clinic's signed filed, refused or recalled ends the message; the portal's "
         "unsigned refused or expired is shown as 'the portal says ...' and changes nothing; the "
@@ -1058,8 +1328,9 @@ ROUTES = [
     [
         "POST",
         "/api/mycarlos/sends",
-        "device assertion; body is the canonical outer record",
-        "201, 200, 409 send_conflict, 410 gone, 422",
+        "device assertion; body is the canonical outer record, naming a live request_ref",
+        "201, 200, 404 (no live request: one answer for every closed window), "
+        "409 send_conflict, 410 gone, 422 (incl. request_required, request_limit)",
     ],
     [
         "PUT",
@@ -1099,40 +1370,85 @@ ROUTES = [
     ],
     ["GET", "/api/mycarlos/sends", "device assertion; ?after&limit (at most 50)", "200"],
     [
+        "GET",
+        "/api/mycarlos/upload-requests",
+        "device assertion; ?after&limit (at most 50)",
+        "200 the device's own requests: sealed signed object, state, expiry; 404 when not enabled",
+    ],
+    [
+        "POST",
+        "/internal/carlos/patients/{demographic_no}/upload-requests",
+        "staff assertion, portal.upload_request.manage; body the opaque fields and the sealed "
+        "request, idempotent on request_ref",
+        "201, 200 same request again, 409 different body for the same request_ref, 404, 422",
+    ],
+    [
+        "GET",
+        "/internal/carlos/patients/{demographic_no}/upload-requests",
+        "staff assertion, portal.upload_request.manage",
+        "200 the patient's latest requests with their portal state",
+    ],
+    [
+        "POST",
+        "/internal/carlos/upload-requests/{request_ref}/withdraw",
+        "staff assertion, portal.upload_request.manage; empty body",
+        "200 withdrawn or again, 409 already_submitted, 404",
+    ],
+    [
         "POST",
         "/internal/carlos/mycarlos/sends/claim",
-        "job send-sync, portal.mycarlos.send.claim",
+        "job upload-sync, portal.upload_request.collect",
         "200 claims with lease tokens",
     ],
     [
         "GET",
         "/internal/carlos/mycarlos/sends/{id}/envelope",
-        "job send-sync, portal.mycarlos.send.read; lease token",
+        "job upload-sync, portal.upload_request.collect; lease token",
         "200 octet-stream; 404",
     ],
     [
         "GET",
         "/internal/carlos/mycarlos/sends/{id}/attachments/{a}/chunks/{n}",
-        "job send-sync, portal.mycarlos.send.read; lease token",
+        "job upload-sync, portal.upload_request.collect; lease token",
         "200 octet-stream; 404",
     ],
     [
         "POST",
         "/internal/carlos/mycarlos/sends/recalls",
-        "job send-sync, portal.mycarlos.send.read; body {limit}",
+        "job upload-sync, portal.upload_request.collect; body {limit}",
         "200 pending recalls with their device-signed recall objects",
     ],
     [
         "POST",
         "/internal/carlos/mycarlos/sends/{id}/result",
-        "job send-sync, portal.mycarlos.send.result; lease token or recall",
+        "job upload-sync, portal.upload_request.collect; lease token or recall",
         "200, 409 lease_expired or conflict, 404",
     ],
 ]
 
 IDEMPOTENCY = [
-    ["create", "first request", 201, "created"],
+    [
+        "create",
+        "first request, against a live request_ref",
+        201,
+        "created; the request is reserved",
+    ],
     ["create", "same outer record, byte for byte", 200, "nothing written"],
+    [
+        "create",
+        "a request_ref that is unknown, another account's, used, withdrawn, expired or reserved "
+        "by another send",
+        404,
+        "the same answer and body for all of them: "
+        "it says nothing about whether the request exists",
+    ],
+    ["create", "request_ref null while unsolicited_send is false", 422, "request_required"],
+    [
+        "create",
+        "more files, or more sealed bytes, than the live request allows",
+        422,
+        "request_limit",
+    ],
     ["create", "same message_id from this device, different outer record", 409, "send_conflict"],
     [
         "create",
@@ -1151,11 +1467,16 @@ IDEMPOTENCY = [
     ["envelope or chunk", "first time", 200, "stored"],
     ["envelope or chunk", "same bytes again", 200, "nothing written"],
     ["envelope or chunk", "different bytes for the same place", 409, "chunk_conflict"],
-    ["complete", "all parts present, chain matches", 200, "state received"],
+    ["complete", "all parts present, chain matches", 200, "state received; request submitted"],
     ["complete", "again, once received", 200, "unchanged"],
     ["complete", "a part missing, or a hash that does not chain", 422, "chain_mismatch"],
     ["complete", "after a cancel", 409, "cancelled"],
-    ["cancel", "before complete", 200, "everything deleted, state cancelled"],
+    [
+        "cancel",
+        "before complete",
+        200,
+        "everything deleted, state cancelled; the request is open again",
+    ],
     ["cancel", "after complete", 409, "use_recall"],
     ["recall", "device-signed, for a received message", 200, "recall_requested"],
     ["recall", "the same recall again", 200, "nothing written"],
@@ -1180,7 +1501,67 @@ IDEMPOTENCY = [
         "n/a",
         "a signed refused, reason duplicate_message",
     ],
+    [
+        "CARLOS filing",
+        "a request_ref CARLOS did not issue, or issued for another recipient",
+        "n/a",
+        "a signed refused, reason no_such_request; nothing is filed",
+    ],
+    [
+        "CARLOS filing",
+        "a request already answered by another message, or withdrawn",
+        "n/a",
+        "a signed refused, reason request_closed; nothing is filed",
+    ],
+    [
+        "request create (CARLOS staff)",
+        "first request for a request_ref",
+        201,
+        "stored; the sealed request is delivered to the patient's device",
+    ],
+    ["request create (CARLOS staff)", "same body again", 200, "nothing written"],
+    [
+        "request create (CARLOS staff)",
+        "a different body for the same request_ref",
+        409,
+        "request_conflict; nothing changed",
+    ],
+    ["request withdraw", "an open or reserved request", 200, "withdrawn"],
+    ["request withdraw", "the same request again", 200, "nothing written"],
+    [
+        "request withdraw",
+        "a request already submitted",
+        409,
+        "already_submitted; the message goes on to the clinic's system",
+    ],
 ]
+
+# The capabilities a clinic advertises (unsigned: a dishonest portal can only deny service). The
+# defaults are what a deployment gets if it says nothing.
+CAPABILITIES = {
+    "fields": [
+        "versions",
+        "enabled",
+        "phase",
+        "max_attachment_bytes",
+        "max_message_bytes",
+        "max_attachments",
+        "chunk_size",
+        "media_types",
+        "inbox_key_statement",
+        "retention_days",
+        "notice",
+        "unsolicited_send",
+        "upload_requests",
+    ],
+    "defaults": {"unsolicited_send": False, "upload_requests": True},
+    "note": (
+        "unsolicited_send false (the default, and the only value this version lets a component "
+        "turn on) means every send must answer a live upload request; true is reserved for a "
+        "later, separately approved decision. upload_requests tells the app the clinic issues "
+        "requests; an app that finds neither a request nor unsolicited_send offers no Send"
+    ),
+}
 
 PORTAL_LEARNS = [
     "that a message exists, when it was created and when it expires",
@@ -1188,9 +1569,13 @@ PORTAL_LEARNS = [
     "the number of attachments, and each one's chunk count and sealed size (not its name or type)",
     "the total size, and when each part arrived",
     "the state, and the clinic's signed acknowledgements it relays",
+    "for an upload request: its opaque request_ref, the account, when it was made and expires, the "
+    "most files and bytes it allows, and its state (open, reserved, submitted, withdrawn, expired)",
 ]
 PORTAL_DOES_NOT_LEARN = [
     "the text, the names, the types or the content of anything",
+    "what an upload request asks for, why, or which provider asked: those words travel sealed to "
+    "the device",
     "who the patient is beyond the account the device already belongs to",
     "whether a document is the clinic's own signed copy",
 ]
@@ -1376,15 +1761,16 @@ def build():
     # --- outer record cases.
     outer_cases = []
 
-    def outer_case(name, mutate, now=None):
+    def outer_case(name, mutate, now=None, unsolicited=False):
         value = json.loads(outer_bytes)
         mutate(value)
         outer_cases.append(
             {
                 "name": name,
                 "now": now,
+                "unsolicited": unsolicited,
                 "object": value,
-                "expect": check_outer(value, now=now) or "accept",
+                "expect": check_outer(value, now=now, unsolicited=unsolicited) or "accept",
             }
         )
 
@@ -1392,6 +1778,16 @@ def build():
     outer_case("with a clock inside its lifetime", lambda o: None, now=CREATED_AT + 60)
     outer_case("an unknown field", lambda o: o.update(extra=1))
     outer_case("a missing field", lambda o: o.pop("sealed_key"))
+    outer_case("no request_ref while unsolicited_send is off", lambda o: o.update(request_ref=None))
+    outer_case(
+        "no request_ref while unsolicited_send is on (reserved, not enabled by this version)",
+        lambda o: o.update(request_ref=None),
+        unsolicited=True,
+    )
+    outer_case("request_ref missing altogether", lambda o: o.pop("request_ref"))
+    outer_case("request_ref of 21 characters", lambda o: o.update(request_ref=REQUEST_REF[:-1]))
+    outer_case("request_ref with a space", lambda o: o.update(request_ref="a b" + "c" * 19))
+    outer_case("request_ref a number", lambda o: o.update(request_ref=7))
     for label, value in [("2", 2), ("as text", "1"), ("true", True), ("1.0", 1.0), ("null", None)]:
         outer_case(f"version {label}", lambda o, value=value: o.update(v=value))
     outer_case("no version at all", lambda o: o.pop("v"))
@@ -1482,7 +1878,7 @@ def build():
     # --- envelope cases.
     envelope_cases = []
 
-    def envelope_case(name, mutate, working=PHASES["phase1"]):
+    def envelope_case(name, mutate, working=PHASES["phase1"], unsolicited=False):
         value = json.loads(envelope_bytes)
         mutate(value)
         envelope_cases.append(
@@ -1490,11 +1886,21 @@ def build():
                 "name": name,
                 "object": value,
                 "phase": "phase2_video" if working is PHASES["phase2_video"] else "phase1",
-                "expect": check_envelope(value, working) or "accept",
+                "unsolicited": unsolicited,
+                "expect": check_envelope(value, working, unsolicited) or "accept",
             }
         )
 
     envelope_case("exactly as built", lambda e: None)
+    envelope_case(
+        "no request_ref while unsolicited_send is off", lambda e: e.update(request_ref=None)
+    )
+    envelope_case(
+        "no request_ref while unsolicited_send is on (reserved)",
+        lambda e: e.update(request_ref=None),
+        unsolicited=True,
+    )
+    envelope_case("request_ref of the wrong shape", lambda e: e.update(request_ref="short"))
     envelope_case("an unknown field", lambda e: e.update(sender_name="FAKE Person"))
     for label, value in [("2", 2), ("as text", "1"), ("true", True), ("1.0", 1.0), ("null", None)]:
         envelope_case(f"version {label}", lambda e, value=value: e.update(v=value))
@@ -1590,6 +1996,10 @@ def build():
 
     pair_case("as built", lambda o, e: None)
     pair_case("another message id", lambda o, e: e.update(message_id=OTHER_MESSAGE_ID))
+    pair_case(
+        "a request_ref in the signed envelope that the portal's outer record does not carry",
+        lambda o, e: e.update(request_ref=OTHER_REQUEST_REF),
+    )
     pair_case(
         "an attachment head the portal held that the signed envelope does not name",
         lambda o, e: o["attachments"][0].update(chain_head="f" * 64),
@@ -1758,7 +2168,147 @@ def build():
     inbox_case("a serial of zero", {**statement, "serial": 0})
     inbox_case("version 2", {**statement, "v": 2})
 
+    # --- upload request cases (what the app checks of a request once its signature has verified).
+    request = request_object()
+    request_bytes = canonical(request)
+    request_cases = []
+
+    def request_case(name, value, at=CREATED_AT):
+        request_cases.append(
+            {
+                "name": name,
+                "now": at,
+                "object": value,
+                "expect": check_request(value, at) or "accept",
+            }
+        )
+
+    request_case("as built", request)
+    request_case("a line feed in the words is allowed", request_object(need="FAKE one\nFAKE two"))
+    request_case("an unknown field", {**request, "urgent": True})
+    request_case("version 2", {**request, "v": 2})
+    request_case("version true", {**request, "v": True})
+    request_case("a request_ref of 21 characters", request_object(request_ref=REQUEST_REF[:-1]))
+    request_case("another clinic's request", request_object(clinic_id="other-clinic"))
+    request_case("another recipient's request", request_object(recipient_id="other-recipient"))
+    request_case("no provider named", request_object(provider=""))
+    request_case("a provider with a line feed", request_object(provider="Dr. A\nDr. B"))
+    request_case("a provider over 120 characters", request_object(provider="p" * 121))
+    request_case("nothing said about what is needed", request_object(need="   "))
+    request_case("no reason given", request_object(why=""))
+    request_case("words of 513 bytes", request_object(need="n" * 513))
+    request_case("words of exactly 512 bytes", request_object(need="n" * 512))
+    request_case("a bidirectional override in the reason", request_object(why="a‮b"))
+    request_case(
+        "a window of exactly 30 days", request_object(expires_at=REQUEST_CREATED_AT + 30 * 86_400)
+    )
+    request_case(
+        "a window of over 30 days", request_object(expires_at=REQUEST_CREATED_AT + 30 * 86_400 + 1)
+    )
+    request_case(
+        "a window that ends before it begins", request_object(expires_at=REQUEST_CREATED_AT)
+    )
+    request_case("a request that has run out", request, at=REQUEST_EXPIRES_AT)
+    request_case(
+        "a request made ahead of the clock beyond the skew", request, at=REQUEST_CREATED_AT - 301
+    )
+    request_case("no files allowed", request_object(max_files=0))
+    request_case("more files than a message may hold", request_object(max_files=11))
+    request_case("no bytes allowed", request_object(max_bytes=0))
+    request_case("more bytes than a message may hold", request_object(max_bytes=64 * MIB + 1))
+    request_case("max_files as text", request_object(max_files="3"))
+
+    # --- admission cases: what the PORTAL does with a create for the request it names.
+    def request_row(**changes):
+        value = {
+            "request_ref": REQUEST_REF,
+            "recipient_id": RECIPIENT_ID,
+            "created_at": REQUEST_CREATED_AT,
+            "expires_at": REQUEST_EXPIRES_AT,
+            "max_files": 3,
+            "max_bytes": 40 * MIB,
+            "state": "open",
+            "reserved_by": None,
+            "reserved_at": None,
+        }
+        value.update(changes)
+        return value
+
+    admit_now = CREATED_AT + 60
+    admission_cases = []
+
+    def admission_case(name, row, *, unsolicited=False, mutate=None, at=admit_now):
+        value = json.loads(outer_bytes)
+        if mutate:
+            mutate(value)
+        admission_cases.append(
+            {
+                "name": name,
+                "now": at,
+                "unsolicited": unsolicited,
+                "row": row,
+                "request_ref": value["request_ref"],
+                "expect": portal_admit(value, row, at, unsolicited=unsolicited),
+            }
+        )
+
+    reserved_recently = {"state": "reserved", "reserved_at": admit_now - 60}
+    admission_case("an open request", request_row())
+    admission_case("no such request", None)
+    admission_case("another account's request", request_row(recipient_id="other-recipient"))
+    admission_case(
+        "a request already used by another send",
+        request_row(state="submitted", reserved_by=OTHER_MESSAGE_ID, reserved_at=admit_now - 600),
+    )
+    admission_case(
+        "a request already used by this send, retried",
+        request_row(state="submitted", reserved_by=MESSAGE_ID, reserved_at=admit_now - 600),
+    )
+    admission_case(
+        "a request reserved by this send, retried",
+        request_row(reserved_by=MESSAGE_ID, **reserved_recently),
+    )
+    admission_case(
+        "a request reserved by another send",
+        request_row(reserved_by=OTHER_MESSAGE_ID, **reserved_recently),
+    )
+    admission_case(
+        "a reservation idle for more than an hour opens the request again",
+        request_row(state="reserved", reserved_by=OTHER_MESSAGE_ID, reserved_at=admit_now - 3601),
+    )
+    admission_case(
+        "a reservation idle for exactly an hour still holds",
+        request_row(state="reserved", reserved_by=OTHER_MESSAGE_ID, reserved_at=admit_now - 3600),
+    )
+    admission_case("a withdrawn request", request_row(state="withdrawn"))
+    admission_case("an open request past its time", request_row(expires_at=admit_now - 1))
+    admission_case(
+        "a request reserved by this send does not run out under the upload",
+        request_row(expires_at=admit_now - 1, reserved_by=MESSAGE_ID, **reserved_recently),
+    )
+    admission_case("a request that allows one file when the send has two", request_row(max_files=1))
+    admission_case("a request that allows fewer bytes than the files", request_row(max_bytes=1000))
+    admission_case(
+        "no request_ref while unsolicited_send is off",
+        request_row(),
+        mutate=lambda o: o.update(request_ref=None),
+    )
+    admission_case(
+        "no request_ref while unsolicited_send is on (reserved)",
+        request_row(),
+        unsolicited=True,
+        mutate=lambda o: o.update(request_ref=None),
+    )
+    answers = {
+        "created": [201, {"state": "queued"}],
+        "same_record": [200, {"state": "queued"}],
+        "not_found": [404, {"code": "not_found"}],
+        "request_required": [422, {"code": "request_required"}],
+        "request_limit": [422, {"code": "request_limit"}],
+    }
+
     # --- the signing inputs: exactly the bytes a signature covers.
+    request_input = signing_input("request", request_bytes)
     envelope_input = signing_input("envelope", envelope_bytes)
     ack_input = signing_input("ack", canonical_ack)
     recall_bytes = canonical(recall)
@@ -1846,6 +2396,8 @@ def build():
             "clinic_id": CLINIC_ID,
             "recipient_id": RECIPIENT_ID,
             "other_message_id": OTHER_MESSAGE_ID,
+            "request_ref": REQUEST_REF,
+            "other_request_ref": OTHER_REQUEST_REF,
         },
         "signing_domains": {kind: encoded(prefix) for kind, prefix in SIGN_DOMAINS.items()},
         "chain": {
@@ -1983,7 +2535,22 @@ def build():
             "signing_input": encoded(statement_input),
             "kid": statement["kid"],
         },
+        "request": {
+            "signed_by": "a clinic signing key (ES256) that the link already pins",
+            "sealed_to": (
+                "the device's own encryption key, so the portal never reads the words; the portal "
+                "holds only portal_fields"
+            ),
+            "canonical": encoded(request_bytes),
+            "signing_input": encoded(request_input),
+            "object": request,
+            "portal_fields": PORTAL_REQUEST_FIELDS,
+        },
+        "capabilities": CAPABILITIES,
+        "admission_answers": answers,
         "compact_cases": compact_cases,
+        "request_cases": request_cases,
+        "admission_cases": admission_cases,
         "outer_cases": outer_cases,
         "envelope_cases": envelope_cases,
         "pair_cases": pair_cases,
@@ -1995,6 +2562,8 @@ def build():
         "text_cases": text_cases,
         "states": STATES,
         "transitions": TRANSITIONS,
+        "request_states": REQUEST_STATES,
+        "request_transitions": REQUEST_TRANSITIONS,
         "rules": RULES,
         "check_order": CHECK_ORDER,
         "routes": ROUTES,

@@ -12,8 +12,13 @@ routes.
 **Shared vectors:** [`tests/fixtures/send-contract-v1.json`](../../tests/fixtures/send-contract-v1.json),
 made by [`tests/send_contract_reference.py`](../../tests/send_contract_reference.py) (FAKE data, no
 keys, no randomness).
-**Written:** 2026-11-23, revised the same day after the design review (nine must-fixes).
-**Design background:** `/root/supervisor/for-ben/mycarlos-282-send-to-clinic-design-20261123.md`.
+**Written:** 2026-11-23, revised the same day after the design review (nine must-fixes). **Revised
+2026-11-30: the request-only window** (Ben: "yes, update 103 with the request-only window"): a patient
+sends **only in answer to an upload request the clinic made** (see "Upload requests: the clinic asks
+first"); the three open decisions this adds are marked **Proposed, Ben to confirm** (Q5, Q13, Q14).
+**Design background:** `/root/supervisor/for-ben/mycarlos-282-send-to-clinic-design-20261123.md` and
+`/root/supervisor/for-ben/patient-to-clinic-sending-20261130.md` (what exists today, and the sketch of the
+request window).
 
 This document is meant to be the single source for the format once approved: CARLOS and myCarlos
 would link here and carry a byte-identical copy of the fixture. **Until Ben approves it, it is a
@@ -27,25 +32,33 @@ proposal.**
 | Q2 | Who owns the inbox | CARLOS **refuses to enable** until an owner group is named; a standing "this is not an emergency line" notice; **no response-time promise** anywhere |
 | Q3 | What the sent record keeps | A **descriptor only** (name, type, size, hash, provenance) for files that did not come from the vault; vault files are referenced by record id |
 | Q4 | Video | **Phase 2**, with the caps in the phase table below; the protocol already carries it |
-| Q5 | Scanning | A scanner hook on the CARLOS side with `required` and `optional` modes; **required plus scanner down means not filed** |
+| Q5 | Scanning | **Proposed, Ben to confirm: `required`; the backend is to be decided.** A scanner hook on the CARLOS side with `required` and `optional` modes; **required plus scanner down means not filed**. CARLOS has no scanner today, so the hook and its first backend (for example ClamAV, or a command the clinic supplies) are work still to do |
 | Q6 | Portal storage | **Database blobs in v1** with a documented ceiling (phase 1 limits); video needs an object store |
 | Q7 | Who can open it | A **new X25519 clinic inbox key** (authenticated by a signed statement, below); the portal never re-encrypts or reads |
 | Q8 | Whose messages | **The link's own person only**; dependents and guardians are a separate verified-relationship project |
 | Q9 | Recall | **Only before the clinic accepts it** into a chart; never after; by a device-signed request (below) |
 | Q10 | Acknowledgement signing | CARLOS signs acknowledgements with an existing **clinic signing key (ES256)** so the app never shows "filed" on the portal's word |
-| Q11 | Replies | **Not in v1.** `conversation_id` is carried and `in_reply_to` is reserved (must be null); replies need a clinic-to-patient message type, which does not exist yet, as its own contract version |
+| Q11 | Replies | **Not in v1.** `conversation_id` is carried and `in_reply_to` is reserved (must be null). The **upload request** (below) is the first clinic-to-patient message type, but it asks for documents; it is not a chat reply, and replies to a patient's message stay a later contract version |
 | Q12 | Order of work | This contract first, reviewed (security **and** clinical-safety) before any code |
+| Q13 | Who may start a send | **Proposed, Ben to confirm: request-only first.** A patient sends only in answer to a live **upload request** the clinic made; `unsolicited_send` is a capability that **defaults to false**, and nothing in this version turns it on. A later decision may allow patient-started sends, off by default |
+| Q14 | Where a request's answer lands | **Proposed, Ben to confirm: the requesting provider's inbox**, as an unreviewed item "in answer to your request of ...", filed into the chart only by an explicit staff action. If that provider is inactive or gone it falls to the owner group (Q2), which must still be named before the adapter starts |
 
 ## What it does
 
-A patient opens myCarlos on a desktop, chooses the clinic (a link) and the person (the link's own
-person), writes a message and may attach documents from the vault or a file, reviews all of it, and
-presses Send. myCarlos seals the message to the clinic's **inbox key** (after checking that key's
+**The clinic asks first.** A staff member in CARLOS creates an **upload request** for one patient:
+what is needed and why, in plain words, who is asking, the most files and bytes, and when it ends.
+The patient sees it in myCarlos. A request is **a window for exactly one send**: it closes when that
+send is submitted, when it expires, or when the clinic withdraws it. There is **no way to send
+anything the clinic did not ask for** (Q13: proposed, Ben to confirm).
+
+A patient opens myCarlos on a desktop, chooses the request, writes a message if the request allows
+one and attaches up to the allowed number of documents from the vault or a file, reviews all of it,
+and presses Send. myCarlos seals the message to the clinic's **inbox key** (after checking that key's
 signed statement) and uploads it in independently checked chunks to the portal, which stores
 ciphertext it cannot open. CARLOS polls the portal, claims a waiting message with a lease, opens it,
-checks it, and files it **for staff review** in a pending queue linked to the patient. CARLOS then
-returns a **signed acknowledgement**. The portal deletes what it held once the clinic has filed it,
-or after 7 days.
+checks it **against the request it made**, and files it **for staff review** in the requesting
+provider's inbox, linked to the patient. CARLOS then returns a **signed acknowledgement**. The portal
+deletes what it held once the clinic has filed it, or after 7 days.
 
 The patient is told exactly what happened, and **no state means a staff member has read or reviewed
 anything**.
@@ -55,19 +68,94 @@ anything**.
   they answer 404, and `send-capabilities` answers 404 so the app says the clinic cannot receive.
 - **CARLOS:** `patient_portal.mycarlos.send.enabled=false`; it also refuses to enable without an
   owner group (Q2).
-- **myCarlos:** the Send step appears only when the clinic's capabilities say it can receive.
+- **myCarlos:** the Send step appears only when the clinic's capabilities say it can receive **and the
+  patient has a live upload request** (unless `unsolicited_send` is on, which this version does not enable).
+- **Unsolicited sending** is its own switch, **off**: portal `PATIENT_PORTAL_MYCARLOS_SEND_UNSOLICITED=false`,
+  CARLOS `patient_portal.mycarlos.send.unsolicited=false`; both must be on for a null `request_ref` to be
+  accepted, and no component of this contract provides a way to turn them on.
 
 ## Keys
 
 | Key | Held by | Used for |
 |---|---|---|
 | **Clinic inbox key**, X25519 (**new**) | CARLOS, in its keyring file, with rotation | Opening the message's content key. **Named to the app only by a signed statement** (next section) |
-| Clinic signing key, ECDSA P-256 (existing) | CARLOS | Signing acknowledgements, the inbox key statement and (unchanged) delivery manifests |
+| Clinic signing key, ECDSA P-256 (existing) | CARLOS | Signing acknowledgements, the inbox key statement, **upload requests** and (unchanged) delivery manifests |
 | Device signing key, Ed25519 (existing, per link) | myCarlos, in the vault | Device requests (the assertion), the signature on the envelope and on a recall request |
 | Content key, 32 random bytes (**new**, per message) | myCarlos, **only in memory** while sending | Sealing the envelope and the chunks |
-| Job keys (existing pattern) | CARLOS | The job assertion for `send-sync` |
+| Job key `upload-sync` (existing pattern, **its own keypair**) | CARLOS | The job assertion that collects submissions; one permission, `portal.upload_request.collect`. It cannot create or withdraw a request, and the `delivery-sync` key cannot collect |
+| Staff assertion (existing pattern) | CARLOS, per staff member | Creating and withdrawing upload requests: permission `portal.upload_request.manage`, which only CARLOS's `_portal.upload_request` right can obtain |
 
-The device encryption key (X25519) is **not** used here: this direction seals to the clinic.
+The device encryption key (X25519) is **not** used for what the patient sends: that direction seals to the
+clinic. It is used for one thing in the other direction: the **words of an upload request** are sealed to
+it, so the portal never reads them.
+
+## Upload requests: the clinic asks first
+
+**Plain words.** Before a patient can send anything, the clinic must ask. A staff member opens the
+patient's chart and chooses "Ask the patient to send something": what is needed, why, how many files at
+most, and until when. CARLOS makes the request and hands the portal only an opaque reference and the
+limits; the words go to the patient's device, sealed. The patient sees a card in myCarlos ("Dr. A asks
+you to send ..."), picks the files, checks them and sends. **That one send uses the window up.** If the
+clinic needs something more, staff make another request.
+
+**The request** is a clinic-signed object (ES256, domain `"mycarlos-send/1 request-signature"`), canonical
+JSON, at most 2 KiB: `v`, `typ: "mycarlos-send-request"`, `request_ref` (**22 characters of `A-Za-z0-9_-`: a
+random 128-bit handle**, made by CARLOS, never derived from a chart or patient id), `clinic_id`,
+`recipient_id` (the link's binding), `provider` (the requesting provider's display name: 1 to 120 characters
+under the name text rules), `need` and `why` (**plain words, 1 to 512 bytes each**, under the body text rules;
+staff keep them to what is needed, since they are shown on the patient's screen and kept in the vault),
+`created_at`, `expires_at` (**at most 30 days** after `created_at`; the default is 7), `max_files` (1 to 10),
+`max_bytes` (1 byte up to the phase's message limit) and `kid` (the clinic signing key). It is **sealed to the
+device's own key** before it reaches the portal, which holds only these fields: `request_ref`, the account,
+`created_at`, `expires_at`, `max_files`, `max_bytes` and the state below. The app verifies the signature
+against the link's pinned clinic keys and then the rules above (`check_request` in the reference), and **does
+not show a request that fails**; so a dishonest portal cannot put words in the clinic's mouth.
+
+**States** (kept by the portal; the clinic's system keeps its own copy and is the authority on withdrawal):
+
+| State | By | Means | Never means |
+|---|---|---|---|
+| `open` | portal (claim) | the clinic asked; the window has not been used and has not run out | that the patient has seen it |
+| `reserved` | portal (claim) | one send is uploading against it; no other send can use the window | that anything has reached the clinic |
+| `submitted` | portal (claim) | a send finished uploading against it; the window is used and closed for good | that the clinic has collected, filed or read it |
+| `withdrawn` | clinic (signed) | the clinic took the request back before it was used | anything about a send that had already finished |
+| `expired` | portal (claim) | the time ran out before any send used the window | that the patient did anything wrong |
+
+Transitions: `open` to `reserved`, `withdrawn` or `expired`; `reserved` to `open` (released), `submitted` or
+`withdrawn`; the rest are final. A reservation does **not** let the request expire under the upload, and a
+reservation with no new part for `reservation_idle_seconds` (3600, a proposed default) is released, so a
+crashed app cannot hold a window shut.
+
+**The rules.**
+
+1. **Every send names a live `request_ref`**, in the outer record (the portal checks it) and in the
+   signed envelope (CARLOS checks it); the two must be equal (`pair_request_ref`).
+2. **The window closes on submit, on expiry or when the clinic withdraws it.** The first accepted `create`
+   against an `open` request reserves it in the same transaction that stores the outer record; `complete`
+   turns the reservation into `submitted`; `cancel` before `complete`, or an idle reservation, opens it
+   again; withdrawal ends it (an upload under way then fails at `complete` like any closed window).
+3. **A closed window answers 404 and says nothing else.** A `create` against a request that is unknown,
+   another account's, used, withdrawn, expired or reserved by another send gets **one answer, 404, with the
+   same body for all of them**, so a refusal never tells whether the request ever existed. (Two answers do
+   say something, and only for a live request of the device's own account, which the device already knows:
+   `422 request_limit` when the send has more files or more sealed bytes than the request allows, and the
+   `200` for the **same** send retried, which is the idempotency rule, not a second window.)
+4. **`request_ref: null` is refused** (`422 request_required`) unless the clinic's capabilities say
+   `unsolicited_send`. That capability **defaults to false, and this version defines no way to turn it on**
+   (Q13: proposed, Ben to confirm). It exists so that a later, separately approved decision does not
+   need a new object shape.
+5. **CARLOS files only what it asked for**, whatever the portal checked: a message whose `request_ref` is not
+   one CARLOS issued for that recipient, that is withdrawn, or that another message already answered, is
+   refused with a signed `refused` (`no_such_request`, `request_closed`; `request_required` for a null;
+   `request_limit_exceeded` for a message over the request's files or bytes). A dishonest portal can skip
+   its own checks; it cannot make CARLOS file an unsolicited message.
+6. **Single use is per request, not per patient.** A second request is a new `request_ref`; CARLOS decides
+   how many open requests one patient may have (proposed: one open request per patient and kind).
+
+**What the patient sees.** The request card (who asked, what, why, until when, how many files), a Send step
+that is only offered while the request is live, and afterwards the sent record with the ordinary states. A
+closed request says "this request is closed" using what the app already knows about the request; it does not
+learn that from the portal's 404.
 
 ## The inbox key is authenticated (a signed statement)
 
@@ -128,7 +216,7 @@ revocation channel** for a device that has not seen a revocation.
   the clinic key also signs delivery manifests, so a signature made for one purpose can never be
   replayed as another):
   `"mycarlos-send/1 envelope-signature"`, `"... ack-signature"`, `"... recall-signature"`,
-  `"... inbox-key-signature"`. Never the base64 text, never the payload alone. The fixture gives each
+  `"... inbox-key-signature"`, `"... request-signature"`. Never the base64 text, never the payload alone. The fixture gives each
   signing input as bytes.
 - **Check order, for every signed or sealed object:** (1) the signature over `frame(domain, payload)`;
   (2) the payload is unpadded base64url, valid UTF-8 JSON under the I-JSON rules above; (3)
@@ -148,6 +236,8 @@ revocation channel** for a device that has not seen a revocation.
 - `message_id`: a UUID v4 **chosen by myCarlos** when the patient presses Send, written to the vault
   before any network use. `conversation_id` equals the first message's `message_id`. `attachment_id`: a
   random UUID v4 per attachment (it is in the outer record, so the portal can check the chain).
+- `request_ref`: 22 characters of `A-Za-z0-9_-`, a random 128-bit handle **made by CARLOS** when staff create an
+  upload request; unique per clinic, never reused, and never derived from a chart, patient or message id.
 - **Ids are scoped to the device.** The portal's uniqueness is on (device, `message_id`); an id that
   belongs to another device, or does not exist, gets the same 404, so no device can probe for another's
   ids. A tombstoned id is never recreated.
@@ -160,8 +250,11 @@ revocation channel** for a device that has not seen a revocation.
 
 | Request | Case | Answer | Effect |
 |---|---|---|---|
-| create | first request | 201 | created |
+| create | first request, against a live `request_ref` | 201 | created; the request is reserved |
 | create | same outer record, byte for byte | 200 | nothing written |
+| create | a `request_ref` that is unknown, another account's, used, withdrawn, expired or reserved by another send | 404 | the same answer and body for all of them: it says nothing about whether the request exists |
+| create | `request_ref` null while `unsolicited_send` is false | 422 `request_required` | refused |
+| create | more files, or more sealed bytes, than the live request allows | 422 `request_limit` | refused |
 | create | same `message_id` from this device, different outer record | 409 `send_conflict` | nothing changed |
 | create | an id this device used and the portal deleted (a tombstone) | 410 `gone` | never recreated |
 | create | `expires_at` in the past | 422 `expired` | refused |
@@ -170,11 +263,11 @@ revocation channel** for a device that has not seen a revocation.
 | envelope or chunk | first time | 200 | stored |
 | envelope or chunk | same bytes again | 200 | nothing written |
 | envelope or chunk | different bytes for the same place | 409 `chunk_conflict` | nothing changed |
-| complete | all parts present, chain matches | 200 `received` | state `received` |
+| complete | all parts present, chain matches | 200 `received` | state `received`; the request becomes `submitted` |
 | complete | again, once received | 200 | unchanged |
 | complete | a part missing, or a hash that does not chain | 422 `chain_mismatch` | unchanged |
 | complete | after a cancel | 409 `cancelled` | unchanged |
-| cancel | before complete | 200 | everything deleted, state `cancelled` |
+| cancel | before complete | 200 | everything deleted, state `cancelled`; the request is `open` again |
 | cancel | after complete | 409 `use_recall` | unchanged |
 | recall | device-signed, for a received message | 200 | `recall_requested` |
 | recall | the same recall again | 200 | nothing written |
@@ -182,6 +275,14 @@ revocation channel** for a device that has not seen a revocation.
 | result (CARLOS) | same outcome and acknowledgement again | 200 `recorded: false` | nothing written |
 | result (CARLOS) | a different outcome for a finished message | 409 | conflict |
 | result (CARLOS) | lease expired before the answer | 409 `lease_expired` | claimable again |
+| CARLOS filing | a `request_ref` CARLOS did not issue, or issued for another recipient | n/a | a signed `refused`, reason `no_such_request`; nothing is filed |
+| CARLOS filing | a request already answered by another message, or withdrawn | n/a | a signed `refused`, reason `request_closed`; nothing is filed |
+| request create (CARLOS staff) | first request for a `request_ref` | 201 | stored; the sealed request is delivered to the patient's device |
+| request create (CARLOS staff) | same body again | 200 | nothing written |
+| request create (CARLOS staff) | a different body for the same `request_ref` | 409 `request_conflict` | nothing changed |
+| request withdraw | an open or reserved request | 200 | `withdrawn` |
+| request withdraw | the same request again | 200 | nothing written |
+| request withdraw | a request already submitted | 409 `already_submitted` | the message goes on to the clinic's system |
 
 Concurrent **cancel and complete** are ordered by one row lock on the message: the first wins; the
 other gets the 409 above.
@@ -200,7 +301,7 @@ number. The end-to-end vector includes the compact form with a FAKE signature of
 allows: ten clinic-signed copies, each carrying a manifest of up to 16 KiB (about 21 KiB as text), plus
 the text and names, with room to spare; a parser refuses a manifest over 16 KiB and an envelope over the
 budget. The fixture pins the **worst case** (ten 16 KiB manifests, a body of 8,192 escaped bytes, names of 120 emoji each):
-252,851 bytes sealed, about **9 KB of headroom**, accepted by the checker. A manifest is the clinic's compact
+252,903 bytes sealed, about **9 KB of headroom**, accepted by the checker (the envelope's `request_ref` is in it). A manifest is the clinic's compact
 signed form and must match `^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$` (so it cannot escape), else `bad_manifest`.
 
 | Field | Meaning |
@@ -208,6 +309,7 @@ signed form and must match `^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$` (so it cannot esca
 | `v`, `typ` | `1`, `"mycarlos-send-envelope"` |
 | `message_id`, `conversation_id` | UUIDs (see above) |
 | `in_reply_to` | `null` (reserved) |
+| `request_ref` | the upload request this message answers: 22 characters of `A-Za-z0-9_-`. **Required.** `null` is refused (`request_required`) unless the clinic's capabilities say `unsolicited_send`, which defaults to false and which nothing in this version turns on. Must equal the outer record's (`pair_request_ref`) |
 | `clinic_id`, `recipient_id`, `device_key_id` | the link's own; both the portal and CARLOS check them. Each is 1 to 128 characters of `A-Za-z0-9_.:-` (every id field in this contract is type-checked the same way) |
 | `created_at`, `expires_at` | Unix seconds; `expires_at` at most 7 days after `created_at` |
 | `body` | plain text, UTF-8, **at most 8,192 bytes**, under the text rules above. May be empty only if there is an attachment |
@@ -239,7 +341,8 @@ The body of `POST /sends`, canonical JSON, at most 16 KiB; the device assertion'
 it. It names sizes, hashes and random ids and **nothing personal**:
 
 `v`, `typ: "mycarlos-send-outer"`, `message_id`, `recipient_id`, `device_key_id`, `clinic_id`,
-`created_at`, `expires_at`, `kind` (`message` means no attachments, `documents` otherwise),
+`created_at`, `expires_at`, `request_ref` (the request it answers; the portal's lookup key),
+`kind` (`message` means no attachments, `documents` otherwise),
 `attachment_count`, `attachments` (each: `index`, **`attachment_id`**, `chunk_count`, `size` of the sealed
 bytes, `chain_head`), `envelope_size`, `envelope_sha256` (of the sealed envelope), `chunk_total`,
 `total_size`, `chain_head` (of the message), `sealed_key` and `sealed_key_kid`.
@@ -248,12 +351,17 @@ bytes, `chain_head`), `envelope_size`, `envelope_sha256` (of the sealed envelope
 bytes** (32 for the encapsulated key, 32 for the key, 16 for the tag), unpadded.
 
 **The portal checks:** the assertion; the ids against the device; the version; the clock (`created_at`
-not more than 300 s ahead, `expires_at` not past); that every attachment's sealed size fits its chunk
-count (every chunk but the last is full); that the totals add up; the sizes against the capabilities and
-quotas; and, at `complete`, that the parts it holds chain to the heads in the record. It cannot check
+not more than 300 s ahead, `expires_at` not past); that the **`request_ref` names a live request of this
+device's account** (one 404 for every way a window can be closed or absent, see "Upload requests"), and
+that the files and sealed bytes fit what the request allows; that every attachment's sealed size fits its
+chunk count (every chunk but the last is full); that the totals add up; the sizes against the capabilities
+and quotas; and, at `complete`, that the parts it holds chain to the heads in the record. It cannot check
 anything inside. **What it learns, stated honestly:** that a message exists, when, for which device,
 recipient and clinic, how many attachments and each one's size and chunk count (not name or type), the
-total size, when each part arrived, and the states. Padding the sealed envelope and the last chunk to
+total size, when each part arrived, and the states; and for an upload request its opaque `request_ref`, the
+account, when it was made and when it ends, the most files and bytes it allows and its state. **It does not
+learn what a request asks for, why, or which provider asked**: those words travel sealed to the device.
+Padding the sealed envelope and the last chunk to
 size buckets would hide the sizes; it is **not in v1** and is a named residual.
 
 ### The acknowledgement (signed by the clinic)
@@ -333,7 +441,7 @@ with the bounded reader.
 | Method and path | Purpose | Answers |
 |---|---|---|
 | `GET /api/mycarlos/send-capabilities` | what the clinic can receive (below) | 200; 404 when not enabled |
-| `POST /api/mycarlos/sends` | create: the outer record | 201, 200, 409, 410, 422 |
+| `POST /api/mycarlos/sends` | create: the outer record, naming a live `request_ref` | 201, 200, **404 (no live request: one answer for every closed window)**, 409, 410, 422 (including `request_required`, `request_limit`) |
 | `PUT /api/mycarlos/sends/{message_id}/envelope` | the sealed envelope | 200, 409, 413 |
 | `PUT /api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}` | one sealed chunk (`X-Chunk-SHA256`) | 200, 409, 413 |
 | `GET /api/mycarlos/sends/{message_id}` | state, and each part held with its SHA-256 | 200; 404 |
@@ -341,14 +449,26 @@ with the bounded reader.
 | `POST /api/mycarlos/sends/{message_id}/cancel` | cancel, **only before complete** | 200; 409 `use_recall` |
 | `POST /api/mycarlos/sends/{message_id}/recall` | the device-signed recall (compact) | 200 `recall_requested`; 409 |
 | `GET /api/mycarlos/sends` | list states (`?after&limit`, at most 50) | 200 |
+| `GET /api/mycarlos/upload-requests` | the device's own upload requests: each sealed signed request, its state and expiry (`?after&limit`, at most 50) | 200; 404 when not enabled |
 
 **Capabilities:** `versions` (`["mycarlos-send/1"]`), `enabled`, `phase`, `max_attachment_bytes`,
 `max_message_bytes`, `max_attachments`, `chunk_size`, `media_types`, `inbox_key_statement` (compact
-signed), `retention_days`, `notice`. A client that finds no capabilities (404) or `enabled: false` does
-not offer Send, and says why.
+signed), `retention_days`, `notice`, **`unsolicited_send`** (**false by default**; true is reserved, see
+"Upload requests") and **`upload_requests`** (the clinic issues requests). A client that finds no
+capabilities (404) or `enabled: false` does not offer Send, and says why; one that finds
+`unsolicited_send` false offers Send **only against a live request**.
 
-**Internal routes (CARLOS only; job `send-sync`; permissions `portal.mycarlos.send.claim`, `.read`,
-`.result`)**, the sign-up claim and result pattern:
+**Staff routes (CARLOS only; a staff assertion carrying `portal.upload_request.manage`, which only the
+CARLOS right `_portal.upload_request` can obtain)**, the payment-request and booking-prompt pattern:
+
+| Method and path | Purpose | Answers |
+|---|---|---|
+| `POST /internal/carlos/patients/{demographic_no}/upload-requests` | create a request: the opaque fields and the sealed signed request; idempotent on `request_ref` | 201, 200 (same again), 409 `request_conflict`, 404, 422 |
+| `GET /internal/carlos/patients/{demographic_no}/upload-requests` | the patient's latest requests with their portal state | 200 |
+| `POST /internal/carlos/upload-requests/{request_ref}/withdraw` | withdraw an open or reserved request | 200, 409 `already_submitted`, 404 |
+
+**Internal routes (CARLOS only; job `upload-sync`; the single permission `portal.upload_request.collect`)**,
+the sign-up claim and result pattern:
 
 | Method and path | Purpose | Answers |
 |---|---|---|
@@ -394,7 +514,10 @@ grace period ("no answer from the clinic's system: ask the clinic") and never cl
 
 **Refusal reasons (fixed list):** `unsupported_version`, `bad_signature`, `device_not_accepted`,
 `clinic_mismatch`, `expired`, `too_large`, `type_not_allowed`, `active_content`, `scan_failed`,
-`chain_mismatch`, `hash_mismatch`, `duplicate_message`, `owner_group_missing`, `not_enabled`.
+`chain_mismatch`, `hash_mismatch`, `duplicate_message`, `owner_group_missing`, `not_enabled`, `key_revoked`,
+and the four of the request window: `no_such_request` (CARLOS did not issue it, or not for this recipient),
+`request_closed` (withdrawn, or already answered by another message), `request_required` (no `request_ref`)
+and `request_limit_exceeded` (more files or bytes than the request allowed).
 
 **Required scanner and the scanner down (Q5):** the message is `collected` (signed) and **not filed**; it
 stays `collected` until the scanner is back (then `filed`, or `refused` with `scan_failed`) or `expires_at`
@@ -444,26 +567,43 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 
 ## CARLOS: where it lands, who may act, what is recorded
 
-- **Adapter:** the job `send-sync` (its own key and permissions), polled about every 30 to 60 s. It
+- **Creating a request:** a staff member with the new security object **`_portal.upload_request`** (write)
+  and access to that patient's record (`isAllowedAccessToPatientRecord`) makes the request; CARLOS records
+  it (id, `request_ref`, patient, requesting provider, kind, `max_files`, `max_bytes`, `expires_at`, status),
+  signs it with a clinic key, seals the words to the device and calls the staff route above. The reason
+  shown to the patient is staff-written plain words (under the text rules); a staff member can withdraw
+  an open request, and CARLOS expires it itself. One open request per patient and kind is the proposed cap.
+- **Adapter:** the job `upload-sync` (its own key; the single permission `portal.upload_request.collect`),
+  polled about every 30 to 60 s. It
   fetches parts to a temporary file confined by `PathValidationUtils`, decrypts chunk by chunk, and
   verifies in this order: the sealing key is one it holds; the signature of the envelope against the
   accepted-device table (a pending, removed or unknown device is refused, which also closes the portal's
-  gap that it cannot know whether CARLOS approved a device); the ids; the clock; not already seen
+  gap that it cannot know whether CARLOS approved a device); the ids; the clock; **the `request_ref`: one
+  CARLOS issued for this recipient, not withdrawn and not already answered by another message, equal in
+  the outer record and the signed envelope, with the files and bytes inside its limits (a signed `refused`
+  with `no_such_request`, `request_closed`, `request_required` or `request_limit_exceeded` otherwise)**; not
+  already seen
   (the (device, `message_id`, `chain_head`) rule above); the chain heads in the signed envelope against
   what it recomputes; sizes and hashes; types by content; active content; the scanner (Q5); and, for a
-  `clinic-signed-copy`, the provenance check.
-- **Where it lands:** a message becomes a Messenger message **from the patient** to the owner group,
-  linked to the bound chart, marked "patient message via myCarlos, content not verified by the clinic". A
-  document lands in a dedicated incoming queue as a document for the bound patient with status
-  **pending**, routed to the owner group, and goes into the chart only by an explicit staff action that
-  re-checks access. `Document.source` is `mycarlos-patient`; the provenance result is a visible line on
-  the inbox row and in the chart.
+  `clinic-signed-copy`, the provenance check. The request becomes answered in the same transaction that
+  files the message, so two messages cannot both be filed against one request.
+- **Where it lands (Q14: proposed, Ben to confirm):** the **requesting provider's inbox**. The message
+  becomes a Messenger message **from the patient** to that provider, linked to the bound chart, marked
+  "patient message via myCarlos, in answer to your request of ..., content not verified by the clinic". A
+  document lands in the incoming-document queue as a document for the bound patient with status
+  **pending**, routed to that provider's inbox (the same routing an incoming lab or fax uses), and goes
+  into the chart only by an explicit staff action that re-checks access. If the provider is inactive or
+  gone it is routed to the owner group. `Document.source` is `mycarlos-patient`; the provenance result and
+  the request it answers are a visible line on the inbox row and in the chart.
 - **Wrong patient:** the chart is the **binding's** (`recipient_id` to the chart, set when the device was
   accepted), never a name the message says. Staff see the name from their own chart.
-- **Authorization and audit:** a new security object (`_mycarlos_inbox`, read to see the queue, write to
-  accept or reject, administrator by default) plus the existing patient-access checks. `LogAction` for
-  collected, filed, accepted into a chart, rejected and recalled (the job as the system provider; staff as
-  themselves). No message text in any log.
+- **Authorization and audit:** two security objects: **`_portal.upload_request`** (write to create or
+  withdraw a request; the staff right behind `portal.upload_request.manage`) and `_mycarlos_inbox` (read
+  to see the queue, write to accept or reject, administrator by default), plus the existing
+  patient-access checks. `LogAction` for request created, withdrawn and expired, and for collected, filed,
+  accepted into a chart, rejected and recalled (the job as the system provider; staff as themselves),
+  each with the **request or message id and the patient number, never any text**. No message text and no
+  request words in any log.
 - **Owner group and notices (Q2):** the adapter does not start until an owner group is named. CARLOS
   shows the count and age of unreviewed messages. The patient-facing notice is standing text: "This is not
   an emergency line. Staff may not read this for some time." (the wording needs a clinical-safety review);
@@ -486,7 +626,9 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 ## Retention, deletion, revocation
 
 - **Portal:** ciphertext for at most 7 days; deleted on `filed`, `refused`, `expired`, `cancelled` and
-  after a recall; tombstones (no content) to the audit horizon. A removed device stops all uploads at once
+  after a recall; tombstones (no content) to the audit horizon. An upload request's row (opaque fields and
+  state, no words) is kept until 7 days after it closes or expires, then deleted, with a tombstone of its
+  `request_ref`. A removed device stops all uploads at once
   (403); its waiting messages are not collected.
 - **myCarlos:** the sent record follows the vault's rules (hiding keeps; no permanent delete; older
   backups keep it). The patient is told at Review that a filed message cannot be unsent once accepted into
@@ -521,15 +663,22 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 | S-18 | **Inbox-key rollback or replay** | per-link high-water serial, equal-serial revoked wins, 30-day statements, `key_revoked` refusal | `inbox_key_cases` |
 | S-19 | **Recall that lands before the claim, or about another message** | stored recall keyed by (device, message_id, chain_head), portal withholds from claim, binding check | `recall_binding_cases` |
 | S-17 | **A dishonest portal lowers limits or hides the feature** | a denial of service only; capabilities carry no key and no secret | stated residual |
+| S-20 | **An unsolicited upload** (a patient or the portal sends what the clinic never asked for) | every send names a live `request_ref` (portal check); `unsolicited_send` false by default; **CARLOS files only a request it issued** and answers a signed `refused`, so a portal that skips its checks still cannot get a message filed | `request_required`, `no_such_request` cases; the admission cases |
+| S-21 | **Replay or reuse of a closed window** | single use: reserved at create, `submitted` at complete; closed on expiry or withdrawal; CARLOS marks the request answered in the same transaction that files the message | the admission cases; the idempotency rows |
+| S-22 | **A closed window shows whether the request ever existed** | one 404 with one body for every closed, used, unknown, other-account or reserved-by-another case | `not_found` admission cases |
+| S-23 | **A forged request** ("your clinic asks you to send ...") from a dishonest portal | the request is clinic-signed (ES256, own domain), checked against the pinned keys, and the app shows nothing that fails; it is sealed to the device so the portal cannot read or alter the words | `request_cases`; the signing-domain test |
+| S-24 | **Request words leak** | sealed to the device, never in the portal's record or any log; the portal learns only the opaque fields | `portal_does_not_learn` |
+| S-25 | **A stuck reservation holds a window shut** | the reservation lapses after `reservation_idle_seconds` of no new part and `cancel` reopens it | the idle-reservation admission cases |
 
 ## Conformance
 
 A component is conformant when it passes the fixture: the chain vectors (including those that must
 differ), the nonce and AAD bytes, the signing inputs, the canonical and compact payload cases, the one
 **end-to-end consistent message** (the outer record, the envelope and the chunk hashes agree with each
-other), the accept and refuse lists for the outer record, envelope, pair, acknowledgement, recall and
-inbox key statement, the clock and text cases, the state transitions, the idempotency table and the route
-list. A **second test adapter** (a minimal gateway with different limits and no `phase2_video`) runs the
+other), the accept and refuse lists for the outer record, envelope, pair, acknowledgement, recall,
+inbox key statement and **upload request**, the **portal's admission cases** (open, used, withdrawn,
+expired, reserved, another account's, over the limits, null `request_ref`), the clock and text cases,
+the state transitions of messages and of requests, the idempotency table and the route list. A **second test adapter** (a minimal gateway with different limits and no `phase2_video`) runs the
 same lists, so "wrong clinic, revoked link, altered document, unsupported gateway, interruption,
 duplicate retry" are exercised against more than one implementation. The fixture contains no keys,
 signatures or randomness; the signature and HPKE checks are done by the implementations' own tests with
@@ -538,6 +687,9 @@ FAKE keys.
 ## Not in this contract
 
 - **Replies** (Q11), **phones** (Q1), **dependents and guardians** (Q8).
+- **Patient-started sends** (`unsolicited_send` true), a **patient's decline** of a request, an **extension**
+  of a request by staff (make a new one) and **more than one send per request**: all deliberately absent from
+  this version; each would be a decision of its own.
 - **Size bucketing** of sealed parts (stated residual above).
 - **Anything in CARLOS beyond the adapter's contract**: the chart screens and the queue wording.
 - **Server code, schema and migrations**: after Ben approves this.
@@ -545,9 +697,12 @@ FAKE keys.
 ## Rollout (proposed, after approval)
 
 `P1` portal device routes, tables, quotas (PostgreSQL grants and the nginx limits are `deploy/` changes for
-Ben to queue); `P2` the internal claim, read, recalls and result routes and the `send-sync` job; `C1` the
-inbox key, its signed statement, the job and flags in CARLOS; `C2` the adapter with a fake portal; `C3` the
-filing, the queue, the security object, the audit and the recall handling; `C4` operator documentation;
+Ben to queue); `P2` the internal claim, read, recalls and result routes and the `upload-sync` job; `P3` the
+upload-request table, the staff routes and the device list route; `C1` the
+inbox key, its signed statement, the job and flags in CARLOS; `C1b` the request table, service, the
+`_portal.upload_request` right and the staff screen to ask a patient; `C2` the adapter with a fake portal;
+`C3` the filing, the queue, the security objects, the audit and the recall handling; `C4` operator
+documentation; the scanner hook and its first backend (Q5) before `C3` can be enabled;
 `M1` the types, sealing, chunking, the sent record and a fake gateway in myCarlos; `M2` the upload client,
 outbox, recall and acknowledgement and statement checks; `M3` the screens in seven languages; `M4` the
 second adapter and the interoperability tests. Contract first; the three repositories test against one
