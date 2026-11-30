@@ -512,6 +512,12 @@
         "code": "not_found"
       }
     ],
+    "gone": [
+      410,
+      {
+        "code": "gone"
+      }
+    ],
     "request_required": [
       422,
       {
@@ -1187,6 +1193,7 @@
       "name": "an open request",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1205,6 +1212,7 @@
       "name": "no such request",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": null,
       "request_ref": "Rq0123456789AbCdEfGhIj",
       "expect": "not_found"
@@ -1213,6 +1221,7 @@
       "name": "another account's request",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "other-recipient",
@@ -1231,6 +1240,7 @@
       "name": "a request already used by another send",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1249,6 +1259,7 @@
       "name": "a request already used by this send, retried",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1267,6 +1278,7 @@
       "name": "a request reserved by this send, retried",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1285,6 +1297,7 @@
       "name": "a request reserved by another send",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1303,6 +1316,7 @@
       "name": "a reservation idle for more than an hour opens the request again",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1321,6 +1335,7 @@
       "name": "a reservation idle for exactly an hour still holds",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1339,6 +1354,7 @@
       "name": "a withdrawn request",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1357,6 +1373,7 @@
       "name": "an open request past its time",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1375,6 +1392,7 @@
       "name": "a request reserved by this send does not run out under the upload",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1393,6 +1411,7 @@
       "name": "a request that allows one file when the send has two",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1411,6 +1430,7 @@
       "name": "a request that allows fewer bytes than the files",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1429,6 +1449,7 @@
       "name": "no request_ref while unsolicited_send is off",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1447,6 +1468,7 @@
       "name": "no request_ref while unsolicited_send is on (reserved)",
       "now": 1792450860,
       "unsolicited": true,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1462,9 +1484,29 @@
       "expect": "created"
     },
     {
+      "name": "a create retried for a message the portal cancelled after a lost window, request open",
+      "now": 1792450860,
+      "unsolicited": false,
+      "message_cancelled": true,
+      "row": {
+        "request_ref": "Rq0123456789AbCdEfGhIj",
+        "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
+        "created_at": 1792364400,
+        "expires_at": 1792969200,
+        "max_files": 3,
+        "max_bytes": 41943040,
+        "state": "open",
+        "reserved_by": null,
+        "reserved_at": null
+      },
+      "request_ref": "Rq0123456789AbCdEfGhIj",
+      "expect": "gone"
+    },
+    {
       "name": "the same send retried after its reservation lapsed, the request still open",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1483,6 +1525,7 @@
       "name": "the same send retried after another send took the window",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -1501,6 +1544,7 @@
       "name": "the same send retried after its reservation lapsed and the request ran out",
       "now": 1792450860,
       "unsolicited": false,
+      "message_cancelled": false,
       "row": {
         "request_ref": "Rq0123456789AbCdEfGhIj",
         "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
@@ -7190,9 +7234,9 @@
     ],
     [
       "create",
-      "a message_id that this device used and the portal has deleted (a tombstone)",
+      "a message_id that this device used and the portal has deleted or cancelled (a tombstone), including one cancelled after a lost window at complete",
       410,
-      "gone; never recreated"
+      "gone; never recreated: the app starts a NEW message_id"
     ],
     [
       "create",

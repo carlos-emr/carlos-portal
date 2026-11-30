@@ -143,7 +143,11 @@ crashed app cannot hold a window shut.
    parts are deleted. **A lapsed reservation is lost even if nobody has taken the window yet**, so the answer
    never depends on a race with another send, and **there are never two completed sends for one window** (the
    reference proves it over every order of up to five events). A part stored after the reservation lapsed gets
-   the same 404. `complete` again by the send that already completed is `200`, unchanged.
+   the same 404. `complete` again by the send that already completed is `200`, unchanged. **After a 404 at
+   `complete` or at a part, the app starts a new `message_id`** (and a new content key): the cancelled
+   message is a tombstone, so a `create` retried for it is `410 gone`, never recreated, whatever state the
+   request is in. **The app sends `complete` right after the last part**, because the lapse runs from the last
+   stored part.
 4. **`complete`, a staff withdrawal and the expiry sweep take the request row's lock first**, so exactly one
    wins, in the order they get the lock. If `complete` wins, the request is `submitted`, the send goes on to
    the clinic's system and the withdrawal gets `409 already_submitted`. If the withdrawal wins, the request
@@ -276,7 +280,7 @@ revocation channel** for a device that has not seen a revocation.
 | create | `request_ref` null while `unsolicited_send` is false | 422 `request_required` | refused |
 | create | more files, or more sealed bytes, than the live request allows | 422 `request_limit` | refused |
 | create | same `message_id` from this device, different outer record | 409 `send_conflict` | nothing changed |
-| create | an id this device used and the portal deleted (a tombstone) | 410 `gone` | never recreated |
+| create | an id this device used and the portal deleted or cancelled (a tombstone), including one cancelled after a lost window at `complete` | 410 `gone` | never recreated: the app starts a new `message_id` |
 | create | `expires_at` in the past | 422 `expired` | refused |
 | create | `created_at` more than 300 s ahead of the portal's clock | 422 `bad_time` | refused |
 | any | an id of another device, or none | 404 | the same answer: no existence oracle |

@@ -64,8 +64,13 @@ def test_every_listed_case_gives_its_expected_answer_from_the_reference_validato
     outer = FIXTURE["end_to_end"]["outer"]
     for item in FIXTURE["admission_cases"]:
         value = {**outer, "request_ref": item["request_ref"]}
+        gone = (value["message_id"],) if item["message_cancelled"] else ()
         result = reference.portal_admit(
-            value, item["row"], item["now"], unsolicited=item["unsolicited"]
+            value,
+            item["row"],
+            item["now"],
+            unsolicited=item["unsolicited"],
+            cancelled_messages=gone,
         )
         assert result == item["expect"], item["name"]
     for item in FIXTURE["ack_cases"]:
@@ -559,6 +564,14 @@ def test_complete_and_withdraw_follow_the_reference_and_a_lost_window_is_the_clo
         "the same send retried after its reservation lapsed and the request ran out",
     ):
         assert admissions_by_name[name]["expect"] == "not_found", name
+    # After a 404 at complete the message is cancelled, a tombstone: a create for it is 410, and the
+    # app sends the next attempt as a NEW message_id.
+    cancelled = (
+        "a create retried for a message the portal cancelled after a lost window, request open"
+    )
+    assert admissions_by_name[cancelled]["expect"] == "gone"
+    assert FIXTURE["admission_answers"]["gone"][0] == 410
+    assert "starts a new `message_id`" in DOC and "right after the last part" in DOC
 
 
 def test_there_are_never_two_completed_sends_for_one_window_in_any_order_of_events():

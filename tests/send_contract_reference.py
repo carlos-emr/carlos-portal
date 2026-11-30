@@ -1117,7 +1117,9 @@ def request_state_now(row, now):
     return state
 
 
-def portal_admit(outer, row, now, *, recipient_id=RECIPIENT_ID, unsolicited=False):
+def portal_admit(
+    outer, row, now, *, recipient_id=RECIPIENT_ID, unsolicited=False, cancelled_messages=()
+):
     """What the portal does with a create (POST /sends) for the request it names. `row` is the
     portal's own row for that request_ref, or None. Returns one of: created, same_record,
     request_required, request_limit, not_found.
@@ -1127,6 +1129,11 @@ def portal_admit(outer, row, now, *, recipient_id=RECIPIENT_ID, unsolicited=Fals
     ran out, one reserved by another send. It says nothing about which, so a closed window never
     shows whether the request ever existed. `request_limit` is only answered for a live request of
     this device's own recipient, which the device already knows."""
+    if outer["message_id"] in cancelled_messages:
+        # A message the portal cancelled (a lost window at complete or part, or the app's own
+        # cancel) is a tombstone: its id is never recreated, so a create retried for it is
+        # 410 gone, whatever state the request is in. The app starts a NEW message_id.
+        return "gone"
     ref = outer["request_ref"]
     if ref is None:
         return "created" if unsolicited else "request_required"
@@ -1560,9 +1567,10 @@ IDEMPOTENCY = [
     ["create", "same message_id from this device, different outer record", 409, "send_conflict"],
     [
         "create",
-        "a message_id that this device used and the portal has deleted (a tombstone)",
+        "a message_id that this device used and the portal has deleted or cancelled (a tombstone), "
+        "including one cancelled after a lost window at complete",
         410,
-        "gone; never recreated",
+        "gone; never recreated: the app starts a NEW message_id",
     ],
     ["create", "expires_at in the past", 422, "expired"],
     ["create", "created_at more than 300 s ahead of the portal's clock", 422, "bad_time"],
@@ -2358,18 +2366,22 @@ def build():
     admit_now = CREATED_AT + 60
     admission_cases = []
 
-    def admission_case(name, row, *, unsolicited=False, mutate=None, at=admit_now):
+    def admission_case(name, row, *, unsolicited=False, mutate=None, at=admit_now, cancelled=False):
         value = json.loads(outer_bytes)
         if mutate:
             mutate(value)
+        gone = (value["message_id"],) if cancelled else ()
         admission_cases.append(
             {
                 "name": name,
                 "now": at,
                 "unsolicited": unsolicited,
+                "message_cancelled": cancelled,
                 "row": row,
                 "request_ref": value["request_ref"],
-                "expect": portal_admit(value, row, at, unsolicited=unsolicited),
+                "expect": portal_admit(
+                    value, row, at, unsolicited=unsolicited, cancelled_messages=gone
+                ),
             }
         )
 
@@ -2419,6 +2431,11 @@ def build():
         request_row(),
         unsolicited=True,
         mutate=lambda o: o.update(request_ref=None),
+    )
+    admission_case(
+        "a create retried for a message the portal cancelled after a lost window, request open",
+        request_row(),
+        cancelled=True,
     )
     lapsed = {"state": "reserved", "reserved_at": admit_now - 3601}
     admission_case(
@@ -2565,6 +2582,7 @@ def build():
         "created": [201, {"state": "queued"}],
         "same_record": [200, {"state": "queued"}],
         "not_found": [404, {"code": "not_found"}],
+        "gone": [410, {"code": "gone"}],
         "request_required": [422, {"code": "request_required"}],
         "request_limit": [422, {"code": "request_limit"}],
         # complete and withdraw (the same closed-window answer, so nothing tells the cases apart)
