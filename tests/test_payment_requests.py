@@ -18,8 +18,10 @@ The portal takes no payment. A request carries an amount due now, its tax portio
 opaque invoice reference and a due date; the patient reads it in Messages and CARLOS marks it paid.
 """
 
+import json
 import re
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from alembic import command
@@ -35,6 +37,7 @@ from carlos_patient_portal.i18n import (
     format_portal_date,
     portal_text,
 )
+from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.models import (
     AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
     AUDIT_EVENT_PAYMENT_REQUEST_LIST,
@@ -45,13 +48,19 @@ from carlos_patient_portal.models import (
     PatientPortalPaymentRequest,
     utc_now,
 )
-from carlos_patient_portal.payment_requests import create_payment_request
+from carlos_patient_portal.payment_requests import (
+    PaymentRequestNotFoundError,
+    create_payment_request,
+    report_paid_operation,
+)
 from tests.support import (
     INTERNAL_API_TOKEN,
     OUTBOX_ENCRYPTION_SECRET,
+    TEST_JOB_ASSERTION_PUBLIC_KEYRING,
     activate_seeded_patient_account,
     alembic_config_for_tests,
     browser_sign_in_seeded_patient,
+    carlos_job_headers,
     carlos_staff_headers,
     migrated_development_app,
 )
@@ -315,6 +324,220 @@ def test_a_withdrawn_request_cannot_be_marked_paid_and_paying_twice_is_a_no_op()
 
     assert refused.status_code == 409
     assert refused.json() == {"detail": "payment request is in a state this cannot apply to"}
+
+
+def test_signed_settlement_contract_retries_and_refusals() -> None:
+    contract = json.loads(
+        (Path(__file__).parent / "fixtures/payment-settlement-contract.json").read_text()
+    )
+    app = payment_app(internal_job_assertion_public_keyring=TEST_JOB_ASSERTION_PUBLIC_KEYRING)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    path = contract["path"]
+    references = contract["request"]
+    job = contract["job"]
+    permission = contract["permission"]
+
+    def post(client, payload, *, target=path, identity=job, right=permission):
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        signed = carlos_job_headers(
+            identity, right, method="POST", path=target, body=body, clinic_id="clinic-a"
+        )
+        return client.post(
+            target, content=body, headers={**signed, "Content-Type": "application/json"}
+        )
+
+    assert post(client, references).status_code == 404
+    assert stored_requests(app) == []
+    created = client.post(PATH, headers=headers(), json=request_body(**references))
+    assert created.status_code == 201
+    assert created.json()["id"] == contract["receipt"]["request_id"]
+    assert client.post(path, headers=headers(), json=references).status_code == 403
+    assert (
+        post(
+            client, references, identity="booking-sync", right="portal.booking_prompt.sync"
+        ).status_code
+        == 404
+    )
+    assert post(client, references, right="portal.payment.manage").status_code == 403
+    assert post(client, references, target=path.replace("1234", "1235")).status_code == 404
+    for altered in (
+        {"invoice_ref": "FAKE-other"},
+        {"operation_id": "FAKE-other"},
+        {"request_id": 2},
+    ):
+        assert post(client, {**references, **altered}).status_code == 404
+    assert post(client, request_body(), target=PATH).status_code == 404
+    assert (
+        post(client, {}, target="/internal/carlos/payment-requests/1/withdraw").status_code == 404
+    )
+    assert stored_requests(app)[0].status == "sent"
+
+    first = post(client, references)
+    assert first.status_code == 200
+    assert first.json() == contract["receipt"]
+    # A fresh caller with no HTTP session repeats a report whose reply CARLOS lost.
+    retry = post(TestClient(app), {**references, "request_id": created.json()["id"]})
+    assert retry.status_code == 200
+    assert retry.json() == first.json()
+    # The refused reports above left failure rows (see the unmatched-settlement test); only the
+    # one success row is the payment.
+    (audit,) = [
+        event
+        for event in audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_PAID)
+        if event.outcome == "success"
+    ]
+    assert audit.actor_type == "system"
+    assert audit.actor_id == "job:payment-settlement"
+    assert audit.assertion_key_id == "payment-settlement-test-2026"
+    assert audit.assertion_id
+
+    next_refs = {"operation_id": "FAKE-second", "invoice_ref": "FAKE-second"}
+    second = client.post(PATH, headers=headers(), json=request_body(**next_refs)).json()["id"]
+    assert (
+        client.post(
+            f"/internal/carlos/payment-requests/{second}/withdraw", headers=headers()
+        ).status_code
+        == 200
+    )
+    assert post(client, next_refs).json()["state"] == "withdrawn"
+    assert [e.outcome for e in audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_PAID)].count(
+        "success"
+    ) == 1
+
+
+def settlement_post(
+    client: TestClient,
+    payload: dict[str, object],
+    *,
+    clinic_id: str = "clinic-a",
+    demographic_no: int = 1234,
+):
+    """One signed settlement report from the payment-settlement job for the given clinic."""
+    contract = json.loads(
+        (Path(__file__).parent / "fixtures/payment-settlement-contract.json").read_text()
+    )
+    target = contract["path"].replace("1234", str(demographic_no))
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    signed = carlos_job_headers(
+        contract["job"],
+        contract["permission"],
+        method="POST",
+        path=target,
+        body=body,
+        clinic_id=clinic_id,
+    )
+    return client.post(target, content=body, headers={**signed, "Content-Type": "application/json"})
+
+
+def settlement_references() -> dict[str, object]:
+    return json.loads(
+        (Path(__file__).parent / "fixtures/payment-settlement-contract.json").read_text()
+    )["request"]
+
+
+def test_a_settlement_job_of_another_clinic_cannot_settle_this_clinics_operation() -> None:
+    app = payment_app(internal_job_assertion_public_keyring=TEST_JOB_ASSERTION_PUBLIC_KEYRING)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    references = settlement_references()
+    created = client.post(PATH, headers=headers(), json=request_body(**references))
+    assert created.status_code == 201
+
+    other_clinic = settlement_post(client, references, clinic_id="clinic-b")
+
+    # Refused before the route runs, with the same 404 an unsigned caller gets: nothing says the
+    # operation exists in clinic A.
+    assert other_clinic.status_code == 404
+    assert other_clinic.json() == client.post(PATH, json=request_body()).json()
+    # And the lookup itself is scoped by clinic, in case a clinic-b principal ever got that far.
+    foreign_job = JobPrincipal(
+        job="payment-settlement",
+        display_name="Payment settlement",
+        clinic_id="clinic-b",
+        permission="portal.payment.report_paid",
+        key_id="payment-settlement-test-2026",
+        assertion_id="FAKE-assertion",
+        assertion_expires_at=0,
+    )
+    with app.state.session_factory() as session, pytest.raises(PaymentRequestNotFoundError):
+        report_paid_operation(
+            session,
+            foreign_job,
+            demographic_no=1234,
+            operation_id=references["operation_id"],
+            invoice_ref=references["invoice_ref"],
+            request_id=None,
+        )
+    (row,) = stored_requests(app)
+    assert row.status == "sent"
+    assert row.paid_at is None
+    assert [
+        e for e in audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_PAID) if e.outcome == "success"
+    ] == []
+    # The clinic's own job still settles it, so the refusal was the clinic and not the references.
+    assert settlement_post(client, references).json()["state"] == "paid"
+
+
+def test_a_sent_request_past_its_expiry_is_settled_as_paid_by_the_job() -> None:
+    app = payment_app(internal_job_assertion_public_keyring=TEST_JOB_ASSERTION_PUBLIC_KEYRING)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    references = settlement_references()
+    request_id = client.post(PATH, headers=headers(), json=request_body(**references)).json()["id"]
+    with app.state.session_factory() as session:
+        row = session.get(PatientPortalPaymentRequest, request_id)
+        # The database requires expiry after creation, so age the request, not just its expiry.
+        row.created_at = utc_now() - timedelta(days=2)
+        row.expires_at = utc_now() - timedelta(minutes=1)
+        session.commit()
+    assert client.get(PATH, headers=headers()).json()[0]["state"] == "expired"
+
+    settled = settlement_post(client, references)
+
+    # The clinic took the money, so the expired request is paid, not refused.
+    assert settled.status_code == 200
+    assert settled.json()["state"] == "paid"
+    with app.state.session_factory() as session:
+        row = session.get(PatientPortalPaymentRequest, request_id)
+        assert row.status == "paid"
+        assert row.paid_at is not None
+
+
+def test_a_settlement_report_that_matches_nothing_is_a_uniform_404_with_an_audit_row() -> None:
+    app = payment_app(internal_job_assertion_public_keyring=TEST_JOB_ASSERTION_PUBLIC_KEYRING)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    references = settlement_references()
+    assert client.post(PATH, headers=headers(), json=request_body(**references)).status_code == 201
+
+    unknown = settlement_post(
+        client, {"operation_id": "FAKE-probe-1", "invoice_ref": "FAKE-probe-secret"}
+    )
+    wrong_invoice = settlement_post(client, {**references, "invoice_ref": "FAKE-wrong"})
+    wrong_patient = settlement_post(client, references, demographic_no=1235)
+
+    for refused in (unknown, wrong_invoice, wrong_patient):
+        assert refused.status_code == 404
+        assert refused.json() == {"detail": "payment request not found"}
+    failures = [
+        event
+        for event in audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_PAID)
+        if event.outcome == "failure"
+    ]
+    assert len(failures) == 3
+    first = failures[0]
+    assert first.actor_type == "system"
+    assert first.actor_id == "job:payment-settlement"
+    assert first.clinic_id == "clinic-a"
+    assert first.assertion_key_id == "payment-settlement-test-2026"
+    assert first.assertion_id
+    assert first.reason == "no_matching_request"
+    assert first.resource_id == "FAKE-probe-1"
+    assert first.demographic_no == 1234
+    # The invoice reference the caller guessed is never written to the audit trail.
+    assert "FAKE-probe-secret" not in repr([vars(event) for event in failures])
+    assert stored_requests(app)[0].status == "sent"
 
 
 def test_marking_paid_twice_is_a_no_op() -> None:

@@ -39,15 +39,18 @@ from carlos_patient_portal.invites import (
     normalize_staff_actor_id,
     validate_demographic_no,
 )
+from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.models import (
     ACCOUNT_STATUS_ACTIVE,
     AUDIT_ACTOR_TYPE_PATIENT,
     AUDIT_ACTOR_TYPE_STAFF,
+    AUDIT_ACTOR_TYPE_SYSTEM,
     AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
     AUDIT_EVENT_PAYMENT_REQUEST_LIST,
     AUDIT_EVENT_PAYMENT_REQUEST_PAID,
     AUDIT_EVENT_PAYMENT_REQUEST_READ,
     AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
+    AUDIT_OUTCOME_FAILURE,
     AUDIT_OUTCOME_SUCCESS,
     MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH,
     MAX_PAYMENT_AMOUNT_CENTS,
@@ -72,6 +75,9 @@ MAX_STAFF_PAYMENT_REQUEST_LIST = 100
 MAX_PATIENT_PAYMENT_REQUEST_LIST = 50
 # A due date is a plain date a person reads: today up to a year ahead.
 MAX_DUE_DAYS_AHEAD = 365
+
+# Audit `reason` of a signed settlement report that matched no request of the job's clinic.
+PAYMENT_SETTLEMENT_REASON_NO_MATCH = "no_matching_request"
 
 
 class PaymentRequestNotFoundError(Exception):
@@ -466,6 +472,73 @@ def mark_payment_request_paid(
     normalized_actor = normalize_staff_actor(paid_by)
     normalized_actor_id = normalize_staff_actor_id(paid_by_id, normalized_actor)
     request = _locked_request(session, request_id, normalized_clinic_id)
+    return _mark_locked_request_paid(session, request, normalized_actor, normalized_actor_id)
+
+
+def report_paid_operation(
+    session: Session,
+    principal: JobPrincipal,
+    *,
+    demographic_no: int,
+    operation_id: str,
+    invoice_ref: str,
+    request_id: int | None,
+) -> PatientPortalPaymentRequest:
+    """Only settle the existing request whose clinic, patient and opaque references match."""
+    request = _request_for_operation(
+        session, clinic_id=principal.clinic_id, operation_id=operation_id
+    )
+    if (
+        request is None
+        or request.demographic_no != demographic_no
+        or request.invoice_ref != invoice_ref
+        or (request_id is not None and request.id != request_id)
+    ):
+        raise PaymentRequestNotFoundError()
+    if request.status == PAYMENT_REQUEST_STATUS_WITHDRAWN:
+        return request
+    return _mark_locked_request_paid(
+        session, request, principal.display_name, principal.actor_id, principal
+    )
+
+
+def record_unmatched_settlement(
+    session: Session,
+    principal: JobPrincipal,
+    *,
+    demographic_no: int,
+    operation_id: str,
+) -> None:
+    """Leave a trace of a signed report that settled nothing, so probing with a job key shows.
+
+    The caller answers the same uniform 404 as before; this only adds the audit row. It stores
+    the job, its key and nonce, the clinic, the patient and the operation id the report named,
+    and never the invoice reference. The caller commits it before the 404 unwinds the request.
+    """
+    record_audit_event(
+        session,
+        event_type=AUDIT_EVENT_PAYMENT_REQUEST_PAID,
+        outcome=AUDIT_OUTCOME_FAILURE,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM,
+        actor=principal.display_name,
+        actor_id=principal.actor_id,
+        clinic_id=principal.clinic_id,
+        assertion_key_id=principal.key_id,
+        assertion_id=principal.assertion_id,
+        demographic_no=demographic_no,
+        resource_type="payment_request",
+        resource_id=operation_id,
+        reason=PAYMENT_SETTLEMENT_REASON_NO_MATCH,
+    )
+
+
+def _mark_locked_request_paid(
+    session: Session,
+    request: PatientPortalPaymentRequest,
+    actor: str,
+    actor_id: str,
+    job: JobPrincipal | None = None,
+) -> PatientPortalPaymentRequest:
     if request.status == PAYMENT_REQUEST_STATUS_PAID:
         return request
     if request.status == PAYMENT_REQUEST_STATUS_WITHDRAWN:
@@ -477,10 +550,12 @@ def mark_payment_request_paid(
         session,
         event_type=AUDIT_EVENT_PAYMENT_REQUEST_PAID,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
-        actor=normalized_actor,
-        actor_id=normalized_actor_id,
-        clinic_id=normalized_clinic_id,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM if job else AUDIT_ACTOR_TYPE_STAFF,
+        actor=actor,
+        actor_id=actor_id,
+        clinic_id=request.clinic_id,
+        assertion_key_id=job.key_id if job else None,
+        assertion_id=job.assertion_id if job else None,
         demographic_no=request.demographic_no,
         account_id=request.account_id,
         resource_type="payment_request",
