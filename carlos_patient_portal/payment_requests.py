@@ -50,6 +50,7 @@ from carlos_patient_portal.models import (
     AUDIT_EVENT_PAYMENT_REQUEST_PAID,
     AUDIT_EVENT_PAYMENT_REQUEST_READ,
     AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
+    AUDIT_OUTCOME_FAILURE,
     AUDIT_OUTCOME_SUCCESS,
     MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH,
     MAX_PAYMENT_AMOUNT_CENTS,
@@ -74,6 +75,9 @@ MAX_STAFF_PAYMENT_REQUEST_LIST = 100
 MAX_PATIENT_PAYMENT_REQUEST_LIST = 50
 # A due date is a plain date a person reads: today up to a year ahead.
 MAX_DUE_DAYS_AHEAD = 365
+
+# Audit `reason` of a signed settlement report that matched no request of the job's clinic.
+PAYMENT_SETTLEMENT_REASON_NO_MATCH = "no_matching_request"
 
 
 class PaymentRequestNotFoundError(Exception):
@@ -495,6 +499,36 @@ def report_paid_operation(
         return request
     return _mark_locked_request_paid(
         session, request, principal.display_name, principal.actor_id, principal
+    )
+
+
+def record_unmatched_settlement(
+    session: Session,
+    principal: JobPrincipal,
+    *,
+    demographic_no: int,
+    operation_id: str,
+) -> None:
+    """Leave a trace of a signed report that settled nothing, so probing with a job key shows.
+
+    The caller answers the same uniform 404 as before; this only adds the audit row. It stores
+    the job, its key and nonce, the clinic, the patient and the operation id the report named,
+    and never the invoice reference. The caller commits it before the 404 unwinds the request.
+    """
+    record_audit_event(
+        session,
+        event_type=AUDIT_EVENT_PAYMENT_REQUEST_PAID,
+        outcome=AUDIT_OUTCOME_FAILURE,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM,
+        actor=principal.display_name,
+        actor_id=principal.actor_id,
+        clinic_id=principal.clinic_id,
+        assertion_key_id=principal.key_id,
+        assertion_id=principal.assertion_id,
+        demographic_no=demographic_no,
+        resource_type="payment_request",
+        resource_id=operation_id,
+        reason=PAYMENT_SETTLEMENT_REASON_NO_MATCH,
     )
 
 

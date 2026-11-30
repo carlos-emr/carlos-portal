@@ -60,6 +60,7 @@ from carlos_patient_portal.payment_requests import (
     list_payment_requests,
     mark_payment_request_paid,
     payment_request_state,
+    record_unmatched_settlement,
     report_paid_operation,
     withdraw_payment_request,
 )
@@ -332,6 +333,15 @@ def register_internal_payment_request_routes(
                 request_id=payload.request_id,
             )
         except PaymentRequestNotFoundError as exc:
+            # The audit row would be unwound with the 404, so commit it first (the same pattern as
+            # the unlock-secret decryption failure). The response stays the uniform 404.
+            record_unmatched_settlement(
+                session,
+                principal,
+                demographic_no=demographic_no,
+                operation_id=payload.operation_id,
+            )
+            session.commit()
             raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
         return {
             "request_id": request.id,
