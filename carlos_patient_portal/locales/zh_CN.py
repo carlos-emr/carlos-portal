@@ -265,12 +265,19 @@ TEXT: dict[str, str] = {
     "mfa_verify": "验证",
     "mfa_verification_failed": "无法完成两步验证。",
     "modal_close": "确定",
+    "idle_warning_title": "您的会话即将结束",
+    "idle_warning_body": "为保护您的隐私，如果不选择保持登录，您将在 {seconds} 秒后退出登录。",
+    "idle_stay_signed_in": "保持登录",
+    "signed_out_idle_notice": "由于页面长时间无操作，您已退出登录。",
     "module_navigation": "门户网站模块",
     "mfa_method": "验证方式",
     "new_password": "新密码",
     "new_password_confirmation": "确认新密码",
     "next": "下一页",
-    "no_email_passwords": "没有文档密码",
+    "no_email_passwords": (
+        "暂无文档密码。您的诊所通过 myCarlos 以外的方式发送的加密文档"
+        "（例如通过电子邮件发送的 PDF）的密码，会在诊所提供后显示在这里。"
+    ),
     "no_matching_email_passwords": "没有符合条件的文档密码",
     "of": "/",
     "open_reset_page": "打开重置页面",
@@ -390,8 +397,7 @@ TEXT: dict[str, str] = {
     "outbound_email_confirm_intro": "此地址被提供为 {service_name} 账户的新联系电子邮件。",
     "outbound_email_confirm_link_lead": "请打开此链接以确认：",
     "outbound_email_confirm_expiry_other": (
-        "此链接将在 {hours} 小时后失效，且只能使用一次。在使用之前，账户仍保留原来的电子邮件地址"
-        "。"
+        "此链接将在 {hours} 小时后失效，且只能使用一次。在使用之前，账户仍保留原来的电子邮件地址。"
     ),
     "outbound_email_confirm_contact": "如果您没有预期收到此邮件，请忽略它或联系 {clinic_name}。",
     "outbound_email_requested_subject": "有人请求更改 {service_name} 的联系方式",

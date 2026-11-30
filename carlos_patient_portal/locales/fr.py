@@ -345,12 +345,23 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Vérifier",
     "mfa_verification_failed": "La vérification en deux étapes n’a pas pu être effectuée.",
     "modal_close": "OK",
+    "idle_warning_title": "Votre session va bientôt se terminer",
+    "idle_warning_body": (
+        "Pour protéger votre vie privée, vous serez déconnecté dans {seconds} secondes, "
+        "sauf si vous restez connecté."
+    ),
+    "idle_stay_signed_in": "Rester connecté",
+    "signed_out_idle_notice": "Vous avez été déconnecté, car la page est restée inactive.",
     "module_navigation": "Modules du portail",
     "mfa_method": "Méthode",
     "new_password": "Nouveau mot de passe",
     "new_password_confirmation": "Confirmer le nouveau mot de passe",
     "next": "Suivant",
-    "no_email_passwords": "Aucun mot de passe de document",
+    "no_email_passwords": (
+        "Aucun mot de passe de document pour l’instant. Les mots de passe des documents chiffrés "
+        "que votre clinique envoie en dehors de myCarlos (par exemple, un PDF par courriel) "
+        "apparaissent ici lorsque votre clinique les fournit."
+    ),
     "no_matching_email_passwords": "Aucun mot de passe de document correspondant",
     "open_reset_page": "Ouvrir la page de réinitialisation",
     "password_label": "Mot de passe",

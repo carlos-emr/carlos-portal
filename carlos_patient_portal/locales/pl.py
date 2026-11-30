@@ -354,12 +354,23 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Proszę zweryfikować",
     "mfa_verification_failed": "Nie udało się ukończyć weryfikacji dwuetapowej.",
     "modal_close": "OK",
+    "idle_warning_title": "Twoja sesja zaraz się zakończy",
+    "idle_warning_body": (
+        "Dla Twojej prywatności zostaniesz wylogowany za {seconds} s, "
+        "chyba że pozostaniesz zalogowany."
+    ),
+    "idle_stay_signed_in": "Pozostań zalogowany",
+    "signed_out_idle_notice": "Wylogowano Cię, ponieważ strona była nieaktywna.",
     "module_navigation": "Moduły portalu",
     "mfa_method": "Metoda",
     "new_password": "Nowe hasło",
     "new_password_confirmation": "Proszę potwierdzić nowe hasło",
     "next": "Następna",
-    "no_email_passwords": "Brak haseł dokumentów",
+    "no_email_passwords": (
+        "Brak haseł dokumentów. Hasła do zaszyfrowanych dokumentów, które Twoja klinika wysyła "
+        "poza myCarlos (na przykład plik PDF e-mailem), pojawiają się tutaj, gdy klinika je "
+        "udostępni."
+    ),
     "no_matching_email_passwords": "Brak pasujących haseł dokumentów",
     "of": "z",
     "open_reset_page": "Proszę otworzyć stronę resetowania",

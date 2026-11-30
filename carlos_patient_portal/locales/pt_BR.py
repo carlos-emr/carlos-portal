@@ -339,12 +339,23 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Verificar",
     "mfa_verification_failed": "Não foi possível concluir a verificação em duas etapas.",
     "modal_close": "OK",
+    "idle_warning_title": "Sua sessão está prestes a terminar",
+    "idle_warning_body": (
+        "Para a sua privacidade, você será desconectado em {seconds} segundos, "
+        "a menos que continue conectado."
+    ),
+    "idle_stay_signed_in": "Continuar conectado",
+    "signed_out_idle_notice": "Você foi desconectado porque a página ficou inativa.",
     "module_navigation": "Módulos do portal",
     "mfa_method": "Método",
     "new_password": "Nova senha",
     "new_password_confirmation": "Confirmar nova senha",
     "next": "Próxima",
-    "no_email_passwords": "Nenhuma senha de documento",
+    "no_email_passwords": (
+        "Nenhuma senha de documento por enquanto. As senhas dos documentos criptografados que "
+        "sua clínica envia fora do myCarlos (por exemplo, um PDF por e-mail) aparecem aqui "
+        "quando a clínica as fornece."
+    ),
     "no_matching_email_passwords": "Nenhuma senha de documento correspondente",
     "open_reset_page": "Abrir página de redefinição",
     "password_label": "Senha",
@@ -505,8 +516,7 @@ TEXT: dict[str, str] = {
     "outbound_booking_update_note": "A atualização só é exibida depois que você entrar.",
     "outbound_email_confirm_subject": "Confirme seu novo e-mail do {service_name}",
     "outbound_email_confirm_intro": (
-        "Este endereço foi informado como o novo e-mail de contato de uma conta do "
-        "{service_name}."
+        "Este endereço foi informado como o novo e-mail de contato de uma conta do {service_name}."
     ),
     "outbound_email_confirm_link_lead": "Abra este link para confirmá-lo:",
     "outbound_email_confirm_expiry_one": (
