@@ -239,6 +239,17 @@ def test_a_request_has_one_invite_another_operation_for_it_is_a_conflict() -> No
         {"detail": "invite preparation conflicts"},
     )
     assert len(invites(app)) == 1
+    # Both refusals are on the audit trail as the job's failures, each with its own reason (the
+    # request's own conflict, and the invite layer's), though the caller is told neither.
+    reasons = [row.reason for row in audit_rows(app, AUDIT_EVENT_SIGNUP_RESULT)]
+    assert reasons.count("invite_conflict") == 1
+    assert reasons.count("preparation_conflict") == 1
+    for row in audit_rows(app, AUDIT_EVENT_SIGNUP_RESULT):
+        assert (row.outcome, row.actor_type, row.actor_id) == (
+            "failure",
+            "system",
+            "job:signup-poll",
+        )
 
 
 def test_a_reused_operation_of_another_request_is_a_conflict_and_writes_nothing() -> None:
