@@ -885,9 +885,9 @@ def test_payment_requests_are_the_one_line_head_after_the_mfa_outcome() -> None:
     (head,) = script.get_heads()
     revision = script.get_revision("0028_payment_requests")
 
-    # Whichever of this and the portal's older 0027/0028 pair merges second renumbers; this pin
-    # makes that a visible test change rather than a silent second head.
-    assert head == "0028_payment_requests"
+    # Whichever of this and the sign-up invite pair (0029, 0030) merges second renumbers; this
+    # pin makes that a visible test change rather than a silent second head.
+    assert head == "0030_signup_invite_unique"
     assert revision is not None
     assert revision.down_revision == "0027_mfa_resumed_outcome"
 

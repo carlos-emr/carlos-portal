@@ -204,6 +204,10 @@ def test_signup_and_payment_jobs_are_limited_to_their_designated_routes() -> Non
     assert paths_by_job["signup-poll"] == {
         "/internal/carlos/signup-requests/claim",
         "/internal/carlos/signup-requests/{request_id}/result",
+        "/internal/carlos/signup-requests/{request_id}/invite/prepare",
+        "/internal/carlos/signup-requests/{request_id}/invite/commit-delivery",
+        "/internal/carlos/signup-requests/{request_id}/invite/resend",
+        "/internal/carlos/signup-requests/{request_id}/invite/resend/commit-delivery",
     }
     assert paths_by_job["payment-settlement"] == {
         "/internal/carlos/patients/{demographic_no}/payment-settlements",
