@@ -794,3 +794,79 @@ def prune_terminal_copies(
             session.flush()
         deleted += 1
     return deleted
+
+
+@dataclass(frozen=True)
+class MailboxBacklog:
+    """What sending to myCarlos looks like from the portal, as counts and epoch times only.
+
+    For the operator's alerts (a document nobody picked up, CARLOS no longer collecting events):
+    never a recipient, device, delivery or clinic id, so it is safe for whoever reads the probe.
+    """
+
+    waiting: int
+    oldest_waiting_created_at: int | None
+    expiring_within_24h: int
+    expired_unpicked_24h: int
+    unacked_events: int
+    oldest_unacked_event_at: int | None
+
+    def as_readiness(self, now: int) -> dict[str, int | None]:
+        """The readiness block: ages in seconds from `now` (never negative), `None` when empty."""
+
+        def age(at: int | None) -> int | None:
+            return None if at is None else max(0, now - at)
+
+        return {
+            "waiting": self.waiting,
+            "oldest_waiting_age_seconds": age(self.oldest_waiting_created_at),
+            "expiring_within_24h": self.expiring_within_24h,
+            "expired_unpicked_24h": self.expired_unpicked_24h,
+            "unacked_events": self.unacked_events,
+            "oldest_unacked_event_age_seconds": age(self.oldest_unacked_event_at),
+        }
+
+
+DAY_SECONDS = 86400
+
+
+def summarize_mailbox_backlog(session: Session, *, now: int) -> MailboxBacklog:
+    """Read-only totals over every clinic on this portal; it takes no lock and writes nothing.
+
+    - waiting: copies not yet picked up, expired or removed, and the oldest one's creation time;
+    - expiring_within_24h: waiting copies whose 7-day life ends within a day (the last chance);
+    - expired_unpicked_24h: copies that expired unpicked in the last day (a document that never
+      reached the patient);
+    - unacked_events: events CARLOS has not collected yet (above each clinic's `acked_through`),
+      and the oldest one's time.
+    Each is one aggregate query over indexed columns (`status`, `expires_at`, the unique
+    `(clinic_id, sequence)`).
+    """
+    waiting, oldest_waiting = session.execute(
+        select(func.count(MailboxCopy.id), func.min(MailboxCopy.created_at)).where(
+            MailboxCopy.status == "waiting"
+        )
+    ).one()
+    expiring = session.scalar(
+        select(func.count(MailboxCopy.id)).where(
+            MailboxCopy.status == "waiting", MailboxCopy.expires_at <= now + DAY_SECONDS
+        )
+    )
+    expired = session.scalar(
+        select(func.count(MailboxCopy.id)).where(
+            MailboxCopy.status == "expired", MailboxCopy.terminal_at > now - DAY_SECONDS
+        )
+    )
+    unacked, oldest_unacked = session.execute(
+        select(func.count(MailboxEvent.id), func.min(MailboxEvent.occurred_at))
+        .join(MailboxClinic, MailboxClinic.clinic_id == MailboxEvent.clinic_id)
+        .where(MailboxEvent.sequence > MailboxClinic.acked_through)
+    ).one()
+    return MailboxBacklog(
+        waiting=int(waiting or 0),
+        oldest_waiting_created_at=None if oldest_waiting is None else int(oldest_waiting),
+        expiring_within_24h=int(expiring or 0),
+        expired_unpicked_24h=int(expired or 0),
+        unacked_events=int(unacked or 0),
+        oldest_unacked_event_at=None if oldest_unacked is None else int(oldest_unacked),
+    )

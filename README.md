@@ -557,6 +557,18 @@ Minimum pilot alerts:
 - Page on any sustained unlock-secret decryption failure or backup/restore failure.
 - Alert on a 5xx rate above 1% for 5 minutes, repeated database 503s, or MFA/reset delivery failures.
 - Alert security staff on an unusual increase in account lockouts or rate-limit responses.
+- With the myCarlos mailbox on, `/internal/readiness` carries a `mycarlos_mailbox` block of
+  counts and ages only (never a patient, recipient, device, delivery or clinic id), totalled over
+  the portal's clinics: `waiting` and `oldest_waiting_age_seconds` (documents not yet picked up),
+  `expiring_within_24h` (waiting copies on their last day of seven), `expired_unpicked_24h`
+  (documents that expired unpicked in the last day, so never reached the patient),
+  `unacked_events` and `oldest_unacked_event_age_seconds` (pickups, expiries and removals CARLOS
+  has not collected yet). Ages are `null` when there is nothing. Like `self_signup`, the block is
+  informational and never makes the portal unready. If the numbers cannot be read, the block is
+  `null`: treat that as unknown, never as "all clear". The thresholds and the alert mail are a
+  separate step (CARLOS's sending-alerts design); the starting figures are 48 hours amber and
+  6 days red for the oldest waiting copy, 1 hour amber and 6 hours red for the oldest uncollected
+  event, and any unpicked expiry in the daily digest.
 - Ship application logs and audit-event exports to access-controlled, append-only centralized
   storage, with request IDs preserved for correlation.
 
