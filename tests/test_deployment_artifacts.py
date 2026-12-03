@@ -521,6 +521,13 @@ def test_reference_proxy_rate_limits_the_device_mailbox_routes_too() -> None:
         block = configuration.split(header, 1)[1].split("\n  }", 1)[0]
         assert "limit_req zone=portal_mycarlos_device burst=60 nodelay;" in block
         assert proxy in block
+    # A refused request is 429, which the myCarlos client reads as "slow down" (it honours
+    # Retry-After and waits); nginx's default 503 would read as "the portal is down". The
+    # server-level setting reaches every location, so none of the new ones may override it.
+    first_location = configuration.index("  location ")
+    assert configuration.count("limit_req_status 429;") == 1
+    assert configuration.index("limit_req_status 429;") < first_location
+    assert "limit_req_status 503" not in configuration
     # The exact-match link routes keep their own, stricter zone (an exact match beats a prefix).
     for header in ("location = /api/mycarlos/link {", "location = /patient/api/mycarlos/link {"):
         block = configuration.split(header, 1)[1].split("\n  }", 1)[0]

@@ -69,10 +69,33 @@ Two ways to avoid that:
   ```
 
   Put the printed `sha256/...` value in CARLOS's `patient_portal.certificate.pins` (comma-separated
-  when there are several) **before** the first send. A certificate already issued without
-  `--reuse-key` is re-issued once with `sudo certbot certonly --cert-name portal.example.ca --nginx
-  --reuse-key --key-type ecdsa --force-renewal --deploy-hook "systemctl reload nginx"`, and its pin
-  recomputed and added to CARLOS first (a rotation, see the runbook).
+  when there are several) **before** the first send.
+
+  **A certificate already issued without `--reuse-key`** keeps the key it has now: turning reuse
+  on does not change the key, so the pin you compute from today's key file stays valid. On certbot
+  2.3 or later run `sudo certbot reconfigure --cert-name portal.example.ca --reuse-key` (it changes
+  the renewal settings without renewing); on an older certbot the next renewal must carry the flag,
+  `sudo certbot renew --cert-name portal.example.ca --reuse-key --force-renewal`, which renews with
+  the current key and records the setting. Leave `--key-type` out of both: since certbot 2.0,
+  asking for a different key type together with `--reuse-key` is an error. Either way, check
+  afterwards that `/etc/letsencrypt/renewal/portal.example.ca.conf` has `reuse_key = True` and
+  that the pin command above still prints the pin CARLOS has.
+
+  **Changing the key on purpose** (an RSA key you want to replace with ECDSA, or a key you no
+  longer trust) is a rotation, and the order matters, because nginx must not serve the new key
+  before CARLOS knows its pin:
+  1. `sudo certbot certonly --cert-name portal.example.ca --nginx --new-key --reuse-key --key-type
+     ecdsa --force-renewal` **with no `--deploy-hook`** (`--new-key` makes one new key, and
+     `--reuse-key` keeps it at later renewals; nginx keeps serving the old certificate). Check
+     first that no hook of the renewal reloads nginx on its own: the `deploy_hook` and
+     `renew_hook` lines of `/etc/letsencrypt/renewal/portal.example.ca.conf` and the scripts in
+     `/etc/letsencrypt/renewal-hooks/deploy/`; if one does, take it out for this one run.
+  2. Compute the new pin from `/etc/letsencrypt/live/portal.example.ca/privkey.pem` with the
+     command above (the file now holds the new key, even though nginx does not serve it yet).
+  3. Add that pin to CARLOS's `patient_portal.certificate.pins` **beside the old one** and apply
+     it.
+  4. Only then `sudo systemctl reload nginx`, send a document to a FAKE test device to check
+     CARLOS still reaches the portal, and later remove the old pin (see the runbook).
 - **A key the clinic generates and keeps (the way CARLOS's runbook recommends).** One key and a
   certificate request kept in a fixed place, with a pre-generated standby key, so a rotation or a
   compromise is a file rename plus a pin change made in the same window. This is the setup to choose
