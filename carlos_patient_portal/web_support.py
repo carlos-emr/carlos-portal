@@ -121,7 +121,7 @@ def _request_appearance(context: object) -> Appearance:
 
 @pass_context
 def appearance_html_attributes(context: object) -> object:
-    """The ` data-theme` and ` data-contrast` attributes for `<html>`: only what was chosen."""
+    """The ` data-theme` attribute for `<html>`: Light, Dark or High contrast, if one was chosen."""
     return _request_appearance(context).html_attributes
 
 

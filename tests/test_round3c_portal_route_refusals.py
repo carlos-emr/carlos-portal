@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from carlos_patient_portal import web_support
-from carlos_patient_portal.appearance import CONTRAST_COOKIE_NAME, THEME_COOKIE_NAME
+from carlos_patient_portal.appearance import LEGACY_CONTRAST_COOKIE_NAME, THEME_COOKIE_NAME
 from carlos_patient_portal.models import (
     EMAIL_CHANGE_STATUS_REVOKED,
     PatientPortalAccount,
@@ -86,7 +86,7 @@ def test_a_lost_session_cannot_open_document_passwords_or_save_appearance() -> N
     passwords = client.get("/portal/email-passwords", follow_redirects=False)
     preferences = client.post(
         "/portal/preferences",
-        data={"csrf_token": token, "theme": "dark", "contrast": "more"},
+        data={"csrf_token": token, "theme": "high-contrast"},
         follow_redirects=False,
     )
 
@@ -94,7 +94,7 @@ def test_a_lost_session_cannot_open_document_passwords_or_save_appearance() -> N
         assert response.status_code == 303
         assert response.headers["location"] == "/"
     assert client.cookies.get(THEME_COOKIE_NAME) is None
-    assert client.cookies.get(CONTRAST_COOKIE_NAME) is None
+    assert client.cookies.get(LEGACY_CONTRAST_COOKIE_NAME) is None
     assert stored_state(client.app) == before
 
 

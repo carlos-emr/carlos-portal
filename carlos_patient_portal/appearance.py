@@ -12,12 +12,18 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
-"""The patient's appearance choice: System, Light or Dark, and a High contrast switch.
+"""The patient's appearance choice: System, Light, Dark or High contrast.
 
-Kept per browser in two cookies, so it works before anyone signs in and needs no migration. It is
-applied on the server as `data-theme` and `data-contrast` on `<html>`, so the first paint is already
-right and nothing flashes. "System" is the default and sets no attribute at all, which leaves the
-device's own colour scheme and contrast setting (the stylesheet's media queries) in charge.
+High contrast is a mode of its own, like myCarlos's high-contrast theme: black, white and strong
+borders, not a switch on top of Light or Dark. The choice is kept per browser in one cookie, so it
+works before anyone signs in and needs no migration. It is applied on the server as `data-theme` on
+`<html>`, so the first paint is already right and nothing flashes. "System" is the default and sets
+no attribute at all, which leaves the device's own colour scheme and contrast setting (the
+stylesheet's media queries) in charge.
+
+An earlier build kept High contrast in a second cookie, `portal_contrast=more`, on top of the theme.
+That cookie still reads as the High contrast theme, so nobody who chose it loses it; the next
+choice made in Preferences replaces it (`set_appearance_cookies` deletes it).
 
 A cookie value is never trusted: anything that is not on the allow-list below reads as the default.
 """
@@ -30,78 +36,88 @@ from fastapi import Response
 from markupsafe import Markup
 
 THEME_COOKIE_NAME = "portal_theme"
-CONTRAST_COOKIE_NAME = "portal_contrast"
+# The earlier build's second cookie (a High contrast switch on top of the theme): read as the High
+# contrast theme, and deleted by the next save.
+LEGACY_CONTRAST_COOKIE_NAME = "portal_contrast"
+LEGACY_CONTRAST_MORE = "more"
 APPEARANCE_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60
 
 THEME_SYSTEM = "system"
 THEME_LIGHT = "light"
 THEME_DARK = "dark"
-THEMES = (THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
-
-CONTRAST_STANDARD = "standard"
-CONTRAST_MORE = "more"
-CONTRASTS = (CONTRAST_STANDARD, CONTRAST_MORE)
+THEME_HIGH_CONTRAST = "high-contrast"
+THEMES = (THEME_SYSTEM, THEME_LIGHT, THEME_DARK, THEME_HIGH_CONTRAST)
+# What `data-theme` carries when something was chosen; System carries nothing.
+CHOSEN_THEMES = (THEME_LIGHT, THEME_DARK, THEME_HIGH_CONTRAST)
 
 
 @dataclass(frozen=True, slots=True)
 class Appearance:
     theme: str = THEME_SYSTEM
-    contrast: str = CONTRAST_STANDARD
 
     @property
     def color_scheme(self) -> str:
-        """The `color-scheme` meta value: both while the device decides, one when it is chosen."""
-        return {THEME_LIGHT: "light", THEME_DARK: "dark"}.get(self.theme, "light dark")
+        """The `color-scheme` meta value: both while the device decides, one when it is chosen.
+
+        High contrast is a dark palette (black ground, white text), so it says dark, as
+        myCarlos's high-contrast theme does.
+        """
+        return {
+            THEME_LIGHT: "light",
+            THEME_DARK: "dark",
+            THEME_HIGH_CONTRAST: "dark",
+        }.get(self.theme, "light dark")
 
     @property
     def html_attributes(self) -> Markup:
-        """` data-theme="dark" data-contrast="more"`, only for what was explicitly chosen."""
-        parts = []
-        if self.theme in (THEME_LIGHT, THEME_DARK):
-            parts.append(f' data-theme="{self.theme}"')
-        if self.contrast == CONTRAST_MORE:
-            parts.append(f' data-contrast="{CONTRAST_MORE}"')
-        # Both values come from the allow-lists above, never from the request.
-        return Markup("".join(parts))  # noqa: S704 - fixed strings only
+        """` data-theme="dark"`, only for what was explicitly chosen."""
+        if self.theme not in CHOSEN_THEMES:
+            return Markup("")
+        # The value comes from the allow-list above, never from the request.
+        return Markup(f' data-theme="{self.theme}"')  # noqa: S704 - fixed strings only
 
 
 def normalize_theme(value: object) -> str:
     return value if isinstance(value, str) and value in THEMES else THEME_SYSTEM
 
 
-def normalize_contrast(value: object) -> str:
-    return value if isinstance(value, str) and value in CONTRASTS else CONTRAST_STANDARD
-
-
 def read_appearance(cookies: object) -> Appearance:
-    """The choice the browser sent; anything missing or unknown is the default."""
+    """The choice the browser sent; anything missing or unknown is the default.
+
+    An earlier build's `portal_contrast=more` reads as High contrast, whatever theme cookie sits
+    beside it, until a new choice replaces it.
+    """
     get = getattr(cookies, "get", None)
     if get is None:
         return Appearance()
-    return Appearance(
-        theme=normalize_theme(get(THEME_COOKIE_NAME)),
-        contrast=normalize_contrast(get(CONTRAST_COOKIE_NAME)),
-    )
+    if get(LEGACY_CONTRAST_COOKIE_NAME) == LEGACY_CONTRAST_MORE:
+        return Appearance(theme=THEME_HIGH_CONTRAST)
+    return Appearance(theme=normalize_theme(get(THEME_COOKIE_NAME)))
 
 
 def set_appearance_cookies(response: Response, appearance: Appearance, *, secure: bool) -> None:
-    """Remember a choice for a year.
+    """Remember a choice for a year, and forget the earlier build's second cookie.
 
-    HttpOnly: nothing on the page reads these from script (the server applies them), so withholding
-    them from JavaScript costs nothing. SameSite=Lax like the language cookie, so the choice
-    follows a patient who arrives by a link. A default choice is stored too, so choosing System
-    again undoes an earlier Dark.
+    HttpOnly: nothing on the page reads this from script (the server applies it, and the page
+    changes `data-theme` itself when a choice is made), so withholding it from JavaScript costs
+    nothing. SameSite=Lax like the language cookie, so the choice follows a patient who arrives by
+    a link. A default choice is stored too, so choosing System again undoes an earlier Dark.
     """
-    for name, value in (
-        (THEME_COOKIE_NAME, appearance.theme),
-        (CONTRAST_COOKIE_NAME, appearance.contrast),
-    ):
-        response.set_cookie(
-            name,
-            value,
-            max_age=APPEARANCE_COOKIE_MAX_AGE_SECONDS,
-            httponly=True,
-            samesite="lax",
-            secure=secure,
-            path="/",
-        )
+    response.set_cookie(
+        THEME_COOKIE_NAME,
+        appearance.theme,
+        max_age=APPEARANCE_COOKIE_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+    # Without this, a browser that still holds `portal_contrast=more` would read High contrast
+    # whatever was just chosen.
+    response.delete_cookie(
+        LEGACY_CONTRAST_COOKIE_NAME,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )

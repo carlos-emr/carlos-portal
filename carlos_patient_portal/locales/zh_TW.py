@@ -317,6 +317,7 @@ TEXT: dict[str, str] = {
     "appearance_high_contrast_help": "文字與邊框更醒目，焦點外框更粗。",
     "preferences_save": "儲存偏好設定",
     "preferences_saved": "偏好設定已儲存。",
+    "preferences_save_failed": "無法儲存您的選擇，頁面已恢復為先前的設定。",
     "preferences_language": "語言",
     "password_updated": "密碼已更新",
     "patient_dashboard": "病患首頁",

@@ -102,9 +102,7 @@ TEXT: dict[str, str] = {
     "payment_request_status_open": "Payment requested",
     "payment_request_status_paid": "Payment received. Thank you.",
     "payment_request_form_or_note_title": "A payment is requested for a form or note",
-    "payment_request_missed_appointment_title": (
-        "A payment is requested for a missed appointment"
-    ),
+    "payment_request_missed_appointment_title": ("A payment is requested for a missed appointment"),
     "payment_request_other_title": "A payment is requested by your clinic",
     "payment_request_uninsured_service_title": "A payment is requested for an uninsured service",
     "booking_prompt_title_lab_review": "Book an appointment to review your lab results",
@@ -362,6 +360,9 @@ TEXT: dict[str, str] = {
     "appearance_high_contrast_help": "Stronger text and borders, and a thicker focus outline.",
     "preferences_save": "Save preferences",
     "preferences_saved": "Preferences saved.",
+    "preferences_save_failed": (
+        "Your choice could not be saved, so the page went back to the one before."
+    ),
     "preferences_language": "Language",
     "password_updated": "Password updated",
     "patient_dashboard": "Patient dashboard",
