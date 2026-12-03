@@ -1260,6 +1260,42 @@ class Settings(BaseSettings):
                         "assertion public key; every job needs its own key pair"
                     )
 
+    def validate_no_development_settings_outside_development(self) -> None:
+        """Refuse a development-only setting outside development, so a mistake fails loudly.
+
+        Outside development these switches are inert (the development gates all hang on
+        `is_development`), which is why a production file that carried one used to start normally
+        with no sign of the mistake. Production preflight and every process start now refuse it,
+        naming the variable (never its value):
+
+        * `PATIENT_PORTAL_ENABLE_DEV_ADMIN=true` and any `PATIENT_PORTAL_DEV_ADMIN_TOKEN`
+          (the development admin API);
+        * `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX=true` written explicitly, where that setting
+          exists (the development mail outbox; its default of true is harmless and not refused,
+          and `false` is the documented way to turn it off, so only an explicit true is).
+
+        `PATIENT_PORTAL_ENABLE_DEV_ADMIN=false`, as the production example file has it, stays valid.
+        """
+        if self.is_development:
+            return
+        present = []
+        if self.enable_dev_admin:
+            present.append("PATIENT_PORTAL_ENABLE_DEV_ADMIN")
+        if self.dev_admin_token is not None:
+            present.append("PATIENT_PORTAL_DEV_ADMIN_TOKEN")
+        mail_outbox = "development_mail_outbox"
+        if (
+            mail_outbox in type(self).model_fields
+            and mail_outbox in self.model_fields_set
+            and getattr(self, mail_outbox)
+        ):
+            present.append("PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX")
+        if present:
+            raise ValueError(
+                "development-only settings must not be set outside development: "
+                + ", ".join(present)
+            )
+
     def validate_admin_and_mfa_policy(self) -> None:
         if self.is_dev_admin_enabled and self.dev_admin_token is None:
             raise ValueError(
@@ -1553,6 +1589,7 @@ class Settings(BaseSettings):
         self.validate_required_production_services()
         self.validate_internal_api_rotation_policy()
         self.validate_job_assertion_keyring_policy()
+        self.validate_no_development_settings_outside_development()
         self.validate_admin_and_mfa_policy()
         self.validate_smtp_policy()
         self.validate_sms_policy()
@@ -1607,6 +1644,7 @@ class OutboxSettings(Settings):
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_SECRET or "
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_KEYRING must be set outside development"
             )
+        self.validate_no_development_settings_outside_development()
         self.validate_smtp_policy()
         self.validate_database_transport_policy()
         self.validate_clinic_policy()
