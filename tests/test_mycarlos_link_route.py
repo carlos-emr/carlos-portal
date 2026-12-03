@@ -546,6 +546,25 @@ def test_an_oversized_body_is_refused_before_it_is_read() -> None:
     assert response.status_code == 413
 
 
+def chunked(*parts: bytes):
+    """A request body sent in chunks, so the request declares no length at all."""
+    yield from parts
+
+
+def test_a_chunked_body_that_declares_no_length_is_stopped_at_the_limit() -> None:
+    app = link_app()
+    headers = {"Content-Type": "application/json", "X-MyCarlos-Device-Assertion": "x.y"}
+    # Four chunks that pass the limit together though none does alone.
+    over = TestClient(app).post(LINK_PATH, content=chunked(*[b" " * 1500] * 4), headers=headers)
+    assert over.status_code == 413
+    assert over.json() == {"detail": "request too large"}
+    # The limit itself passes to the assertion check, which refuses it for its own reason.
+    at_limit = TestClient(app).post(
+        LINK_PATH, content=chunked(b"{" + b" " * 4094, b"}"), headers=headers
+    )
+    assert at_limit.status_code != 413
+
+
 def test_no_route_exists_while_the_switch_is_off() -> None:
     app = migrated_development_app(session_secret=NON_DEVELOPMENT_SESSION_SECRET)
     vector = PORTAL["link_requests"][0]
