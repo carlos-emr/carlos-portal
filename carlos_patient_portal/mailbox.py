@@ -29,7 +29,7 @@ from secrets import compare_digest
 from time import time
 from typing import TypeVar
 
-from sqlalchemy import Select, delete, func, select, text
+from sqlalchemy import Select, and_, case, delete, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from carlos_patient_portal.mailbox_codec import (
@@ -807,6 +807,7 @@ class MailboxBacklog:
     waiting: int
     oldest_waiting_created_at: int | None
     expiring_within_24h: int
+    overdue_unswept: int
     expired_unpicked_24h: int
     unacked_events: int
     oldest_unacked_event_at: int | None
@@ -821,6 +822,7 @@ class MailboxBacklog:
             "waiting": self.waiting,
             "oldest_waiting_age_seconds": age(self.oldest_waiting_created_at),
             "expiring_within_24h": self.expiring_within_24h,
+            "overdue_unswept": self.overdue_unswept,
             "expired_unpicked_24h": self.expired_unpicked_24h,
             "unacked_events": self.unacked_events,
             "oldest_unacked_event_age_seconds": age(self.oldest_unacked_event_at),
@@ -834,24 +836,34 @@ def summarize_mailbox_backlog(session: Session, *, now: int) -> MailboxBacklog:
     """Read-only totals over every clinic on this portal; it takes no lock and writes nothing.
 
     - waiting: copies not yet picked up, expired or removed, and the oldest one's creation time;
-    - expiring_within_24h: waiting copies whose 7-day life ends within a day (the last chance);
+    - expiring_within_24h: waiting copies whose 7-day life ends within the next day, not yet past
+      it (the patient's last chance);
+    - overdue_unswept: waiting copies already past their expiry that the expiry sweep has not
+      ended yet (any for long means the sweep is not running);
     - expired_unpicked_24h: copies that expired unpicked in the last day (a document that never
       reached the patient);
     - unacked_events: events CARLOS has not collected yet (above each clinic's `acked_through`),
       and the oldest one's time.
-    Each is one aggregate query over indexed columns (`status`, `expires_at`, the unique
-    `(clinic_id, sequence)`).
+    Three aggregate queries over indexed columns (`status`, and the unique
+    `(clinic_id, sequence)`). The waiting copies are bounded by their 7-day life and the expired
+    ones by the terminal-copy retention, so neither count grows without limit; measured at about
+    60 ms in all on SQLite with 100,000 copies and 100,000 events (see PR #171).
     """
-    waiting, oldest_waiting = session.execute(
-        select(func.count(MailboxCopy.id), func.min(MailboxCopy.created_at)).where(
-            MailboxCopy.status == "waiting"
-        )
-    ).one()
-    expiring = session.scalar(
-        select(func.count(MailboxCopy.id)).where(
-            MailboxCopy.status == "waiting", MailboxCopy.expires_at <= now + DAY_SECONDS
-        )
+    # One pass over the waiting copies (the status index), not one query per figure: a range on
+    # `expires_at` alone would also walk every terminal copy still kept as a tombstone.
+    overdue_case = case((MailboxCopy.expires_at <= now, 1), else_=0)
+    expiring_case = case(
+        (and_(MailboxCopy.expires_at > now, MailboxCopy.expires_at <= now + DAY_SECONDS), 1),
+        else_=0,
     )
+    waiting, oldest_waiting, expiring, overdue = session.execute(
+        select(
+            func.count(MailboxCopy.id),
+            func.min(MailboxCopy.created_at),
+            func.sum(expiring_case),
+            func.sum(overdue_case),
+        ).where(MailboxCopy.status == "waiting")
+    ).one()
     expired = session.scalar(
         select(func.count(MailboxCopy.id)).where(
             MailboxCopy.status == "expired", MailboxCopy.terminal_at > now - DAY_SECONDS
@@ -866,6 +878,7 @@ def summarize_mailbox_backlog(session: Session, *, now: int) -> MailboxBacklog:
         waiting=int(waiting or 0),
         oldest_waiting_created_at=None if oldest_waiting is None else int(oldest_waiting),
         expiring_within_24h=int(expiring or 0),
+        overdue_unswept=int(overdue or 0),
         expired_unpicked_24h=int(expired or 0),
         unacked_events=int(unacked or 0),
         oldest_unacked_event_at=None if oldest_unacked is None else int(oldest_unacked),

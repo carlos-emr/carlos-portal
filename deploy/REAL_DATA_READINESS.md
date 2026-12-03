@@ -48,7 +48,8 @@ test result, ticket, or named approver is not evidence.
 - [ ] If self sign-up is turned on, confirm CARLOS collects the requests end to end and alert on
       the sign-up backlog and its oldest request age in readiness.
 - [ ] If myCarlos sending is turned on, alert on readiness's `mycarlos_mailbox` block (oldest
-      waiting copy, unpicked expiries, uncollected events; a `null` block is "unknown") and run
+      waiting copy, unpicked expiries, overdue copies the sweep has not ended, uncollected
+      events; a `null` block is "unknown") and run
       the drill once: stop CARLOS's collector and watch `oldest_unacked_event_age_seconds` grow.
 - [ ] Exercise session, internal API, outbox, and unlock-key rotation procedures.
 

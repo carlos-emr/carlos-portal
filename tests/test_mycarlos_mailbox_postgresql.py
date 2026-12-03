@@ -356,6 +356,11 @@ def test_readiness_backlog_counts_a_real_upload_and_expiry_on_postgresql(pg_mail
     assert (waiting.waiting, waiting.oldest_waiting_created_at) == (1, stored.created_at)
     last_day = stored.expires_at <= NOW + 60 + DAY_SECONDS
     assert (waiting.expiring_within_24h, waiting.expired_unpicked_24h) == (int(last_day), 0)
+    assert waiting.overdue_unswept == 0
+    # Past its expiry and not yet swept: overdue, no longer "expiring".
+    with factory() as session:
+        late = summarize_mailbox_backlog(session, now=stored.expires_at + 60)
+    assert (late.waiting, late.expiring_within_24h, late.overdue_unswept) == (1, 0, 1)
 
     expires = NOW + 7 * DAY_SECONDS
     with factory() as session, session.begin():

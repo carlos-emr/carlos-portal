@@ -111,6 +111,8 @@ def seed(app, now: int) -> list[str]:
         copy(1, created=now - 10 * 60)
         copy(2, created=now - 2 * DAY_SECONDS)
         copy(3, created=now - 6 * DAY_SECONDS - 12 * HOUR)
+        # Waiting but past its expiry half an hour ago: the sweep has not ended it yet.
+        copy(8, created=now - 7 * DAY_SECONDS - 30 * 60)
         # Terminal ones: picked up, removed, expired an hour ago, expired two days ago.
         copy(4, created=now - DAY_SECONDS, status="picked_up", terminal=now - HOUR)
         copy(5, created=now - DAY_SECONDS, status="removed", terminal=now - HOUR)
@@ -142,7 +144,7 @@ def seed(app, now: int) -> list[str]:
         event(CLINIC, 3, now - 2 * HOUR, 5)
         event(CLINIC, 4, now - HOUR, 4)
         event(OTHER_CLINIC, 1, now - 3 * HOUR, 7)
-    return [RECIPIENT, KID, CLINIC, OTHER_CLINIC, *(delivery(n) for n in range(1, 8))]
+    return [RECIPIENT, KID, CLINIC, OTHER_CLINIC, *(delivery(n) for n in range(1, 9))]
 
 
 def test_summary_counts_each_state_once_over_every_clinic() -> None:
@@ -152,9 +154,11 @@ def test_summary_counts_each_state_once_over_every_clinic() -> None:
     with app.state.session_factory() as session:
         backlog = summarize_mailbox_backlog(session, now=now)
 
-    assert backlog.waiting == 3
-    assert backlog.oldest_waiting_created_at == now - 6 * DAY_SECONDS - 12 * HOUR
+    assert backlog.waiting == 4
+    assert backlog.oldest_waiting_created_at == now - 7 * DAY_SECONDS - 30 * 60
+    # The copy on its last day only; the one already past its expiry is counted apart.
     assert backlog.expiring_within_24h == 1
+    assert backlog.overdue_unswept == 1
     # Only the expiry inside the last day; a removal or a pick-up is not an unpicked expiry.
     assert backlog.expired_unpicked_24h == 1
     # Clinic A's events above its acknowledgement; clinic B's acknowledged one does not count.
@@ -174,15 +178,17 @@ def test_readiness_carries_counts_and_ages_and_no_identifier() -> None:
         "waiting",
         "oldest_waiting_age_seconds",
         "expiring_within_24h",
+        "overdue_unswept",
         "expired_unpicked_24h",
         "unacked_events",
         "oldest_unacked_event_age_seconds",
     }
-    assert block["waiting"] == 3
+    assert block["waiting"] == 4
     assert block["expiring_within_24h"] == 1
+    assert block["overdue_unswept"] == 1
     assert block["expired_unpicked_24h"] == 1
     assert block["unacked_events"] == 2
-    oldest = 6 * DAY_SECONDS + 12 * HOUR
+    oldest = 7 * DAY_SECONDS + 30 * 60
     assert oldest <= block["oldest_waiting_age_seconds"] < oldest + 60
     assert 2 * HOUR <= block["oldest_unacked_event_age_seconds"] < 2 * HOUR + 60
     text = json.dumps(response.json())
@@ -198,6 +204,7 @@ def test_readiness_reports_zeros_and_no_ages_for_an_empty_mailbox() -> None:
         "waiting": 0,
         "oldest_waiting_age_seconds": None,
         "expiring_within_24h": 0,
+        "overdue_unswept": 0,
         "expired_unpicked_24h": 0,
         "unacked_events": 0,
         "oldest_unacked_event_age_seconds": None,
@@ -233,7 +240,7 @@ def test_readiness_keeps_the_block_during_maintenance() -> None:
 
     assert response.status_code == 503
     assert response.json()["status"] == "maintenance"
-    assert response.json()["mycarlos_mailbox"]["waiting"] == 3
+    assert response.json()["mycarlos_mailbox"]["waiting"] == 4
 
 
 def test_readiness_still_requires_the_health_token() -> None:

@@ -560,8 +560,10 @@ Minimum pilot alerts:
 - With the myCarlos mailbox on, `/internal/readiness` carries a `mycarlos_mailbox` block of
   counts and ages only (never a patient, recipient, device, delivery or clinic id), totalled over
   the portal's clinics: `waiting` and `oldest_waiting_age_seconds` (documents not yet picked up),
-  `expiring_within_24h` (waiting copies on their last day of seven), `expired_unpicked_24h`
-  (documents that expired unpicked in the last day, so never reached the patient),
+  `expiring_within_24h` (waiting copies on their last day of seven), `overdue_unswept` (waiting
+  copies already past their expiry that the expiry sweep has not ended; above zero for long
+  means the sweep is not running), `expired_unpicked_24h` (documents that expired unpicked in
+  the last day, so never reached the patient),
   `unacked_events` and `oldest_unacked_event_age_seconds` (pickups, expiries and removals CARLOS
   has not collected yet). Ages are `null` when there is nothing. Like `self_signup`, the block is
   informational and never makes the portal unready. If the numbers cannot be read, the block is
