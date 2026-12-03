@@ -328,6 +328,32 @@ def test_preflight_cli_emits_machine_readable_failure(
     assert payload["checks"][0]["name"] == "environment"
 
 
+def test_preflight_cli_fails_loudly_when_a_development_switch_is_set_in_production(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A production file with ENABLE_DEV_ADMIN or a dev admin token fails the preflight."""
+    from tests.support import DEV_ADMIN_TOKEN, production_settings
+
+    monkeypatch.setattr(
+        cli,
+        "get_settings",
+        lambda: production_settings(enable_dev_admin=True, dev_admin_token=DEV_ADMIN_TOKEN),
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.production_preflight([])
+
+    assert exit_info.value.code == 1
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert payload["status"] == "failed"
+    assert payload["checks"][0]["name"] == "configuration"
+    assert "PATIENT_PORTAL_ENABLE_DEV_ADMIN" in payload["checks"][0]["detail"]
+    assert "PATIENT_PORTAL_DEV_ADMIN_TOKEN" in payload["checks"][0]["detail"]
+    assert DEV_ADMIN_TOKEN not in output
+
+
 def test_preflight_cli_omits_configuration_inputs_from_errors(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
