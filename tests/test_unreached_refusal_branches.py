@@ -24,6 +24,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from carlos_patient_portal import identity
 from carlos_patient_portal.i18n import normalize_locale
 from carlos_patient_portal.identity import (
     IdentityProof,
@@ -55,8 +56,9 @@ FAKE_SALT = "FAKE-salt"
 
 @pytest.mark.parametrize("requested", ["   ", "\t", " \n "])
 def test_a_locale_of_only_whitespace_matches_nothing(requested: str) -> None:
-    # Stripped to nothing it is "not supported" (None), not the first locale whose language
-    # subtag starts with the empty string.
+    # Stripped to nothing it is "not supported" (None). The guard returns before any matching;
+    # without it nothing would match either (every comparison below it is equality), so this pins
+    # the answer, not the guard.
     assert normalize_locale(requested) is None
     assert normalize_locale(" fr ") == "fr"
 
@@ -82,17 +84,36 @@ def test_a_matching_proof_verifies_against_its_own_hashes() -> None:
     assert verify_identity_proof(fake_proof(), FAKE_SECRET, salt=FAKE_SALT, **stored_hashes())
 
 
+def refuse_any_hashing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusals below happen BEFORE anything is hashed. Without the guard the proof would still
+    not verify (hashing a blank salt raises, a damaged hash never matches), so to pin the guard
+    itself any hashing fails the test (agent 1's review of #179)."""
+
+    def hashed(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the proof was hashed: the guard did not refuse first")
+
+    monkeypatch.setattr(identity, "build_identity_hashes", hashed)
+    monkeypatch.setattr(identity, "hash_identity_value", hashed)
+
+
 @pytest.mark.parametrize("name", ["email_hash", "date_of_birth_hash", "health_card_hash"])
 @pytest.mark.parametrize("damage", ["missing", "short"])
-def test_a_proof_does_not_verify_against_an_incomplete_stored_hash(name: str, damage: str) -> None:
+def test_a_proof_does_not_verify_against_an_incomplete_stored_hash(
+    name: str, damage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     hashes = stored_hashes()
     hashes[name] = None if damage == "missing" else hashes[name][:-1]
+    refuse_any_hashing(monkeypatch)
     assert verify_identity_proof(fake_proof(), FAKE_SECRET, salt=FAKE_SALT, **hashes) is False
 
 
 @pytest.mark.parametrize("salt", [None, "", "   "])
-def test_a_proof_does_not_verify_without_a_salt(salt: str | None) -> None:
-    assert verify_identity_proof(fake_proof(), FAKE_SECRET, salt=salt, **stored_hashes()) is False
+def test_a_proof_does_not_verify_without_a_salt(
+    salt: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hashes = stored_hashes()
+    refuse_any_hashing(monkeypatch)
+    assert verify_identity_proof(fake_proof(), FAKE_SECRET, salt=salt, **hashes) is False
 
 
 # ---- activation request ----------------------------------------------------------------------
