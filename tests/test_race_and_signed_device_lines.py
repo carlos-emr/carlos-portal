@@ -32,6 +32,8 @@ from carlos_patient_portal import booking_choices, booking_prompts
 from carlos_patient_portal import mycarlos_links as links
 from carlos_patient_portal.device_identity import LinkRequest
 from carlos_patient_portal.models import (
+    AUDIT_EVENT_BOOKING_PROMPT_CHOICE,
+    AUDIT_OUTCOME_FAILURE,
     PatientPortalBookingPrompt,
     PatientPortalMyCarlosAvailabilitySubscription,
     PatientPortalMyCarlosDevice,
@@ -40,7 +42,12 @@ from carlos_patient_portal.models import (
 from carlos_patient_portal.routes import mycarlos_availability
 from tests.support import activate_seeded_patient_account, migrated_development_app
 from tests.test_booking_choice_races import choice_count, reopen_the_prompt
-from tests.test_booking_offered_slots import only_choice, patient_with_offer, pick
+from tests.test_booking_offered_slots import (
+    audit_events,
+    only_choice,
+    patient_with_offer,
+    pick,
+)
 from tests.test_booking_prompts import PATH, booking_app, headers, prompt_request
 from tests.test_mycarlos_availability_routes import A, enrollment, portal, post  # noqa: F401
 from tests.test_mycarlos_link_collisions import IDLE, KEY, NOW, issue, make_account, make_session
@@ -98,6 +105,14 @@ def test_a_pick_that_loses_the_pending_index_to_an_unlocked_writer_is_unavailabl
     other = pick(app, patient, prompt_id, "carlos:slot:2")
 
     assert other.status_code == 409
+    # A slot refusal is a 409 too: the audit reason says it is the "no longer open" answer
+    # (agent 1's review of #181).
+    refusals = [
+        event.reason
+        for event in audit_events(app, AUDIT_EVENT_BOOKING_PROMPT_CHOICE)
+        if event.outcome == AUDIT_OUTCOME_FAILURE
+    ]
+    assert refusals == ["prompt_closed"]
     assert choice_count(app) == 1
     assert only_choice(app).state == "pending"
     assert only_choice(app).slot_id != "carlos:slot:2"
