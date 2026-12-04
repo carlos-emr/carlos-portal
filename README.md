@@ -1455,6 +1455,15 @@ is refused on every route.
   is the next free one at the time of writing and is to be renumbered at merge if another revision
   has taken it. Downgrade is refused while a reported request or an audit event of either new type
   exists.
+- Migration `0032_signup_card_counter` (after `0030_signup_invite_unique` until the payment
+  confirmation revision reserved as 0031 lands) creates `patient_portal_signup_card_attempts` and seeds it
+  from the stored-request audit events of the last 30 days, so the per-card limit is not reset by
+  the upgrade. Its downgrade drops the table, after which the per-card count starts from zero.
+- Migration `0033_blank_signup_audit_card_hashes` sets `resource_type` and `resource_id` to NULL
+  on the earlier `signup.request`, `signup.claim` and `signup.result` events that carried a card
+  hash (`signup_health_card`). It changes audit history and nothing else: every event keeps its
+  type, outcome, reason, time and client hash. Copies already exported with `export-audit` are
+  not changed. Its downgrade changes nothing.
 
 ## Patient Auth API
 

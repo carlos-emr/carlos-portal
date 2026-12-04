@@ -477,8 +477,9 @@ def test_the_revision_follows_the_signup_claim_and_the_line_has_one_head() -> No
     script = ScriptDirectory.from_config(alembic_config_for_tests())
     (head,) = script.get_heads()
     # Later revisions follow it (0027 added the audit outcome "resumed", 0028 payment requests,
-    # 0029 and 0030 the sign-up invite, 0032 the sign-up card counter): one line, no branch.
-    assert head == "0032_signup_card_counter"
+    # 0029 and 0030 the sign-up invite, 0032 the sign-up card counter, 0033 blanked audit card
+    # hashes): one line, no branch.
+    assert head == "0033_blank_signup_audit_card_hashes"
     revision = script.get_revision("0026_mycarlos_push_handles")
     assert revision is not None
     assert revision.down_revision == "0025_signup_claim"

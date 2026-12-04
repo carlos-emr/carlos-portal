@@ -366,8 +366,9 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     script = ScriptDirectory.from_config(config)
     (head,) = script.get_heads()
     # 0028 (payment requests) follows 0027 on the one line, then 0029 and 0030 (the sign-up
-    # invite) and 0032 (the sign-up card counter); this test is about 0027 itself.
-    assert head == "0032_signup_card_counter"
+    # invite), 0032 (the sign-up card counter) and 0033 (blanked audit card hashes); this test is
+    # about 0027 itself.
+    assert head == "0033_blank_signup_audit_card_hashes"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None
     assert revision.down_revision == "0026_mycarlos_push_handles"
