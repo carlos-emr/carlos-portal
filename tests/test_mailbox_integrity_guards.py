@@ -73,6 +73,8 @@ def test_retention_refuses_a_copy_whose_owner_no_longer_matches_and_deletes_noth
 
 
 def test_expiry_refuses_a_waiting_copy_without_its_blob_and_leaves_it_waiting(factory):
+    # The guard is `rowcount != 1`, but only a missing blob can happen: copy_id is the blob
+    # table's primary key, so a copy never has two.
     store(factory)
     with factory() as session, session.begin():
         session.execute(delete(MailboxBlob))
