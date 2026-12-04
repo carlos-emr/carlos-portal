@@ -25,9 +25,8 @@ an any-time message in the **shared clinic queue**. The patient may **decline** 
 never extended. Two points stay **Proposed, Ben to confirm**: where the scanner runs (it must see the
 opened files, so it runs where the clinic opens them, not inside the blind portal) and the gateway preset
 of the two modules.
-**Design background:** `/root/supervisor/for-ben/mycarlos-282-send-to-clinic-design-20261123.md` and
-`/root/supervisor/for-ben/patient-to-clinic-sending-20261130.md` (what exists today, and the sketch of the
-request window).
+**Design background:** carlos-emr/mycarlos#282 (send to the clinic) and the maintainers' design notes
+on patient-to-clinic sending (what exists today, and the sketch of the request window).
 
 This document is meant to be the single source for the format once approved: CARLOS and myCarlos
 would link here and carry a byte-identical copy of the fixture. **Until Ben approves it, it is a
