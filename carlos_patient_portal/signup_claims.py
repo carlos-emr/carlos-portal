@@ -40,11 +40,12 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import wraps
 from hashlib import sha256
 from hmac import compare_digest
 from math import ceil
 from secrets import token_urlsafe
-from typing import TypeVar
+from typing import Concatenate, ParamSpec, TypeVar
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -139,6 +140,16 @@ class SignupResultInvalidError(SignupResultRefusal, ValueError):
     reason = "invite_not_for_request"
 
 
+class SignupDetailsUnreadableError(SignupResultInvalidError):
+    """A match whose request details cannot be read now (key retired, payload damaged).
+
+    The job is told the same as for any invalid result; the audit row says the details were
+    unreadable, so an operator chasing a retired key is pointed at the keyring, not the invite.
+    """
+
+    reason = "details_unreadable"
+
+
 class SignupRequestClosedError(SignupResultRefusal):
     """The request already has a result: no invite can be prepared or committed for it."""
 
@@ -152,6 +163,8 @@ class SignupInviteConflictError(SignupResultRefusal):
 
 
 _CallResult = TypeVar("_CallResult")
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 class SignupInviteRefusedError(SignupResultRefusal):
@@ -190,6 +203,26 @@ def _invite_refusal_reason(exc: Exception) -> str | None:
     ):
         return INVITE_REFUSAL_CANNOT_RESEND
     return None
+
+
+def signup_step(
+    step: Callable[Concatenate[Session, _P], _R],
+) -> Callable[Concatenate[Session, _P], _R]:
+    """Run a sign-up step (a result, an invite prepare or commit, a resend or its commit) in a
+    savepoint, so that whatever it wrote is undone when it raises.
+
+    The routes answer a refusal by returning it, after auditing it into the same transaction, so
+    that the audit row commits; anything the step had flushed before raising would commit with it.
+    Each step raises its refusals before its first write today, but that rests on ordering; with
+    the savepoint a later edit that writes before a check still leaves nothing but the audit row.
+    """
+
+    @wraps(step)
+    def in_a_savepoint(session: Session, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with session.begin_nested():
+            return step(session, *args, **kwargs)
+
+    return in_a_savepoint
 
 
 def _audited_invite_call(
@@ -494,7 +527,7 @@ def _require_invite_for_request(
             health_card_number=details.health_card_number,
         )
     except (SignupRequestKeyUnavailableError, SignupRequestPayloadError) as exc:
-        raise SignupResultInvalidError(refusal_hash) from exc
+        raise SignupDetailsUnreadableError(refusal_hash) from exc
     if not verify_identity_proof(
         proof,
         identity_proof_secret,
@@ -507,6 +540,7 @@ def _require_invite_for_request(
 
 
 # Keyword-only so each security-relevant value is named at the call site.
+@signup_step
 def record_signup_result(  # NOSONAR
     session: Session,
     request_id: int,
@@ -600,6 +634,7 @@ def record_signup_result(  # NOSONAR
 
 
 # Keyword-only so each security-relevant value is named at the call site.
+@signup_step
 def prepare_signup_invite(  # NOSONAR
     session: Session,
     request_id: int,
@@ -693,6 +728,7 @@ def prepare_signup_invite(  # NOSONAR
 
 
 # Keyword-only so each security-relevant value is named at the call site.
+@signup_step
 def commit_signup_invite(  # NOSONAR
     session: Session,
     request_id: int,
@@ -783,6 +819,7 @@ def _carries_the_typed_details(
 
 
 # Keyword-only so each security-relevant value is named at the call site.
+@signup_step
 def prepare_signup_invite_resend(  # NOSONAR
     session: Session,
     request_id: int,
@@ -857,6 +894,7 @@ def prepare_signup_invite_resend(  # NOSONAR
 
 
 # Keyword-only so each security-relevant value is named at the call site.
+@signup_step
 def commit_signup_invite_resend(  # NOSONAR
     session: Session,
     request_id: int,
@@ -940,10 +978,11 @@ def record_signup_refusal(
     assertion_key_id: str | None,
     assertion_id: str | None,
 ) -> None:
-    """Audit a refused result, from a transaction of its own.
+    """Audit a refused sign-up step, in the route's own transaction.
 
-    The result route's transaction is rolled back by the refusal, so this is written by a separate
-    session that commits. The row carries the reason (which the caller is never told), the job as
+    The step ran in a savepoint (`signup_step`) that the refusal rolled back, so this row is all
+    the transaction holds besides the call's assertion nonce, and the route commits it with the
+    answer. The row carries the reason (which the caller is never told), the job as
     the actor, the call's key id and assertion id, and, when the request exists, its keyed
     health-card hash. Never the lease token, the details, or the id the caller sent.
     """
