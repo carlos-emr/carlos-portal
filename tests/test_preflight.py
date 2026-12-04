@@ -2,8 +2,9 @@ import json
 
 import pytest
 from pydantic_settings import SettingsError
+from sqlalchemy.exc import ArgumentError
 
-from carlos_patient_portal import cli, database
+from carlos_patient_portal import cli, database, preflight
 from carlos_patient_portal.config import Settings
 from carlos_patient_portal.database import create_portal_engine
 from carlos_patient_portal.preflight import (
@@ -447,3 +448,40 @@ def test_packaged_runtime_grants_match_explicit_preflight_tables_and_sequences()
         "insert",
         "update",
     }
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ArgumentError("could not parse postgresql://portal:FAKE-Secret-9@db.example/portal"),
+        ValueError("bad pool option for postgresql://portal:FAKE-Secret-9@db.example/portal"),
+    ],
+    ids=["sqlalchemy", "value"],
+)
+def test_real_data_preflight_fails_closed_when_the_engine_cannot_be_configured(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+) -> None:
+    """Settings validation passed, but SQLAlchemy refused the engine. The preflight must stop
+    with one failed check before any database check, and name only the error's type: the error's
+    own text can carry the database URL, password included, and the CLI prints these checks."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(preflight, "create_portal_engine", refuse)
+    monkeypatch.setattr(
+        preflight,
+        "database_preflight_checks",
+        lambda *_args, **_kwargs: pytest.fail("no database check may run without an engine"),
+    )
+
+    checks = collect_production_preflight(production_settings())
+
+    assert [(check.name, check.status) for check in checks] == [
+        ("environment", "pass"),
+        ("database_configuration", "fail"),
+    ]
+    detail = checks[1].detail
+    assert detail == f"database engine could not be configured ({type(failure).__name__})"
+    assert "FAKE-Secret-9" not in detail and "postgresql://" not in detail
