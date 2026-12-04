@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 from pydantic_settings import SettingsError
@@ -485,3 +486,31 @@ def test_real_data_preflight_fails_closed_when_the_engine_cannot_be_configured(
     detail = checks[1].detail
     assert detail == f"database engine could not be configured ({type(failure).__name__})"
     assert "FAKE-Secret-9" not in detail and "postgresql://" not in detail
+
+
+def test_real_data_preflight_fails_closed_in_json_when_the_database_driver_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An image built without psycopg: SQLAlchemy's own import of the driver fails while the real
+    engine is built. The CLI still prints its JSON verdict and exits 1, rather than a traceback."""
+    settings = production_settings()
+    assert settings.database_url.startswith("postgresql+psycopg://")
+    for name in [name for name in sys.modules if name == "psycopg" or name.startswith("psycopg.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "psycopg", None)  # import psycopg now raises ImportError
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.production_preflight([])
+
+    assert exit_info.value.code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "failed"
+    assert [(check["name"], check["status"]) for check in payload["checks"]] == [
+        ("environment", "pass"),
+        ("database_configuration", "fail"),
+    ]
+    assert payload["checks"][1]["detail"] == (
+        "database engine could not be configured (ModuleNotFoundError)"
+    )
