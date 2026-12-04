@@ -199,6 +199,18 @@ limit counts `patient_portal_signup_card_attempts` (clinic, card hash, time), wh
 deleted once they leave the per-card window. Audit events name a request by its id and carry no
 card hash; the client is a keyed hash.
 
+Three consequences are deliberate:
+- **Card floods are not in the audit trail.** A refusal by the per-card limit is audited as
+  `health_card_rate_limited` with no card, so the trail cannot show that one card was flooded.
+  Do not add the card hash back to see that: it would sit in the audit trail for its whole
+  retention, which is what the counter table exists to avoid.
+- **A request id links to its card for a while.** Until the request row is deleted at its
+  `expires_at` (the request TTL), its `health_card_hash` joins an audit row's request id to the
+  card. After that, nothing in the portal does.
+- **Lengthening the per-card window takes effect gradually.** Rows already deleted under the
+  shorter window cannot count, so the limit is looser until the new window has passed.
+  Shortening it takes effect at once.
+
 When it is deleted: when CARLOS reports a result, or at the first sign-up submission or
 `cleanup-transient-auth` run after its TTL (one day by default) passes, whichever comes first. As
 with offered times, deleted requests remain in database backups and point-in-time recovery until

@@ -1805,7 +1805,9 @@ class PatientPortalSignupRequest(Base):
     email address already on file. The health card number, date of birth and typed email exist
     only inside `encrypted_payload`, encrypted with the outbox keyring. `health_card_hash` is the
     keyed hash the per-card limit counts by (`PatientPortalSignupCardAttempt`); audit events name
-    the request by its id and carry no card hash. A row lives until `expires_at` passes.
+    the request by its id and carry no card hash. A row, and so its `health_card_hash`, lives
+    until `expires_at` passes, even after a result: until then a request id in the audit trail
+    still joins to the card's hash here.
 
     CARLOS collects a request under a lease (carlos-portal#16): `lease_token_hash` is the SHA-256
     of the token only the claiming call was given, and `lease_expires_at` is when another claim may
