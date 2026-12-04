@@ -70,6 +70,14 @@ class PortalModule(enum.StrEnum):
     SELF_SIGNUP = "self_signup"
     HELP_CONTACT = "help_contact"
     DOCUMENTS_TILE = "documents_tile"
+    # Its own module, not part of the messages (Ben, 4 Dec 2026): a clinic can run a billing-only
+    # portal, and turning the messages off does not break a payment link already emailed.
+    # It shares the messages page and the dashboard's unread count with the booking prompts; each
+    # list and count follows its own module (presenters.assemble_messages). The storage step must
+    # write this module's value explicitly, set from the messages' value, for a clinic stored
+    # before it existed: a module missing from the reader's answer reads as off
+    # (effective_switches).
+    PAYMENT_REQUESTS = "payment_requests"
 
 
 ALWAYS_ON = "always_on"
@@ -80,6 +88,7 @@ _PASSWORDS = PortalModule.DOCUMENT_PASSWORDS
 _MYCARLOS = PortalModule.MYCARLOS_LINK_PICKUP
 _SIGNUP = PortalModule.SELF_SIGNUP
 _HELP = PortalModule.HELP_CONTACT
+_PAYMENTS = PortalModule.PAYMENT_REQUESTS
 
 # Every route the portal can register, keyed by `route_key`: "<module under the package>:<handler>".
 # PATIENT_SEND_REQUESTED, PATIENT_SEND_ANY_TIME and DOCUMENTS_TILE own no route yet (the send routes
@@ -140,8 +149,7 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.portal:retrieve_patient_email_password": _PASSWORDS,
     "routes.portal:portal_messages": _MESSAGES,
     "routes.portal:portal_message": _MESSAGES,
-    # Payment requests arrive as messages (the design's "later: payment requests").
-    "routes.portal:portal_payment_request": _MESSAGES,
+    "routes.portal:portal_payment_request": _PAYMENTS,
     "routes.portal:portal_message_choice": _BOOKING,
     "routes.portal:portal_message_decline": _BOOKING,
     "routes.portal:portal_help": _HELP,
@@ -187,11 +195,11 @@ ROUTE_MODULES: Mapping[str, str] = {
     "internal_routes:internal_withdraw_booking_prompt": _MESSAGES,
     "internal_routes:internal_list_booking_choices": _BOOKING,
     "internal_routes:internal_record_booking_choice_result": _BOOKING,
-    "routes.payment_requests_internal:internal_create_payment_request": _MESSAGES,
-    "routes.payment_requests_internal:internal_list_payment_requests": _MESSAGES,
-    "routes.payment_requests_internal:internal_withdraw_payment_request": _MESSAGES,
-    "routes.payment_requests_internal:internal_mark_payment_request_paid": _MESSAGES,
-    "routes.payment_requests_internal:internal_report_paid_operation": _MESSAGES,
+    "routes.payment_requests_internal:internal_create_payment_request": _PAYMENTS,
+    "routes.payment_requests_internal:internal_list_payment_requests": _PAYMENTS,
+    "routes.payment_requests_internal:internal_withdraw_payment_request": _PAYMENTS,
+    "routes.payment_requests_internal:internal_mark_payment_request_paid": _PAYMENTS,
+    "routes.payment_requests_internal:internal_report_paid_operation": _PAYMENTS,
     # myCarlos linking and pickup, including the routes outside its path prefixes.
     "internal_routes:internal_publish_clinic_keys": _MYCARLOS,
     "internal_routes:internal_list_mycarlos_devices": _MYCARLOS,

@@ -327,6 +327,37 @@ def test_an_off_route_answers_exactly_like_a_never_registered_one(module):
     assert compared
 
 
+def odd_forms(path):
+    """The same path spelled the ways a caller might try to slip past a prefix check."""
+    head, _, tail = path.rpartition("/")
+    yield path.upper()  # routing is case-sensitive: matches nothing either way
+    yield path.replace("/", "//", 2)  # a doubled slash inside the path
+    yield f"{head}%2F{tail}"  # an encoded last slash
+    yield f"{head}%2f{tail}"
+
+
+@pytest.mark.parametrize("module", [m for m in PortalModule if m != PortalModule.DOCUMENTS_TILE])
+def test_an_off_route_spelled_oddly_answers_like_a_never_registered_one(module):
+    # Pins the claim if path-normalising middleware is ever added in front of the router.
+    gated_app = production_app()
+    gated_app.state.module_switch_reader = off(module)
+    unknown_app = production_app()
+    owned = [
+        r for r in gated_app.router.routes if getattr(r, GATED_ROUTE_ATTRIBUTE, None) == module
+    ]
+    unknown_app.router.routes[:] = [
+        r for r in unknown_app.router.routes if getattr(r, GATED_ROUTE_ATTRIBUTE, None) != module
+    ]
+    gated = TestClient(gated_app, base_url=HOST, follow_redirects=False)
+    unknown = TestClient(unknown_app, base_url=HOST, follow_redirects=False)
+    for route in owned:
+        for path in odd_forms(concrete(route.path)):
+            for method in sorted(route.methods or {"GET"}):
+                answer = gated.request(method, path, headers={"accept": "application/json"})
+                expected = unknown.request(method, path, headers={"accept": "application/json"})
+                assert comparable(answer) == comparable(expected), (method, path)
+
+
 def test_the_byte_test_sees_all_three_media_types():
     """The HTML notice, the JSON detail and the FHIR OperationOutcome, from off routes."""
     seen = set()
