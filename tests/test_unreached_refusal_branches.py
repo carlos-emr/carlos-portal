@@ -43,6 +43,7 @@ from carlos_patient_portal.staff_identity import (
     verify_staff_assertion,
 )
 from tests.support import (
+    STRONG_PASSWORD,
     TEST_STAFF_ASSERTION_KEY_ID,
     TEST_STAFF_ASSERTION_PUBLIC_KEY,
     sign_staff_assertion,
@@ -126,7 +127,7 @@ def activation_fields(**overrides: object) -> dict[str, object]:
         "date_of_birth": date(1980, 5, 20),
         "health_card_number": "ABCD 1234-5678",
         "username": "fake.patient",
-        "password": "Stronger1!word",
+        "password": STRONG_PASSWORD,
     }
     fields.update(overrides)
     return fields
