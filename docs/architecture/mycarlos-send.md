@@ -17,9 +17,8 @@ keys, no randomness).
 sends **only in answer to an upload request the clinic made** (see "Upload requests: the clinic asks
 first"); it adds the open decisions Q13 and Q14 and keeps Q5 (the scanner) open, all three marked
 **Proposed, Ben to confirm**.
-**Design background:** `/root/supervisor/for-ben/mycarlos-282-send-to-clinic-design-20261123.md` and
-`/root/supervisor/for-ben/patient-to-clinic-sending-20261130.md` (what exists today, and the sketch of the
-request window).
+**Design background:** carlos-emr/mycarlos#282 (send to the clinic) and the maintainers' design notes
+on patient-to-clinic sending (what exists today, and the sketch of the request window).
 
 This document is meant to be the single source for the format once approved: CARLOS and myCarlos
 would link here and carry a byte-identical copy of the fixture. **Until Ben approves it, it is a
