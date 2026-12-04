@@ -1,14 +1,18 @@
 import json
+import sys
 
 import pytest
 from pydantic_settings import SettingsError
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
-from carlos_patient_portal import cli, database
+from carlos_patient_portal import cli, database, preflight
 from carlos_patient_portal.config import Settings
 from carlos_patient_portal.database import create_portal_engine
 from carlos_patient_portal.preflight import (
     EXPECTED_SEQUENCE_PRIVILEGES,
     EXPECTED_TABLE_PRIVILEGES,
+    PreflightCheck,
     collect_production_preflight,
     database_preflight_checks,
     evaluate_declared_database_roles,
@@ -446,4 +450,111 @@ def test_packaged_runtime_grants_match_explicit_preflight_tables_and_sequences()
         "select",
         "insert",
         "update",
+    }
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ArgumentError("could not parse postgresql://portal:FAKE-Secret-9@db.example/portal"),
+        ValueError("bad pool option for postgresql://portal:FAKE-Secret-9@db.example/portal"),
+    ],
+    ids=["sqlalchemy", "value"],
+)
+def test_real_data_preflight_fails_closed_when_the_engine_cannot_be_configured(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+) -> None:
+    """Settings validation passed, but SQLAlchemy refused the engine. The preflight must stop
+    with one failed check before any database check, and name only the error's type: the error's
+    own text can carry the database URL, password included, and the CLI prints these checks."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(preflight, "create_portal_engine", refuse)
+    monkeypatch.setattr(
+        preflight,
+        "database_preflight_checks",
+        lambda *_args, **_kwargs: pytest.fail("no database check may run without an engine"),
+    )
+
+    checks = collect_production_preflight(production_settings())
+
+    assert [(check.name, check.status) for check in checks] == [
+        ("environment", "pass"),
+        ("database_configuration", "fail"),
+    ]
+    detail = checks[1].detail
+    assert detail == f"database engine could not be configured ({type(failure).__name__})"
+    assert "FAKE-Secret-9" not in detail and "postgresql://" not in detail
+
+
+def test_real_data_preflight_fails_closed_in_json_when_the_database_driver_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An image built without psycopg: SQLAlchemy's own import of the driver fails while the real
+    engine is built. The CLI still prints its JSON verdict and exits 1, rather than a traceback,
+    and the URL's password appears nowhere in what it prints."""
+    fake_password = "FAKE-preflight-password-4b7e"
+    url = make_url(production_settings().database_url).set(
+        username="portal_fake_user", password=fake_password
+    )
+    settings = production_settings(database_url=url.render_as_string(hide_password=False))
+    assert settings.database_url.startswith("postgresql+psycopg://")
+    assert fake_password in settings.database_url
+    for name in [name for name in sys.modules if name == "psycopg" or name.startswith("psycopg.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "psycopg", None)  # import psycopg now raises ImportError
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.production_preflight([])
+
+    assert exit_info.value.code == 1
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    assert fake_password not in printed.out
+    payload = json.loads(printed.out)
+    assert payload["status"] == "failed"
+    assert [(check["name"], check["status"]) for check in payload["checks"]] == [
+        ("environment", "pass"),
+        ("database_configuration", "fail"),
+    ]
+    assert payload["checks"][1]["detail"] == (
+        "database engine could not be configured (ModuleNotFoundError)"
+    )
+
+
+def test_real_data_preflight_fails_closed_in_json_on_an_error_no_check_expected(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Any other failure inside the checks still gives the one JSON verdict and exit 1, naming only
+    the error type: its text (here carrying a FAKE URL with a password) is never printed."""
+    secret_text = "postgresql+psycopg://portal:FAKE-unexpected-password-91c2@db.invalid/portal"
+
+    def unexpected(_settings: Settings) -> list[PreflightCheck]:
+        raise RuntimeError(f"query helper broke on {secret_text}")
+
+    monkeypatch.setattr(cli, "get_settings", production_settings)
+    monkeypatch.setattr(cli, "collect_production_preflight", unexpected)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.production_preflight([])
+
+    assert exit_info.value.code == 1
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    assert "FAKE-unexpected-password" not in printed.out
+    assert json.loads(printed.out) == {
+        "status": "failed",
+        "checks": [
+            {
+                "name": "preflight",
+                "status": "fail",
+                "detail": "preflight could not complete (RuntimeError)",
+            }
+        ],
     }
