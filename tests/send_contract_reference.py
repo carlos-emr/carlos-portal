@@ -662,17 +662,33 @@ REFUSAL_REASONS = [
     "request_required",
     "request_limit_exceeded",
 ]
-# A refusal that names no request of the message's own, or one already settled: CARLOS leaves
-# its request rows as they are. Every other refusal of an answer to an open request it issued
-# closes that request as answer_refused: the portal's request is already submitted for good.
-REFUSALS_THAT_LEAVE_THE_REQUEST = ["no_such_request", "request_closed", "duplicate_message"]
+# The refusals that close CARLOS's request row as answer_refused (the portal's request is already
+# submitted for good). An allow-list, so a reason added later leaves the request by default. Each
+# is decided at or after the request_ref step, so only once the answer is authenticated. A refusal
+# decided before the signature verified proves nothing about the patient: the portal holds every
+# open request_ref, and closing on it would let it put a false "refused" in the clinic's records.
+REFUSALS_THAT_CLOSE_THE_REQUEST = [
+    "expired",
+    "too_large",
+    "type_not_allowed",
+    "active_content",
+    "scan_rejected",
+    "scan_unavailable",
+    "chain_mismatch",
+    "hash_mismatch",
+    "request_limit_exceeded",
+]
+# Damage on the way (possibly the portal's): the provider is told so, never that the patient erred.
+REFUSALS_SHOWN_AS_TRANSIT_DAMAGE = ["chain_mismatch", "hash_mismatch"]
 
 
-def refusal_closes_the_request(reason):
-    """Whether a signed refused of an answer to an open request closes CARLOS's request row."""
+def refusal_closes_the_request(reason, *, authenticated):
+    """Whether a signed refused closes CARLOS's request row. `authenticated`: the envelope's
+    signature verified against an accepted device of this recipient and the SIGNED envelope's
+    request_ref names an open request CARLOS issued for this recipient."""
     if reason not in REFUSAL_REASONS:
         raise ValueError(f"not a refusal reason: {reason}")
-    return reason not in REFUSALS_THAT_LEAVE_THE_REQUEST
+    return authenticated and reason in REFUSALS_THAT_CLOSE_THE_REQUEST
 
 
 # Why a recall was not honoured.
@@ -1455,11 +1471,15 @@ RULES = {
     ),
     "refused_answer_closes_request": (
         "the portal's request is submitted when the message completes and never reopens, so a "
-        "signed refused of an answer to an open request CARLOS issued for this recipient closes "
-        "CARLOS's request row as answer_refused, with the reason, in the same transaction as the "
-        "refusal, and the requesting provider is told to make a new request; refusals that name "
-        "no request of the message's own or one already settled (no_such_request, request_closed, "
-        "duplicate_message) leave the request rows as they are"
+        "signed refused of an AUTHENTICATED answer (the envelope signature verified against an "
+        "accepted device of this recipient; the signed request_ref names an open request CARLOS "
+        "issued for this recipient) for an allow-listed reason closes CARLOS's request row as "
+        "answer_refused, with the reason, in the same transaction as the refusal, and the "
+        "requesting provider is told to make a new request (chain_mismatch and hash_mismatch "
+        "worded as damage on the way); every other refusal, including any decided before the "
+        "signature verified and the clinic-state reasons, leaves the request open and shows the "
+        "provider nothing; a request held submitted with no answer still expires on CARLOS's side "
+        "at its own expires_at"
     ),
     "no_extensions": (
         "expires_at, max_files and max_bytes are fixed when the request is made (default 3 files "
@@ -1780,10 +1800,17 @@ IDEMPOTENCY = [
     ],
     [
         "CARLOS filing",
-        "an answer to an open request it issued for this recipient, refused for any other reason",
+        "an authenticated answer to an open request it issued for this recipient, refused for an "
+        "allow-listed reason",
         "n/a",
         "the signed refused, and CARLOS's request row closed as answer_refused with the reason, in "
         "one transaction; the portal's request stays submitted; a new send needs a new request",
+    ],
+    [
+        "CARLOS filing",
+        "a message naming an open request, refused bad_signature (before its signature verified)",
+        "n/a",
+        "the signed refused; CARLOS's request row stays open and the provider is shown nothing",
     ],
     [
         "request create (CARLOS staff)",
@@ -3004,7 +3031,8 @@ def build():
         "limits": LIMITS,
         "phases": PHASES,
         "refusal_reasons": REFUSAL_REASONS,
-        "refusals_that_leave_the_request": REFUSALS_THAT_LEAVE_THE_REQUEST,
+        "refusals_that_close_the_request": REFUSALS_THAT_CLOSE_THE_REQUEST,
+        "refusals_shown_as_transit_damage": REFUSALS_SHOWN_AS_TRANSIT_DAMAGE,
         "recall_refusal_reasons": RECALL_REFUSAL_REASONS,
         "ack_states": ACK_STATES,
         "identifiers": {

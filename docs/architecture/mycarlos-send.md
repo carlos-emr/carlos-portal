@@ -226,14 +226,28 @@ crashed app cannot hold a window shut.
    `request_ref` while CARLOS's own any-time switch is off is refused with `request_required`. A dishonest
    portal can skip its own checks; it cannot make CARLOS file a message the clinic did not allow.
    **A refused answer closes the request on both sides.** The portal's request is already `submitted`
-   when the message completes, and it never reopens. So when CARLOS answers a signed `refused` for a
-   message whose `request_ref` names an open request it issued for this recipient, for any reason except
-   `no_such_request`, `request_closed` and `duplicate_message` (which name no request of this message's own,
-   or one already settled), CARLOS closes its own request row as `answer_refused`, with the reason, in the
-   same transaction as the refusal. The requesting provider sees "The patient's answer was refused
-   (*the reason in plain words*). Make a new request if you still need the files." The patient sees the
-   message refused and the request as used: the clinic may make a new request, or, while the any-time
-   switch is on, the patient may send a new message without one.
+   when the message completes, and it never reopens. So CARLOS closes its own request row as
+   `answer_refused`, with the reason, in the same transaction as a signed `refused`, but **only for an
+   authenticated answer**: the envelope's signature has verified against an accepted device of this
+   recipient, the **signed** envelope's `request_ref` names an open request CARLOS issued for this
+   recipient, and the reason is one of the allow-list `expired`, `too_large`, `type_not_allowed`,
+   `active_content`, `scan_rejected`, `scan_unavailable`, `chain_mismatch`, `hash_mismatch` and
+   `request_limit_exceeded` (all decided at or after the `request_ref` step of the adapter's fixed order).
+   Every other refusal leaves the request as it is and shows the provider nothing: a refusal decided
+   before the signature verified (`unsupported_version`, `bad_signature`, `device_not_accepted`,
+   `key_revoked`, `clinic_mismatch`, anything the outer record alone decides) proves nothing about the
+   patient, and the portal holds every open `request_ref`, so closing on it would let a dishonest portal
+   put a false "the patient's answer was refused" into the clinic's own records (the S-23 class); the
+   clinic-state reasons (`owner_group_missing`, `not_enabled`) say nothing about the answer; and
+   `no_such_request`, `request_closed` and `duplicate_message` name no request of this message's own, or one
+   already settled. A reason not on the allow-list, including any added later, leaves the request. The
+   requesting provider sees "The patient's answer was refused (*the reason in plain words*). Make a new
+   request if you still need the files."; for `chain_mismatch` and `hash_mismatch` the plain words say the
+   answer was damaged on the way, not that the patient did anything wrong. A request the portal keeps
+   `submitted` with no answer CARLOS can file or close still expires on CARLOS's side at its own
+   `expires_at`, which is the provider's cue to ask again. The patient sees the message refused and the
+   request as used: the clinic may make a new request, or, while the any-time switch is on, the patient
+   may send a new message without one.
 9. **Single use is per request, not per patient.** A second request is a new `request_ref`; CARLOS decides
    how many open requests one patient may have (proposed: one open request per patient and kind).
 10. **The patient may decline.** `POST /api/mycarlos/upload-requests/{request_ref}/decline` (the device
@@ -380,7 +394,8 @@ revocation channel** for a device that has not seen a revocation.
 | result (CARLOS) | lease expired before the answer | 409 `lease_expired` | claimable again |
 | CARLOS filing | a `request_ref` CARLOS did not issue, or issued for another recipient | n/a | a signed `refused`, reason `no_such_request`; nothing is filed |
 | CARLOS filing | a request already answered by another message, withdrawn or declined | n/a | a signed `refused`, reason `request_closed`; nothing is filed |
-| CARLOS filing | an answer to an open request it issued for this recipient, refused for any other reason (for example `scan_rejected`, `scan_unavailable`, `request_limit_exceeded`) | n/a | the signed `refused`, and CARLOS's request row closed as `answer_refused` with the reason, in one transaction; the portal's request stays `submitted`; a new send needs a new request |
+| CARLOS filing | an authenticated answer (signature verified against an accepted device; the signed `request_ref` names an open request CARLOS issued for this recipient) refused for an allow-listed reason (for example `scan_rejected`, `scan_unavailable`, `request_limit_exceeded`) | n/a | the signed `refused`, and CARLOS's request row closed as `answer_refused` with the reason, in one transaction; the portal's request stays `submitted`; a new send needs a new request |
+| CARLOS filing | a message naming an open request, refused before its signature verified (for example `bad_signature`, `device_not_accepted`) or for a clinic-state reason | n/a | the signed `refused`; CARLOS's request row stays open and the provider is shown nothing |
 | request create (CARLOS staff) | first request for a `request_ref` | 201 | stored; the sealed request is delivered to the patient's device |
 | request create (CARLOS staff) | same body again | 200 | nothing written |
 | request create (CARLOS staff) | a different body for the same `request_ref` | 409 `request_conflict` | nothing changed |
@@ -744,8 +759,9 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
   what it recomputes; sizes and hashes; types by content; active content; and, for a
   `clinic-signed-copy`, the provenance check. **Then the virus scan** (Q5, "Virus scanning"): the files stay
   in quarantine until every one is `clean`. The request becomes answered in the same transaction that
-  files the message, so two messages cannot both be filed against one request; a signed `refused` for a
-  message that answered an open request closes it as `answer_refused` in the same transaction (point 8 of
+  files the message, so two messages cannot both be filed against one request; a signed `refused` of an
+  authenticated answer to an open request, for an allow-listed reason, closes it as `answer_refused` in
+  the same transaction, and a refusal decided before the signature verified leaves it open (point 8 of
   the request window).
 - **Where it lands (Q14, decided 4 Dec 2026): two paths.**
   - **An answer to a request** goes straight to the **requesting provider's inbox**. The message becomes a
@@ -830,7 +846,7 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 | S-18 | **Inbox-key rollback or replay** | per-link high-water serial, equal-serial revoked wins, 30-day statements, `key_revoked` refusal | `inbox_key_cases` |
 | S-19 | **Recall that lands before the claim, or about another message** | stored recall keyed by (device, message_id, chain_head), portal withholds from claim, binding check | `recall_binding_cases` |
 | S-20 | **An unsolicited upload** (a patient or the portal sends what the clinic never asked for) | while `mycarlos_send_anytime` is off (its default), every send names a live `request_ref` (portal check); **CARLOS files only a request it issued, or an any-time message while its own any-time switch is on,** and answers a signed `refused`, so a portal that skips its checks still cannot get a message filed against the clinic's choice | `request_required`, `no_such_request` cases; the admission cases |
-| S-21 | **Replay or reuse of a closed window, or two completed sends for one window** | single use: reserved at create, `submitted` at complete, and `complete` needs the live reservation of this message; `complete`, withdrawal and expiry take the request row's lock; closed on expiry or withdrawal; CARLOS marks the request answered in the same transaction that files the message, or closes it as `answer_refused` in the same transaction as a signed refusal of that answer | the admission, complete, withdraw and sequence cases; the property test over every order of up to five events |
+| S-21 | **Replay or reuse of a closed window, or two completed sends for one window** | single use: reserved at create, `submitted` at complete, and `complete` needs the live reservation of this message; `complete`, withdrawal and expiry take the request row's lock; closed on expiry or withdrawal; CARLOS marks the request answered in the same transaction that files the message, or closes it as `answer_refused` in the same transaction as a signed refusal of an authenticated answer (never for a refusal decided before the signature verified) | the admission, complete, withdraw and sequence cases; the property test over every order of up to five events |
 | S-22 | **A closed window shows whether the request ever existed** | one 404 with one body for every closed, used, unknown, other-account or reserved-by-another case | `not_found` admission cases |
 | S-23 | **A forged request** ("your clinic asks you to send ...") from a dishonest portal | the request is clinic-signed (ES256, own domain), checked against the pinned keys, and the app shows nothing that fails; it is sealed to the device so the portal cannot read or alter the words | `request_cases`; the signing-domain test |
 | S-24 | **Request words leak** | sealed to the device, never in the portal's record or any log; the portal learns only the opaque fields | `portal_does_not_learn` |

@@ -748,22 +748,58 @@ def test_the_virus_scan_is_required_and_only_clean_files_are_released():
 def test_a_refused_answer_closes_the_request_on_both_sides():
     # The portal's request is submitted at complete and never reopens: a refused answer must not
     # leave CARLOS's request looking open to the requesting provider.
-    leave = FIXTURE["refusals_that_leave_the_request"]
-    assert leave == ["no_such_request", "request_closed", "duplicate_message"]
-    assert set(leave) <= set(FIXTURE["refusal_reasons"])
+    # Only an AUTHENTICATED answer may close it: the portal holds every open request_ref, so a
+    # refusal decided before the signature verified must never tell the provider anything.
+    close = FIXTURE["refusals_that_close_the_request"]
+    assert close == [
+        "expired",
+        "too_large",
+        "type_not_allowed",
+        "active_content",
+        "scan_rejected",
+        "scan_unavailable",
+        "chain_mismatch",
+        "hash_mismatch",
+        "request_limit_exceeded",
+    ]
+    assert set(close) <= set(FIXTURE["refusal_reasons"])
+    damage = FIXTURE["refusals_shown_as_transit_damage"]
+    assert damage == ["chain_mismatch", "hash_mismatch"] and set(damage) <= set(close)
     for reason in FIXTURE["refusal_reasons"]:
-        assert reference.refusal_closes_the_request(reason) is (reason not in leave), reason
-    for reason in ("scan_rejected", "scan_unavailable", "request_limit_exceeded", "hash_mismatch"):
-        assert reference.refusal_closes_the_request(reason), reason
+        assert reference.refusal_closes_the_request(reason, authenticated=True) is (
+            reason in close
+        ), reason
+        assert not reference.refusal_closes_the_request(reason, authenticated=False), reason
+    # Decided before the signature verified, or about the clinic's own state: never closes.
+    for reason in (
+        "unsupported_version",
+        "bad_signature",
+        "device_not_accepted",
+        "key_revoked",
+        "clinic_mismatch",
+        "owner_group_missing",
+        "not_enabled",
+        "no_such_request",
+        "request_closed",
+        "duplicate_message",
+        "request_required",
+    ):
+        assert not reference.refusal_closes_the_request(reason, authenticated=True), reason
+    by_situation = {row[1]: row[3] for row in FIXTURE["idempotency"] if row[0] == "CARLOS filing"}
+    stays = by_situation[
+        "a message naming an open request, refused bad_signature (before its signature verified)"
+    ]
+    assert "stays open" in stays and "shown nothing" in stays
     try:
-        reference.refusal_closes_the_request("recall_too_late")
+        reference.refusal_closes_the_request("recall_too_late", authenticated=True)
     except ValueError:
         pass
     else:
         raise AssertionError("a recall refusal is not a refusal of a message")
     assert "answer_refused" in FIXTURE["rules"]["refused_answer_closes_request"]
     assert "A refused answer closes the request on both sides" in DOC
-    assert "`answer_refused`" in DOC
+    assert "`answer_refused`" in DOC and "only for an\n   authenticated answer" in DOC
+    assert "AUTHENTICATED" in FIXTURE["rules"]["refused_answer_closes_request"]
     # The scan's waiting rule no longer promises the patient may simply send again.
     assert "deletes the quarantine copy, and the patient may send again" not in DOC
 
