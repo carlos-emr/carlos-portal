@@ -24,6 +24,11 @@ text. The refusals' `detail` texts are part of the contract and carry no request
 - `GET    /internal/carlos/patients/{demographic_no}/payment-requests`   list the patient's latest
 - `POST   /internal/carlos/payment-requests/{id}/withdraw`               withdraw (idempotent)
 - `POST   /internal/carlos/payment-requests/{id}/paid`                   CARLOS recorded the payment
+- `POST   /internal/carlos/payment-requests/{id}/confirm`                CARLOS saved it: show it
+- `POST   /internal/carlos/patients/{demographic_no}/payment-confirmations` the job's late confirm
+
+A request created with `confirm_required` is not shown to the patient until CARLOS confirms it saved
+its own record (Ben, 4 Dec 2026: "the portal waits to notify"); one never confirmed expires unseen.
 """
 
 from datetime import date, datetime, timedelta
@@ -44,6 +49,7 @@ from carlos_patient_portal.internal_routes import (
 )
 from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.models import (
+    AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM,
     MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH,
     MAX_PAYMENT_AMOUNT_CENTS,
     MAX_PAYMENT_INVOICE_REF_LENGTH,
@@ -56,16 +62,22 @@ from carlos_patient_portal.payment_requests import (
     PaymentRequestOperationConflictError,
     PaymentRequestPastDueError,
     PaymentRequestStateConflictError,
+    confirm_payment_request,
     create_payment_request,
     list_payment_requests,
     mark_payment_request_paid,
     payment_request_state,
     record_unmatched_settlement,
+    report_confirmed_operation,
     report_paid_operation,
     withdraw_payment_request,
 )
 from carlos_patient_portal.runtime import MAX_DATABASE_ID
-from carlos_patient_portal.system_jobs import JOB_PAYMENT_SETTLEMENT, PERMISSION_REPORT_PAID
+from carlos_patient_portal.system_jobs import (
+    JOB_PAYMENT_SETTLEMENT,
+    PERMISSION_CONFIRM_SAVED,
+    PERMISSION_REPORT_PAID,
+)
 
 # The staff assertion permission for staff routes here, like `portal.booking_prompt.manage`.
 PERMISSION_PAYMENT_REQUEST_MANAGE = "portal.payment.manage"
@@ -109,6 +121,15 @@ class InternalSettlementReceipt(PaymentOperationReferences):
     state: Literal["paid", "withdrawn"]
 
 
+class InternalConfirmReceipt(PaymentOperationReferences):
+    request_id: int
+    demographic_no: int
+    # The request's state after the confirm. Only a sent or read one was confirmed; CARLOS closes
+    # its own row for a withdrawn or expired one and sends a new request.
+    state: PaymentRequestStateName
+    confirmed: bool
+
+
 class InternalPaymentRequestRequest(PaymentOperationReferences):
     category: Literal["uninsured_service", "form_or_note", "missed_appointment", "other"]
     # How the patient is told to pay. A closed vocabulary: a processor's hosted page would be a
@@ -120,6 +141,9 @@ class InternalPaymentRequestRequest(PaymentOperationReferences):
     tax_cents: int = Field(ge=0, le=MAX_PAYMENT_AMOUNT_CENTS, strict=True)
     due_on: date
     lookup_only: bool = Field(default=False, strict=True)
+    # CARLOS will confirm once it saved its own record; until then the patient does not see the
+    # request. A CARLOS that leaves it out gets a request shown at once, as before.
+    confirm_required: bool = Field(default=False, strict=True)
 
 
 class InternalPaymentRequestResponse(BaseModel):
@@ -210,6 +234,11 @@ def register_internal_payment_request_routes(
                 ttl=timedelta(days=runtime.settings.payment_request_ttl_days),
                 timezone_name=runtime.settings.clinic_timezone,
                 lookup_only=payload.lookup_only,
+                confirm_window=(
+                    timedelta(minutes=runtime.settings.payment_request_confirm_window_minutes)
+                    if payload.confirm_required
+                    else None
+                ),
             )
         except PaymentRequestNotFoundError as exc:
             raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
@@ -281,6 +310,32 @@ def register_internal_payment_request_routes(
         return payment_request_payload(request)
 
     @app.post(
+        "/internal/carlos/payment-requests/{request_id}/confirm",
+        response_model=InternalPaymentRequestResponse,
+        responses=COMMON_INTERNAL_RESPONSES,
+    )
+    def internal_confirm_payment_request(
+        request_id: Annotated[int, Path(gt=0, le=MAX_DATABASE_ID)],
+        principal: Annotated[
+            StaffPrincipal,
+            Depends(deps.staff_principal_requiring(PERMISSION_PAYMENT_REQUEST_MANAGE)),
+        ],
+        session: Annotated[Session, deps.session_dependency],
+    ) -> dict[str, object]:
+        try:
+            request = confirm_payment_request(
+                session,
+                request_id,
+                clinic_id=principal.clinic_id,
+                confirmed_by=principal.display_name,
+                confirmed_by_id=principal.provider_id,
+                ttl=timedelta(days=runtime.settings.payment_request_ttl_days),
+            )
+        except PaymentRequestNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
+        return payment_request_payload(request)
+
+    @app.post(
         "/internal/carlos/payment-requests/{request_id}/paid",
         response_model=InternalPaymentRequestResponse,
         responses=INTERNAL_CONFLICT_RESPONSES,
@@ -349,4 +404,48 @@ def register_internal_payment_request_routes(
             "operation_id": request.operation_id,
             "invoice_ref": request.invoice_ref,
             "state": request.status,
+        }
+
+    @app.post(
+        "/internal/carlos/patients/{demographic_no}/payment-confirmations",
+        response_model=InternalConfirmReceipt,
+        responses=COMMON_INTERNAL_RESPONSES,
+    )
+    def internal_report_confirmed_operation(
+        demographic_no: Annotated[int, Path(gt=0, le=MAX_DEMOGRAPHIC_NO)],
+        payload: InternalSettlementReport,
+        principal: Annotated[
+            JobPrincipal,
+            Depends(deps.job_principal_requiring(JOB_PAYMENT_SETTLEMENT, PERMISSION_CONFIRM_SAVED)),
+        ],
+        session: Annotated[Session, deps.session_dependency],
+    ) -> dict[str, object]:
+        try:
+            request = report_confirmed_operation(
+                session,
+                principal,
+                demographic_no=demographic_no,
+                operation_id=payload.operation_id,
+                invoice_ref=payload.invoice_ref,
+                request_id=payload.request_id,
+                ttl=timedelta(days=runtime.settings.payment_request_ttl_days),
+            )
+        except PaymentRequestNotFoundError as exc:
+            # As for a settlement report: the trace is committed before the uniform 404.
+            record_unmatched_settlement(
+                session,
+                principal,
+                demographic_no=demographic_no,
+                operation_id=payload.operation_id,
+                event_type=AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM,
+            )
+            session.commit()
+            raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
+        return {
+            "request_id": request.id,
+            "demographic_no": request.demographic_no,
+            "operation_id": request.operation_id,
+            "invoice_ref": request.invoice_ref,
+            "state": payment_request_state(request),
+            "confirmed": request.confirmed_at is not None,
         }

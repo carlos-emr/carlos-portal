@@ -54,6 +54,7 @@ AUDIT_EVENT_BOOKING_PROMPT_READ = "booking_prompt.read"
 AUDIT_EVENT_BOOKING_PROMPT_RESULT = "booking_prompt.result"
 AUDIT_EVENT_BOOKING_PROMPT_WITHDRAW = "booking_prompt.withdraw"
 AUDIT_EVENT_PAYMENT_REQUEST_CREATE = "payment_request.create"
+AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM = "payment_request.confirm"
 AUDIT_EVENT_PAYMENT_REQUEST_LIST = "payment_request.list"
 AUDIT_EVENT_PAYMENT_REQUEST_PAID = "payment_request.paid"
 AUDIT_EVENT_PAYMENT_REQUEST_READ = "payment_request.read"
@@ -1552,6 +1553,11 @@ class PatientPortalPaymentRequest(Base):
             "(status = 'paid' and paid_at is not null) or (status != 'paid' and paid_at is null)",
             name="ck_pp_payment_requests_paid_fields",
         ),
+        # The patient never sees an unconfirmed request, so one cannot have been read.
+        CheckConstraint(
+            "status != 'read' or confirmed_at is not null",
+            name="ck_pp_payment_requests_read_was_confirmed",
+        ),
         Index(
             "ux_pp_payment_requests_clinic_operation",
             "clinic_id",
@@ -1608,6 +1614,10 @@ class PatientPortalPaymentRequest(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When CARLOS confirmed it saved the request; until then the patient does not see it (Ben,
+    # 4 Dec 2026: "the portal waits to notify"). Set at creation for a CARLOS that does not ask to
+    # confirm, so older clients keep today's behaviour.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     withdrawn_by: Mapped[str | None] = mapped_column(
         String(MAX_BOOKING_PROMPT_ACTOR_LENGTH),
         nullable=True,
@@ -1942,6 +1952,7 @@ class PatientPortalAuditEvent(Base):
                 "'booking_prompt.read', 'booking_prompt.withdraw', "
                 "'booking_prompt.offer', 'booking_prompt.choice', 'booking_prompt.result', "
                 "'booking_prompt.decline', "
+                "'payment_request.confirm', "
                 "'payment_request.create', 'payment_request.list', 'payment_request.paid', "
                 "'payment_request.read', 'payment_request.withdraw', "
                 "'unlock_secret.create', 'unlock_secret.list', 'unlock_secret.read', "
