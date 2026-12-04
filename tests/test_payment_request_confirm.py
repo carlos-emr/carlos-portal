@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import create_engine, inspect, text
 
 from carlos_patient_portal.models import (
@@ -41,6 +42,7 @@ from tests.support import (
     alembic_config_for_tests,
     browser_sign_in_seeded_patient,
     carlos_job_headers,
+    development_settings,
 )
 from tests.test_payment_requests import (
     PATH,
@@ -167,6 +169,47 @@ def test_a_withdrawn_or_expired_unconfirmed_request_stays_unseen_when_confirmed(
     assert audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM) == []
 
 
+def test_an_invoice_whose_request_expired_unseen_can_be_requested_again() -> None:
+    # Agent 3's probe on #188: CARLOS missed the confirm window (down, or its own save failed),
+    # so the request expired unseen; "send a new request" must then work, not 409 for good.
+    app = payment_app()
+    client = TestClient(app)
+    browser_sign_in_seeded_patient(app, client)
+    staff = TestClient(app)
+    first = staff.post(PATH, headers=headers(), json=request_body(confirm_required=True)).json()
+    # While it can still be confirmed, it stands: a second operation for the invoice is refused.
+    live = staff.post(
+        PATH, headers=headers(), json=request_body(confirm_required=True, operation_id="FAKE-op-2")
+    )
+    assert live.status_code == 409
+    with app.state.session_factory() as session:
+        row = session.get(PatientPortalPaymentRequest, first["id"])
+        row.created_at = utc_now() - timedelta(hours=4)
+        row.expires_at = utc_now() - timedelta(minutes=1)
+        session.commit()
+
+    again = staff.post(
+        PATH, headers=headers(), json=request_body(confirm_required=True, operation_id="FAKE-op-2")
+    )
+
+    assert again.status_code == 201
+    assert again.json()["created"] is True
+    assert again.json()["id"] != first["id"]
+    assert staff.post(confirm_path(again.json()["id"]), headers=headers()).status_code == 200
+    assert "A payment is requested" in client.get("/portal/messages").text
+    # The first stays as it was, expired and unseen; its own retry still answers with it.
+    replay = staff.post(PATH, headers=headers(), json=request_body(confirm_required=True))
+    assert (replay.json()["id"], replay.json()["state"]) == (first["id"], "expired")
+    rows = sorted(stored_requests(app), key=lambda row: row.id)
+    assert [row.confirmed_at is None for row in rows] == [True, False]
+    # The confirmed request stands now: a third operation for the invoice is refused.
+    third = staff.post(
+        PATH, headers=headers(), json=request_body(confirm_required=True, operation_id="FAKE-op-3")
+    )
+    assert third.status_code == 409
+    assert len(stored_requests(app)) == 2
+
+
 def test_a_paid_unconfirmed_request_stays_unseen() -> None:
     app = payment_app()
     client = TestClient(app)
@@ -278,6 +321,18 @@ def test_the_service_refuses_a_confirm_window_not_shorter_than_the_ttl() -> None
         )
 
 
+def test_settings_refuse_a_confirm_window_not_shorter_than_the_ttl() -> None:
+    # A one-day life with a one-day window would refuse every confirm-required create with 422.
+    with pytest.raises(ValidationError, match="CONFIRM_WINDOW_MINUTES must be shorter"):
+        development_settings(
+            payment_request_ttl_days=1, payment_request_confirm_window_minutes=1440
+        )
+    settings = development_settings(
+        payment_request_ttl_days=1, payment_request_confirm_window_minutes=1439
+    )
+    assert settings.payment_request_confirm_window_minutes == 1439
+
+
 def test_the_database_refuses_a_read_request_that_was_never_confirmed() -> None:
     app = payment_app()
     client = TestClient(app)
@@ -293,6 +348,16 @@ def test_the_database_refuses_a_read_request_that_was_never_confirmed() -> None:
         row.read_at = utc_now()
         with pytest.raises(IntegrityError):
             session.commit()
+
+
+def invoice_index_sql(engine) -> str:
+    with engine.connect() as connection:
+        return connection.scalar(
+            text(
+                "select lower(sql) from sqlite_master "
+                "where name = 'ux_pp_payment_requests_clinic_invoice_ref'"
+            )
+        )
 
 
 def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_an_unconfirmed_one(
@@ -328,6 +393,24 @@ def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_
                 text("select created_at, confirmed_at from patient_portal_payment_requests")
             ).one()
         assert stored.confirmed_at == stored.created_at
+        assert "where confirmed_at is not null" in invoice_index_sql(engine)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "insert into patient_portal_audit_events (event_type, outcome, actor_type, "
+                    "created_at) values ('payment_request.confirm', 'success', 'staff', :at)"
+                ),
+                {"at": created},
+            )
+        with pytest.raises(RuntimeError, match="confirm audit events"):
+            command.downgrade(config, "0030_signup_invite_unique")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "delete from patient_portal_audit_events "
+                    "where event_type = 'payment_request.confirm'"
+                )
+            )
         with engine.begin() as connection:
             connection.execute(
                 text("update patient_portal_payment_requests set confirmed_at = null")
@@ -343,6 +426,7 @@ def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_
             c["name"] for c in inspect(engine).get_columns("patient_portal_payment_requests")
         }
         assert "confirmed_at" not in columns
+        assert "where" not in invoice_index_sql(engine)
         command.upgrade(config, "head")
     finally:
         engine.dispose()

@@ -183,15 +183,31 @@ def _request_for_operation(
     )
 
 
-def _request_for_invoice(
-    session: Session, *, clinic_id: str, invoice_ref: str
-) -> PatientPortalPaymentRequest | None:
-    return session.scalar(
-        select(PatientPortalPaymentRequest).where(
+def _expired_unseen(request: PatientPortalPaymentRequest, now: datetime) -> bool:
+    """CARLOS never confirmed it and its window passed: the patient never saw it, and never will."""
+    return (
+        request.confirmed_at is None
+        and request.status == PAYMENT_REQUEST_STATUS_SENT
+        and payment_request_state(request, now=now) == PAYMENT_REQUEST_STATE_EXPIRED
+    )
+
+
+def _invoice_in_use(session: Session, *, clinic_id: str, invoice_ref: str, now: datetime) -> bool:
+    """Whether another request for the invoice still stands.
+
+    A request that expired unseen does not count: without this, a CARLOS that missed the confirm
+    window (down, or its own save failed) could never send that invoice to the patient again.
+    Every other request does, whatever its state, as before.
+    """
+    requests = session.scalars(
+        select(PatientPortalPaymentRequest)
+        .where(
             PatientPortalPaymentRequest.clinic_id == clinic_id,
             PatientPortalPaymentRequest.invoice_ref == invoice_ref,
         )
+        .with_for_update()
     )
+    return any(not _expired_unseen(request, now) for request in requests)
 
 
 def _retry_result(
@@ -307,12 +323,10 @@ def create_payment_request(
     if due_on > first_day + timedelta(days=MAX_DUE_DAYS_AHEAD):
         raise ValueError("due_on must be from today to a year ahead")
     # One request per invoice reference: a different operation for the same reference is a second
-    # request for the same invoice, which staff withdraw and resend rather than stack.
-    if (
-        _request_for_invoice(
-            session, clinic_id=normalized_clinic_id, invoice_ref=normalized_invoice_ref
-        )
-        is not None
+    # request for the same invoice, which staff withdraw and resend rather than stack. One that
+    # expired unseen is not a request the patient has, so it does not stand in the way.
+    if _invoice_in_use(
+        session, clinic_id=normalized_clinic_id, invoice_ref=normalized_invoice_ref, now=now
     ):
         raise PaymentRequestOperationConflictError()
 
@@ -582,9 +596,16 @@ def _confirm_locked_request(
         return request
     if payment_request_state(request, now=now) == PAYMENT_REQUEST_STATE_EXPIRED:
         return request
-    request.confirmed_at = now
-    request.expires_at = now + ttl
-    session.flush()
+    try:
+        with session.begin_nested():
+            request.confirmed_at = now
+            request.expires_at = now + ttl
+            session.flush()
+    except IntegrityError:
+        # Confirming would show a second request for an invoice another confirmed request holds
+        # (the partial unique index). Create refuses that, so only a race reaches here.
+        session.refresh(request)
+        raise PaymentRequestStateConflictError() from None
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM,

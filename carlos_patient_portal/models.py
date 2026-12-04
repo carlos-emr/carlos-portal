@@ -1564,7 +1564,17 @@ class PatientPortalPaymentRequest(Base):
             "operation_id",
             unique=True,
         ),
-        Index("ux_pp_payment_requests_clinic_invoice_ref", "clinic_id", "invoice_ref", unique=True),
+        # One shown request per invoice. An unconfirmed request is outside the index, so one that
+        # expired unseen (CARLOS never confirmed it) does not block the invoice's next request;
+        # create_payment_request refuses a second request while any other one still stands.
+        Index(
+            "ux_pp_payment_requests_clinic_invoice_ref",
+            "clinic_id",
+            "invoice_ref",
+            unique=True,
+            postgresql_where=text("confirmed_at is not null"),
+            sqlite_where=text("confirmed_at is not null"),
+        ),
         Index(
             "ix_pp_payment_requests_clinic_patient_created",
             "clinic_id",

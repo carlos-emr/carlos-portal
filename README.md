@@ -770,7 +770,10 @@ Permissions are deliberately narrow:
   confirm (`confirm_required`) gets a request the patient does not see until CARLOS confirms it
   saved its own record (`POST .../payment-requests/{id}/confirm`, or the settlement job's
   `payment-confirmations` route with `portal.payment.confirm`); one never confirmed within
-  `PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES` (default 180) expires unseen.
+  `PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES` (default 180) expires unseen, and that
+  invoice can then be requested again. **Deploy the portal first:** an older portal refuses the
+  `confirm_required` field (422 on every create), so upgrade the portal before a CARLOS that sends
+  it.
 - `portal.booking_prompt.sync`: list patients' pending picks of offered times and report whether
   CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see *CARLOS jobs* below), and
   the two sync endpoints take that job and nobody else. The job is refused by every other internal

@@ -1485,6 +1485,15 @@ class Settings(BaseSettings):
                 "PATIENT_PORTAL_CLINIC_NAME must be explicitly configured outside development"
             )
 
+    def validate_payment_request_policy(self) -> None:
+        # The confirm extends an unconfirmed request from the window to the full life, so the
+        # window must be shorter; otherwise every request CARLOS asks to confirm is refused.
+        if self.payment_request_confirm_window_minutes >= self.payment_request_ttl_days * 1440:
+            raise ValueError(
+                "PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES must be shorter than "
+                "PATIENT_PORTAL_PAYMENT_REQUEST_TTL_DAYS"
+            )
+
     def validate_session_policy(self) -> None:
         if self.session_idle_timeout_seconds > self.session_ttl_seconds:
             raise ValueError(
@@ -1602,6 +1611,7 @@ class Settings(BaseSettings):
         self.validate_database_transport_policy()
         self.validate_clinic_policy()
         self.validate_session_policy()
+        self.validate_payment_request_policy()
         self.validate_apns_policy()
         return self
 

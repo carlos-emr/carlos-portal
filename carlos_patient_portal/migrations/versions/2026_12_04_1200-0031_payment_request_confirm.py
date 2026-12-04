@@ -20,8 +20,14 @@ gains a nullable `confirmed_at`; every existing request was shown when it was st
 backfilled with its `created_at`. A read request must have been confirmed (a CHECK), and the audit
 event-type CHECK is rewritten from the list 0028 left with `payment_request.confirm` added.
 
+The invoice reference stays unique per clinic among confirmed requests only (a partial index). A
+request CARLOS never confirmed expires unseen, and it must not block that invoice's next request,
+or the invoice could never reach the patient again; the application refuses a second request while
+an earlier one still stands.
+
 Downgrade is refused while an unconfirmed request or a confirm audit event exists: the old schema
-would show the first to the patient and cannot hold the second.
+would show the first to the patient and cannot hold the second. With every request confirmed, the
+partial index already held each invoice once, so the full unique index can be restored.
 
 Revision ID: 0031_payment_request_confirm
 Revises: 0030_signup_invite_unique
@@ -45,6 +51,8 @@ _AUDIT_TABLE = "patient_portal_audit_events"
 _TABLE = "patient_portal_payment_requests"
 _EVENT_CHECK = "ck_patient_portal_audit_events_event_type"
 _READ_CHECK = "ck_pp_payment_requests_read_was_confirmed"
+_INVOICE_INDEX = "ux_pp_payment_requests_clinic_invoice_ref"
+_CONFIRMED = "confirmed_at is not null"
 
 # The policy 0028 left, unchanged since.
 _OLD_EVENT_TYPES = (
@@ -86,6 +94,15 @@ def upgrade() -> None:
         batch_op.create_check_constraint(
             _READ_CHECK, "status != 'read' or confirmed_at is not null"
         )
+    op.drop_index(_INVOICE_INDEX, table_name=_TABLE)
+    op.create_index(
+        _INVOICE_INDEX,
+        _TABLE,
+        ["clinic_id", "invoice_ref"],
+        unique=True,
+        postgresql_where=sa.text(_CONFIRMED),
+        sqlite_where=sa.text(_CONFIRMED),
+    )
     with op.batch_alter_table(_AUDIT_TABLE) as batch_op:
         batch_op.drop_constraint(_EVENT_CHECK, type_="check")
         batch_op.create_check_constraint(_EVENT_CHECK, f"event_type in ({_NEW_EVENT_TYPES})")
@@ -123,6 +140,8 @@ def downgrade() -> None:
     with op.batch_alter_table(_AUDIT_TABLE) as batch_op:
         batch_op.drop_constraint(_EVENT_CHECK, type_="check")
         batch_op.create_check_constraint(_EVENT_CHECK, f"event_type in ({_OLD_EVENT_TYPES})")
+    op.drop_index(_INVOICE_INDEX, table_name=_TABLE)
+    op.create_index(_INVOICE_INDEX, _TABLE, ["clinic_id", "invoice_ref"], unique=True)
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.drop_constraint(_READ_CHECK, type_="check")
         batch_op.drop_column("confirmed_at")
