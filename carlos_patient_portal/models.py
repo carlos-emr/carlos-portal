@@ -265,6 +265,10 @@ CLINIC_KEY_STATUS_REVOKED = "revoked"
 DEMOGRAPHIC_NO_POSITIVE_SQL = "demographic_no > 0"
 EXPIRY_AFTER_CREATION_SQL = "expires_at > created_at"
 PENDING_STATUS_SQL = "status = 'pending'"
+# Migration 0031 adds this check with the same text.
+INVITE_PROOF_WIPED_WHEN_RETIRED_SQL = (
+    "status not in ('revoked', 'superseded') or proof_salt is null"
+)
 BOOKING_CHOICE_PENDING_STATE_SQL = "state = 'pending'"
 
 
@@ -997,6 +1001,13 @@ class PatientPortalInvite(Base):
         CheckConstraint(
             "proof_hash_version is null or proof_hash_version in ('v1')",
             name="ck_patient_portal_invites_proof_hash_version",
+        ),
+        CheckConstraint(
+            # A revoked or superseded invite is never checked against its proof again, so the
+            # transition must wipe it (with the check above, all five proof columns go together).
+            # An accepted one may keep it briefly for a sign-up result; cleanup wipes it after.
+            INVITE_PROOF_WIPED_WHEN_RETIRED_SQL,
+            name="ck_pp_invites_proof_wiped_when_retired",
         ),
         CheckConstraint(
             EXPIRY_AFTER_CREATION_SQL,

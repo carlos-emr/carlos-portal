@@ -1442,6 +1442,15 @@ is refused on every route.
   `prepared_invite_id` to the signup table; downgrade is refused while a request holds one.
   Migration `0030_signup_invite_unique` adds the unique index that lets no two requests hold the
   same invite; its downgrade drops only the index, so downgrade 0030 before 0029.
+- **Invite identity proofs are wiped once spent.** An invite's proof (three salted HMACs of the
+  email, date of birth and health card number) is kept only while it can still be checked. Revoking
+  or superseding an invite wipes it in the same transaction, and
+  `ck_pp_invites_proof_wiped_when_retired` refuses a revoked or superseded invite that still holds
+  one. Activation wipes it too, unless a sign-up request given the invite still waits for its
+  result (the result is checked against the proof); recording that result wipes it then.
+  `cleanup-transient-auth` wipes any left over (`invite_proofs=`), such as an accepted invite
+  whose request was purged without a result. Migration `0031_wipe_spent_invite_proofs` wipes
+  every existing spent proof and adds the check; its downgrade drops the check only.
   Migration `0025_signup_claim` (earlier, after
   `0024_avail_device_removed`) adds the lease and result
   columns to the signup table and the `signup.claim` and `signup.result` audit event types; the id

@@ -64,6 +64,7 @@ from carlos_patient_portal.invites import (
     activate_prepared_invite,
     prepare_create_invite,
     prepare_resend_invite,
+    wipe_identity_proof,
 )
 from carlos_patient_portal.models import (
     AUDIT_ACTOR_TYPE_SYSTEM,
@@ -541,6 +542,32 @@ def _require_invite_for_request(
         raise SignupResultInvalidError(refusal_hash)
 
 
+def _wipe_proof_of_accepted_invite(
+    session: Session, signup_request: PatientPortalSignupRequest, *, clinic_id: str
+) -> None:
+    """Wipe the proof of the request's invite once the patient has activated it.
+
+    Activation keeps an accepted invite's proof only while this request waits for its result (see
+    `open_signup_request_needs_proof`); the result is now recorded, so nothing reads it again. A
+    pending invite keeps its proof for the patient's activation. The invite is locked after the
+    request, the order `commit_signup_invite_resend` uses; activation locks the invite and reads
+    the request unlocked, so whichever commits second sees the other and the proof is wiped.
+    """
+    if signup_request.prepared_invite_id is None:
+        return
+    invite = session.scalar(
+        select(PatientPortalInvite)
+        .where(
+            PatientPortalInvite.id == signup_request.prepared_invite_id,
+            PatientPortalInvite.clinic_id == clinic_id,
+        )
+        .with_for_update()
+    )
+    if invite is not None and invite.status == INVITE_STATUS_ACCEPTED and invite.proof_salt:
+        wipe_identity_proof(invite)
+        session.flush()
+
+
 # Keyword-only so each security-relevant value is named at the call site.
 @signup_step
 def record_signup_result(  # NOSONAR
@@ -612,6 +639,7 @@ def record_signup_result(  # NOSONAR
     signup_request.invite_id = invite_id
     signup_request.resulted_at = current_time
     session.flush()
+    _wipe_proof_of_accepted_invite(session, signup_request, clinic_id=clinic_id)
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_SIGNUP_RESULT,
