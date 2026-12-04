@@ -79,7 +79,9 @@ def test_a_payload_that_is_json_but_not_an_object_is_invalid(portal) -> None:
 
 
 def test_a_nonce_that_is_not_a_canonical_uuid_string_is_invalid(portal) -> None:
-    canonical = signed_request()
+    # The canonical spelling of the UUID the refused spellings below write differently. It is a
+    # version-5 UUID, so this also pins that the check is the spelling, not the version.
+    canonical = signed_request(jti="c8a2b7e5-5e2a-5d8f-9d8b-2f1c3e4a5b6f")
     for jti in (
         42,  # not a string
         None,
@@ -93,7 +95,7 @@ def test_a_nonce_that_is_not_a_canonical_uuid_string_is_invalid(portal) -> None:
         "urn:uuid:c8a2b7e5-5e2a-5d8f-9d8b-2f1c3e4a5b6f",
     ):
         refused_untouched(portal, signed_request(jti=jti), "invalid_assertion")
-    # The same request with a canonical nonce is accepted, so the nonce alone made the difference.
+    # The same UUID in its canonical spelling is accepted: the spelling alone made the difference.
     assert device_outcome(portal, canonical)[0] == "accept"
 
 
