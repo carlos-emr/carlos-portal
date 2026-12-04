@@ -78,6 +78,7 @@ from carlos_patient_portal.models import (
     PatientPortalBookingPrompt,
     PatientPortalPaymentRequest,
 )
+from carlos_patient_portal.modules import install_module_gate
 from carlos_patient_portal.mycarlos_apns_wiring import HttpClient, availability_dispatch_for
 from carlos_patient_portal.mycarlos_waiting import count_waiting_for_account, has_active_device
 from carlos_patient_portal.payment_requests import count_unread_requests_for_account
@@ -1192,6 +1193,9 @@ def create_app(
     register_exception_handlers(app, runtime)
     register_security_middleware(app, runtime)
     register_app_routes(app, runtime)
+    # After the last route is registered, so every module route in app.router.routes is the one
+    # gated (see modules.install_module_gate). Every module is on until the clinic's switches exist.
+    install_module_gate(app)
     # Added last so it ends up outermost: Starlette prepends each middleware, so registering the
     # host check first would let request logging, metrics, maintenance responses, and rate-limit
     # bucket consumption all run for a request whose Host header is rejected a layer later.
