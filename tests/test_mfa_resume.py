@@ -65,6 +65,17 @@ from tests.test_mycarlos_availability_store import migrated  # noqa: F401
 PENDING_COOKIE = web_support.MFA_PENDING_COOKIE_NAME
 
 
+def full_cooldown_retry_after(refused) -> str:
+    """The refusal's Retry-After, right after the one send: the whole 60 s cooldown.
+
+    It is counted from the clock at the refusal, so a slow runner can be a second past the send
+    (59 on a 41-minute CI run); anything else is a real change.
+    """
+    seconds = refused.headers["retry-after"]
+    assert seconds in {"59", "60"}
+    return seconds
+
+
 def form_sign_in(client: TestClient):
     """Sign in through the browser form, as the patient does after "Back to sign in"."""
     return client.post(
@@ -204,8 +215,8 @@ def test_without_the_cookie_the_refusal_and_retry_after_are_unchanged() -> None:
     refused = form_sign_in(client)
 
     assert refused.status_code == 429
-    assert refused.headers["retry-after"] == "60"
-    assert "A code was sent recently. Try again in 60 seconds." in refused.text
+    seconds = full_cooldown_retry_after(refused)
+    assert f"A code was sent recently. Try again in {seconds} seconds." in refused.text
     assert len(sender.messages) == 1
 
 
@@ -233,7 +244,7 @@ def test_a_stale_cookie_keeps_the_refusal_and_is_cleared(stale: str) -> None:
     refused = form_sign_in(client)
 
     assert refused.status_code == 429
-    assert refused.headers["retry-after"] == "60"
+    full_cooldown_retry_after(refused)
     assert len(sender.messages) == 1
     cleared = [
         value
@@ -325,7 +336,7 @@ def test_a_json_client_is_never_resumed_and_ignores_the_cookie() -> None:
     )
 
     assert refused.status_code == 429
-    assert refused.headers["retry-after"] == "60"
+    full_cooldown_retry_after(refused)
     assert len(sender.messages) == 1
 
 
