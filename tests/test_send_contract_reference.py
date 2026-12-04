@@ -745,6 +745,29 @@ def test_the_virus_scan_is_required_and_only_clean_files_are_released():
     assert "Required means fail closed" in DOC and "ClamAV" in DOC
 
 
+def test_a_refused_answer_closes_the_request_on_both_sides():
+    # The portal's request is submitted at complete and never reopens: a refused answer must not
+    # leave CARLOS's request looking open to the requesting provider.
+    leave = FIXTURE["refusals_that_leave_the_request"]
+    assert leave == ["no_such_request", "request_closed", "duplicate_message"]
+    assert set(leave) <= set(FIXTURE["refusal_reasons"])
+    for reason in FIXTURE["refusal_reasons"]:
+        assert reference.refusal_closes_the_request(reason) is (reason not in leave), reason
+    for reason in ("scan_rejected", "scan_unavailable", "request_limit_exceeded", "hash_mismatch"):
+        assert reference.refusal_closes_the_request(reason), reason
+    try:
+        reference.refusal_closes_the_request("recall_too_late")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a recall refusal is not a refusal of a message")
+    assert "answer_refused" in FIXTURE["rules"]["refused_answer_closes_request"]
+    assert "A refused answer closes the request on both sides" in DOC
+    assert "`answer_refused`" in DOC
+    # The scan's waiting rule no longer promises the patient may simply send again.
+    assert "deletes the quarantine copy, and the patient may send again" not in DOC
+
+
 def test_a_request_has_small_fixed_defaults_and_is_never_extended():
     limits = FIXTURE["limits"]
     assert limits["request_max_files_default"] == 3
