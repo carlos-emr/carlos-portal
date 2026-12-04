@@ -552,17 +552,23 @@ def chunked(*parts: bytes):
 
 
 def test_a_chunked_body_that_declares_no_length_is_stopped_at_the_limit() -> None:
-    app = link_app()
+    client = TestClient(link_app())
+    sent: list = []  # the requests as the client sends them
+    client.event_hooks = {"request": [sent.append], "response": []}
     headers = {"Content-Type": "application/json", "X-MyCarlos-Device-Assertion": "x.y"}
-    # Four chunks that pass the limit together though none does alone.
-    over = TestClient(app).post(LINK_PATH, content=chunked(*[b" " * 1500] * 4), headers=headers)
+    # One byte past the limit, in two chunks that each stay under it.
+    over = client.post(LINK_PATH, content=chunked(b" " * 2048, b" " * 2049), headers=headers)
     assert over.status_code == 413
     assert over.json() == {"detail": "request too large"}
-    # The limit itself passes to the assertion check, which refuses it for its own reason.
-    at_limit = TestClient(app).post(
-        LINK_PATH, content=chunked(b"{" + b" " * 4094, b"}"), headers=headers
-    )
-    assert at_limit.status_code != 413
+    # The limit itself passes to the assertion check, which refuses "x.y" with its generic 404.
+    at_limit = client.post(LINK_PATH, content=chunked(b"{" + b" " * 4094, b"}"), headers=headers)
+    assert at_limit.status_code == 404
+    assert at_limit.json() == {"detail": "not found"}
+    # Both went out with no declared length, so the read-time check was the one exercised.
+    assert len(sent) == 2
+    for request in sent:
+        assert "content-length" not in request.headers
+        assert request.headers.get("transfer-encoding") == "chunked"
 
 
 def test_no_route_exists_while_the_switch_is_off() -> None:
