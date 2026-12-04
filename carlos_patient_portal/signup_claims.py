@@ -235,9 +235,11 @@ def _audited_invite_call(
     """Run an invite-layer call; turn its refusals into one the route audits before answering.
 
     The call runs in a savepoint, so whatever it began is undone when it refuses while the
-    request's lock and the transaction stay, and the route can write the audit row and commit it
-    with the answer (raising out of the route instead would roll the whole transaction back and
-    leave no row).
+    transaction stays, and the route can write the audit row and commit it with the answer
+    (raising out of the route instead would roll the whole transaction back and leave no row).
+    The request's row lock is taken inside the step's savepoint, so on PostgreSQL the rollback
+    also releases it: the audit row is written with the request unlocked. That is harmless,
+    because the row needs only the refusal's hash, not the request.
     """
     try:
         with session.begin_nested():
