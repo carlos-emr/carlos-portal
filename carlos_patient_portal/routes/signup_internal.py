@@ -282,10 +282,10 @@ def register_internal_signup_routes(
         def refused(refusal: SignupResultRefusal, status_code: int, detail: str) -> JSONResponse:
             """Audit the refusal, then answer it.
 
-            A refusal is raised before the result writes anything, so the session holds nothing to
-            roll back; the audit row is written into it and committed with it. The error is
-            returned rather than raised for exactly that reason: raising would roll the audit row
-            back. The body is the one `HTTPException` would send.
+            The step ran in its own savepoint (`signup_step`), which the refusal rolled back, so
+            whatever it wrote is gone; the audit row is written into the route's transaction and
+            committed with it. The error is returned rather than raised for exactly that reason:
+            raising would roll the audit row back. The body is the one `HTTPException` would send.
             """
             record_signup_refusal(
                 session,
