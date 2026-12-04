@@ -766,7 +766,14 @@ Permissions are deliberately narrow:
   patient reads the request under Messages, and CARLOS marks it paid. Settings:
   `PATIENT_PORTAL_PAYMENT_REQUEST_TTL_DAYS` (default 90) and `PATIENT_PORTAL_PAYMENT_INSTRUCTIONS`
   (the clinic's own plain-text "how to pay", at most 500 characters; without it the patient is told
-  to contact the clinic). An email "message waiting" notice is not sent yet.
+  to contact the clinic). An email "message waiting" notice is not sent yet. A CARLOS that asks to
+  confirm (`confirm_required`) gets a request the patient does not see until CARLOS confirms it
+  saved its own record (`POST .../payment-requests/{id}/confirm`, or the settlement job's
+  `payment-confirmations` route with `portal.payment.confirm`); one never confirmed within
+  `PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES` (default 180) expires unseen, and that
+  invoice can then be requested again. **Deploy the portal first:** an older portal refuses the
+  `confirm_required` field (422 on every create), so upgrade the portal before a CARLOS that sends
+  it.
 - `portal.booking_prompt.sync`: list patients' pending picks of offered times and report whether
   CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see *CARLOS jobs* below), and
   the two sync endpoints take that job and nobody else. The job is refused by every other internal

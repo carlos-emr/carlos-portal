@@ -349,6 +349,10 @@ class Settings(BaseSettings):
     # A payment request disappears from the patient's messages after this long unpaid; a paid one
     # stays as a record of payment.
     payment_request_ttl_days: int = Field(default=90, ge=1, le=366)
+    # How long a request CARLOS asked to confirm waits, unseen by the patient, for CARLOS's confirm
+    # that it saved the request. Never confirmed, it expires silently. The default covers two of
+    # CARLOS's hourly reconciliation runs after a failed immediate confirm.
+    payment_request_confirm_window_minutes: int = Field(default=180, ge=60, le=1440)
     # How the clinic wants to be paid (for example an Interac e-Transfer address, or "at the front
     # desk"), shown with every payment request as plain text. The clinic's own words: no markup,
     # escaped where shown. Unset, a request tells the patient to contact the clinic.
@@ -1481,6 +1485,15 @@ class Settings(BaseSettings):
                 "PATIENT_PORTAL_CLINIC_NAME must be explicitly configured outside development"
             )
 
+    def validate_payment_request_policy(self) -> None:
+        # The confirm extends an unconfirmed request from the window to the full life, so the
+        # window must be shorter; otherwise every request CARLOS asks to confirm is refused.
+        if self.payment_request_confirm_window_minutes >= self.payment_request_ttl_days * 1440:
+            raise ValueError(
+                "PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES must be shorter than "
+                "PATIENT_PORTAL_PAYMENT_REQUEST_TTL_DAYS"
+            )
+
     def validate_session_policy(self) -> None:
         if self.session_idle_timeout_seconds > self.session_ttl_seconds:
             raise ValueError(
@@ -1598,6 +1611,7 @@ class Settings(BaseSettings):
         self.validate_database_transport_policy()
         self.validate_clinic_policy()
         self.validate_session_policy()
+        self.validate_payment_request_policy()
         self.validate_apns_policy()
         return self
 

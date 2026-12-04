@@ -40,6 +40,8 @@ JOB_DEVICE_APPROVAL_SYNC = "device-approval-sync"
 # Spelled out rather than imported from internal_routes, which imports this module.
 PERMISSION_BOOKING_PROMPT_SYNC = "portal.booking_prompt.sync"
 PERMISSION_REPORT_PAID = "portal.payment.report_paid"
+# The hourly job's late confirm that CARLOS saved a payment request, so the patient may see it.
+PERMISSION_CONFIRM_SAVED = "portal.payment.confirm"
 PERMISSION_SIGNUP_MANAGE = "portal.signup.manage"
 PERMISSION_INVITE_MANAGE = "portal.invite.manage"
 PERMISSION_CLINIC_KEYS_PUBLISH = "portal.mycarlos.clinic_keys.publish"
@@ -85,7 +87,7 @@ SYSTEM_JOBS: Mapping[str, SystemJob] = MappingProxyType(
         JOB_PAYMENT_SETTLEMENT: SystemJob(
             name=JOB_PAYMENT_SETTLEMENT,
             display_name="Clinic payment settlement",
-            permissions=frozenset({PERMISSION_REPORT_PAID}),
+            permissions=frozenset({PERMISSION_REPORT_PAID, PERMISSION_CONFIRM_SAVED}),
         ),
         JOB_BOOKING_SYNC: SystemJob(
             name=JOB_BOOKING_SYNC,
@@ -133,6 +135,7 @@ JOB_ONLY_PERMISSIONS = APPROVAL_PERMISSIONS | frozenset(
     {
         PERMISSION_BOOKING_PROMPT_SYNC,
         PERMISSION_REPORT_PAID,
+        PERMISSION_CONFIRM_SAVED,
         PERMISSION_SIGNUP_MANAGE,
         PERMISSION_CLINIC_KEYS_PUBLISH,
         PERMISSION_DELIVERY_UPLOAD,
