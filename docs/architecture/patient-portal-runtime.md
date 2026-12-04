@@ -193,9 +193,11 @@ and sends a normal invite to the email already on file. Nothing typed on the pag
 destination, so the portal never learns whether a request matched.
 
 What is stored, per request (`patient_portal_signup_requests`): the three details inside one
-AES-256-GCM payload under the outbox keyring, a keyed hash of the health card number (the same one
-the audit events carry), and the time it arrived and expires. Nothing else: no client address, no
-name, no chart number. Audit events carry keyed hashes only.
+AES-256-GCM payload under the outbox keyring, a keyed hash of the health card number, and the time
+it arrived and expires. Nothing else: no client address, no name, no chart number. The per-card
+limit counts `patient_portal_signup_card_attempts` (clinic, card hash, time), whose rows are
+deleted once they leave the per-card window. Audit events name a request by its id and carry no
+card hash; the client is a keyed hash.
 
 When it is deleted: when CARLOS reports a result, or at the first sign-up submission or
 `cleanup-transient-auth` run after its TTL (one day by default) passes, whichever comes first. As
