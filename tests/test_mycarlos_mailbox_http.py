@@ -248,6 +248,45 @@ def test_the_listing_takes_the_apps_accept_and_refuses_any_other_query(http_mail
         assert refused.json() == {"code": "invalid_cursor"}, query
 
 
+def test_the_listing_takes_any_well_formed_hold_and_refuses_only_a_malformed_one(http_mailbox):
+    _app, client, _proxy = http_mailbox
+    assert client.post(UPLOAD_PATH, content=BODY, headers=job_headers()).status_code == 201
+    # What a myCarlos that takes a 90-day copy sends (hold-length design, stage 1), alone, after
+    # the other options as the app orders them, and with a cursor. The listing is the same.
+    # A well-formed hold this portal does not know yet (a later build's 120d, a shorter 30d) is
+    # not refused either: a refusal would make the app ask again without `accept`.
+    for query in (
+        "hold=90d",
+        "limit=50&accept=reading-aid/1&hold=90d",
+        "after=0&through=1&limit=50&hold=90d",
+        "limit=50&accept=reading-aid/1&hold=120d",
+        "hold=30d",
+        "hold=1d",
+        "hold=999d",
+    ):
+        path = LIST_PATH + "?" + query
+        listed = client.get(path, headers=device_headers(path))
+        assert listed.status_code == 200, query
+        assert listed.json()["deliveries"] == [OUTER], query
+    for query in (
+        "hold=",
+        "hold=0d",
+        "hold=090d",
+        "hold=1000d",
+        "hold=-1d",
+        "hold=90D",
+        "hold=90",
+        "hold=d",
+        "hold=90d,90d",
+        "hold=90d&hold=90d",
+        "hold=%39%30d",  # percent-encoded: the raw query is compared, as for accept
+    ):
+        path = LIST_PATH + "?" + query
+        refused = client.get(path, headers=device_headers(path))
+        assert refused.status_code == 400, query
+        assert refused.json() == {"code": "invalid_cursor"}, query
+
+
 @pytest.mark.parametrize(
     "nonce_already_committed", [False, True], ids=["nonce_commit", "operation_commit"]
 )
@@ -378,6 +417,7 @@ def test_download_commit_failure_preserves_the_durable_nonce_boundary(
         event.remove(app.state.session_factory.class_, "before_commit", fail_selected_commit)
         client.close()
         app.state.database_engine.dispose()
+
 
 def test_mailbox_routes_are_absent_with_only_m2_linking_enabled():
     app = internal_app(mycarlos_delivery_enabled=True, mycarlos_mailbox_enabled=False)

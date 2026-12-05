@@ -135,6 +135,26 @@ def listing_accept(value: str) -> frozenset[str]:
     return ACCEPTED_LISTING_KINDS.intersection(kinds)
 
 
+# The longest hold a myCarlos says it takes, in the listing's `hold` (the hold-length design,
+# stage 1): `90d` from a build that accepts a copy living up to 90 days. A device without it is a
+# 7-day reader. Accepted and ignored for now; the next step records it on the device.
+#
+# Only a malformed value is refused. A well-formed one this portal does not know (a later
+# build's `120d`, a shorter `30d`) is accepted, like an unknown kind in `accept`: a refused
+# listing makes myCarlos ask again without its other options, `accept` included, so refusing a
+# value the phone learned before the portal did would cut it off from kinded copies (and, past
+# the cursor, for good). When the value is recorded it is taken as the device's own maximum:
+# never rounded up, so a device saying `30d` never gets a longer copy.
+LISTING_HOLD = re.compile(r"[1-9][0-9]{0,2}d")
+
+
+def listing_hold(value: str) -> int:
+    """The longest hold the device takes, in days; refuses a malformed value."""
+    if not LISTING_HOLD.fullmatch(value):
+        raise MailboxRefusal("invalid_cursor")
+    return int(value[:-1])
+
+
 def query_values(
     request: Request, allowed: set[str], *, maximum: int, default: int
 ) -> tuple[int, int, dict[str, str]]:
@@ -235,10 +255,12 @@ def register_device_mailbox_routes(app: FastAPI, runtime: PortalRuntime) -> None
             _body: bytes,
         ) -> Response:
             after, limit, values = query_values(
-                request, {"after", "through", "limit", "accept"}, maximum=100, default=50
+                request, {"after", "through", "limit", "accept", "hold"}, maximum=100, default=50
             )
             if "accept" in values:
                 listing_accept(values["accept"])
+            if "hold" in values:
+                listing_hold(values["hold"])
             through = (
                 cursor(values["through"])
                 if "through" in values

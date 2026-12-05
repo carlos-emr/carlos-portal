@@ -319,18 +319,33 @@ The portal cannot see what a copy holds, so the kind of a copy is written on its
   matching `name/version` (`[a-z0-9-]+/[0-9]+`), else `invalid_delivery`; it stores and echoes
   it unchanged and never interprets it.
 - A pickup (`GET /api/mycarlos/deliveries`) declares the kinds the device implements, `accept`,
-  as a repeated query parameter (`?accept=reading-aid/1`); every myCarlos build names
-  `reading-aid/1`. The portal serves a copy with a `kind` only to a pickup that accepts that kind,
-  and serves a copy without a `kind` to every pickup. This is a format-version guard, so that a
-  later `reading-aid/2` reaches only devices that implement it; it is not an old-device rule, and
-  CARLOS stages an aid for every link. The portal stores and echoes `accept` values, so it bounds
-  them: at most 8 per pickup, each a valid kind as above, no duplicates, else `invalid_request`.
+  as one query parameter holding a comma list (`?accept=reading-aid/1`, or
+  `?accept=reading-aid/1,reading-aid/2`); every myCarlos build names `reading-aid/1`. The portal
+  bounds the list: at most 16 kinds, each a valid kind (`[a-z][a-z0-9-]{0,63}/[1-9][0-9]{0,8}`),
+  none repeated, and the parameter itself given once; otherwise the listing is refused as
+  `invalid_cursor`. A well-formed kind the portal does not know is accepted and ignored, so a
+  newer app asking for more still gets what is here.
+- **Planned, not enforced yet:** the portal is to serve a copy with a `kind` only to a pickup that
+  accepts that kind, and a copy without a `kind` to every pickup. This is a format-version guard,
+  so that a later `reading-aid/2` reaches only devices that implement it; it is not an
+  old-device rule, and CARLOS stages an aid for every link. Today the listing is the same whatever
+  `accept` says. Once serving filters on it, a client must never drop `accept` when it retries a
+  refused listing: the plain retry would be served originals only, and with the cursor moving on
+  past them the kinded copies would be missed for good.
   A listing may also show a copy's `size`, and a device may refuse a reading aid above its 1 MiB
   limit as `too_large` from the listing, before any download.
-- A copy with a `kind` the portal has never seen is still stored and served to pickups that name
-  it; the portal does not interpret kinds.
+- A copy with a `kind` the portal has never seen is still stored and served (once serving filters,
+  to pickups that name it); the portal does not interpret kinds.
+- A pickup may also say the longest hold the device takes, `hold=90d`: a myCarlos build that
+  accepts a copy living up to 90 days (a clinic will choose its hold, 1 to 90 days). A device that
+  does not send it takes 7 days. For now the portal accepts any well-formed value (`1d` to
+  `999d`, no leading zero) and ignores it; only a malformed one is refused, as `invalid_cursor`.
+  A value the portal does not know yet is accepted on purpose, as an unknown kind is: a refused
+  listing makes myCarlos ask again without its other options, `accept` included, which would cut
+  the device off from kinded copies. Recording it per device (taken as the device's own maximum,
+  never rounded up) and sending longer holds only to devices that said so are later steps.
 
-The vectors `portal.serve` fix the serve rule.
+The vectors `portal.serve` fix the planned serve rule.
 
 ### The aid's manifest
 
