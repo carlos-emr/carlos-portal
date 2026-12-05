@@ -288,7 +288,10 @@ def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on, monkeyp
     switches = {**all_modules_on(), PortalModule.DOCUMENTS_TILE: False}
     app.state.module_switch_reader = lambda: switches
     reads: list[str] = []
-    monkeypatch.setattr(main_module, "has_active_device", lambda *_a, **_k: reads.append("device"))
+    # The device spy answers "has a device", so the route would go on to read the count.
+    monkeypatch.setattr(
+        main_module, "has_active_device", lambda *_a, **_k: reads.append("device") or True
+    )
     monkeypatch.setattr(
         main_module, "count_waiting_for_account", lambda *_a, **_k: reads.append("count") or 0
     )
@@ -296,12 +299,17 @@ def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on, monkeyp
     page = client.get("/portal")
 
     assert reads == []
-
     assert page.status_code == 200
     assert "tile-documents-title" not in page.text
     assert "Documents may be available in a future release." not in page.text
     # The rest of the dashboard is untouched.
     assert "tile-messages-title" in page.text
+    # Positive control: with the switch on, the same spies DO see both reads, so the empty list
+    # above is not a pass by patching names the route no longer calls.
+    if features_on:
+        app.state.module_switch_reader = all_modules_on
+        assert client.get("/portal").status_code == 200
+        assert reads == ["device", "count"]
 
 
 def test_the_count_is_only_read_for_the_dashboard() -> None:
