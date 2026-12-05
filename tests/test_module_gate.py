@@ -439,7 +439,8 @@ def test_the_signed_in_dashboard_renders_with_any_one_module_off(module):
     """The dashboard is always on and its template links to the modules with `url_for`."""
     # The myCarlos flags need a valid public base, as every_route_app gives them.
     app = payment_app(public_base_url=HOST, **EVERY_MODULE_FLAG)
-    patient = TestClient(app)
+    # A public base narrows the allowed hosts to its own, so the client must use it.
+    patient = TestClient(app, base_url=HOST)
     browser_sign_in_seeded_patient(app, patient)
     app.state.module_switch_reader = off(module)
 
