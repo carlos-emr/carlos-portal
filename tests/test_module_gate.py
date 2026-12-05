@@ -20,7 +20,8 @@ Three layers, from the cheapest to the acceptance test:
 - the gate: with a module off its routes answer `Match.NONE` for every method and slash form, the
   switches are read once per request, and a reader that fails turns modules off, never a 500;
 - the byte test: with a module off, each of its routes answers exactly what the same path answers
-  on an app where that route was never registered (status, headers, body), outside development.
+  on an app where that route was never registered (status, headers, body), outside development;
+- links: `url_for` still builds an off module's paths, so pages that stay on still render.
 """
 
 import logging
@@ -42,8 +43,9 @@ from carlos_patient_portal.modules import (
     is_gated,
     route_key,
 )
-from tests.support import DEV_ADMIN_TOKEN, production_settings
+from tests.support import DEV_ADMIN_TOKEN, browser_sign_in_seeded_patient, production_settings
 from tests.test_internal_api import internal_app
+from tests.test_payment_requests import payment_app
 
 # Every flag that registers routes, so nothing escapes the inventory.
 EVERY_MODULE_FLAG = {
@@ -384,3 +386,53 @@ def test_a_module_switched_back_on_answers_again():
     app.state.module_switch_reader = all_modules_on
     # Unauthenticated: the page's own answer (a redirect to sign in), not the router's 404.
     assert client.get("/portal/messages").status_code != 404
+
+
+# ---------------------------------------------------------------------------------------------
+# Links (url_for)
+
+
+def every_link(app):
+    """The path `url_for` builds for every named route, by handler (every parameter is "1")."""
+    return {
+        route_key(route): str(
+            app.url_path_for(route.name, **dict.fromkeys(route.param_convertors, "1"))
+        )
+        for route in app.router.routes
+        if isinstance(route, Route) and route.name
+    }
+
+
+@pytest.mark.parametrize("module", list(PortalModule))
+def test_links_to_an_off_module_are_built_as_when_it_is_on(gate_app, module):
+    """`url_for` goes through each route's `url_path_for`, never `matches()`: a page that stays on
+    and links to an off module's route still renders (hiding that link is the page's job), instead
+    of raising NoMatchFound, which would be a 500."""
+    gate_app.state.module_switch_reader = all_modules_on
+    on = every_link(gate_app)
+    gate_app.state.module_switch_reader = off(module)
+    try:
+        now = every_link(gate_app)
+    finally:
+        gate_app.state.module_switch_reader = all_modules_on
+    assert now == on
+    gated = {
+        route_key(r)
+        for r in gate_app.router.routes
+        if getattr(r, GATED_ROUTE_ATTRIBUTE, None) == module
+    }
+    assert gated & now.keys(), f"no named route of {module} was linked"
+
+
+@pytest.mark.parametrize("module", list(PortalModule))
+def test_the_signed_in_dashboard_renders_with_any_one_module_off(module):
+    """The dashboard is always on and its template links to the modules with `url_for`."""
+    app = payment_app(**EVERY_MODULE_FLAG)
+    patient = TestClient(app)
+    browser_sign_in_seeded_patient(app, patient)
+    app.state.module_switch_reader = off(module)
+
+    dashboard = patient.get("/portal")
+
+    assert dashboard.status_code == 200
+    assert "<html" in dashboard.text
