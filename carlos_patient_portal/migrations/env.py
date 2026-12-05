@@ -74,8 +74,9 @@ def migrate_checked(connection: Connection) -> None:
     reference is checked before the commit, and any dangling one rolls the migration back. On a
     connection from the portal's engine (database.py emits a real BEGIN) that is the whole
     migration, DDL included. The migrate command (cli.py) hands over no connection, so the plain
-    engine built below (engine_from_config, none of database.py's hooks) uses pysqlite's legacy mode, which begins a transaction only at the first INSERT/UPDATE, so there DDL before
-    it is already committed; that was so before this check too, and production refuses SQLite.
+    engine built below (engine_from_config, none of database.py's hooks) uses pysqlite's legacy
+    mode, which begins a transaction only at the first INSERT/UPDATE, so there DDL before it is
+    already committed; that was so before this check too, and production refuses SQLite.
     """
     with context.begin_transaction():
         context.run_migrations()
