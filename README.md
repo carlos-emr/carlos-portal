@@ -1455,7 +1455,7 @@ is refused on every route.
   one. Activation wipes it too, unless a sign-up request given the invite still waits for its
   result (the result is checked against the proof); recording that result wipes it then.
   `cleanup-transient-auth` wipes any left over (`invite_proofs=`), such as an accepted invite
-  whose request was purged without a result. Migration `0031_wipe_spent_invite_proofs` wipes
+  whose request was purged without a result. Migration `0036_wipe_spent_invite_proofs` wipes
   every existing spent proof and adds the check; its downgrade drops the check only.
 
 ## Patient Auth API

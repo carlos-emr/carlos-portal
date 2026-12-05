@@ -5,7 +5,7 @@
 
 The proof is three salted HMACs of a patient's email, date of birth and health card number; with the
 database and the proof secret they fall out quickly, so each terminal transition wipes them in its
-own transaction, cleanup wipes any left over, and migration 0031 wipes the ones stored before.
+own transaction, cleanup wipes any left over, and migration 0036 wipes the ones stored before.
 FAKE patients and invites only.
 """
 
@@ -395,7 +395,7 @@ def test_cleanup_wipes_a_proof_left_on_an_accepted_invite_and_spares_live_ones(a
         )
 
 
-# --- migration 0031 ----------------------------------------------------------------------------
+# --- migration 0036 ----------------------------------------------------------------------------
 
 
 def test_the_migration_wipes_spent_proofs_on_a_seeded_database(tmp_path, monkeypatch) -> None:  # noqa: ANN001
@@ -439,7 +439,7 @@ def test_the_migration_wipes_spent_proofs_on_a_seeded_database(tmp_path, monkeyp
                     invite, _ = create_service_invite(session, number)
                 made[name] = invite
             session.flush()
-            # Before 0031 nothing wiped a proof: set the states as the old code left them.
+            # Before 0036 nothing wiped a proof: set the states as the old code left them.
             made["revoked"].status = INVITE_STATUS_REVOKED
             made["revoked"].revoked_at = now
             made["revoked"].revoked_by = STAFF
@@ -489,7 +489,7 @@ def test_the_migration_wipes_spent_proofs_on_a_seeded_database(tmp_path, monkeyp
             seeded = {name: proof_of(invite) for name, invite in made.items()}
             assert all(all(values) for values in seeded.values())
 
-        command.upgrade(config, "0031_wipe_spent_invite_proofs")
+        command.upgrade(config, "0036_wipe_spent_invite_proofs")
 
         with Session(engine) as session:
             after = {name: session.get(PatientPortalInvite, ids[name]) for name in ids}

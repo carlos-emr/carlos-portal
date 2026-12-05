@@ -30,7 +30,11 @@ again. Pending and prepared invites keep theirs for activation.
 Downgrade drops the check only. The wiped proofs are gone: nothing can or should bring them back,
 and no older code reads the proof of a finished invite.
 
-Revision ID: 0031_wipe_spent_invite_proofs
+Numbered 0036: 0031 to 0035 are reserved for other open work (payment confirmation, the sign-up
+card counter, the audit blanking and the clinic module switches). Whichever lands later points its
+down_revision at the line's head.
+
+Revision ID: 0036_wipe_spent_invite_proofs
 Revises: 0030_signup_invite_unique
 Create Date: 2026-12-04 18:00:00+00:00
 """
@@ -41,7 +45,7 @@ import sqlalchemy as sa
 from alembic import op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
-    "revision": "0031_wipe_spent_invite_proofs",
+    "revision": "0036_wipe_spent_invite_proofs",
     "down_revision": "0030_signup_invite_unique",
     "branch_labels": None,
     "depends_on": None,

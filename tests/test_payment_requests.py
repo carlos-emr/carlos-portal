@@ -886,9 +886,9 @@ def test_payment_requests_are_the_one_line_head_after_the_mfa_outcome() -> None:
     revision = script.get_revision("0028_payment_requests")
 
     # Whichever of this and the sign-up invite pair (0029, 0030) merges second renumbers; this
-    # pin makes that a visible test change rather than a silent second head. 0031 (spent invite
+    # pin makes that a visible test change rather than a silent second head. 0036 (spent invite
     # proofs) follows them.
-    assert head == "0031_wipe_spent_invite_proofs"
+    assert head == "0036_wipe_spent_invite_proofs"
     assert revision is not None
     assert revision.down_revision == "0027_mfa_resumed_outcome"
 

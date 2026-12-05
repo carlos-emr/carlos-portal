@@ -265,7 +265,7 @@ CLINIC_KEY_STATUS_REVOKED = "revoked"
 DEMOGRAPHIC_NO_POSITIVE_SQL = "demographic_no > 0"
 EXPIRY_AFTER_CREATION_SQL = "expires_at > created_at"
 PENDING_STATUS_SQL = "status = 'pending'"
-# Migration 0031 adds this check with the same text.
+# Migration 0036 adds this check with the same text.
 INVITE_PROOF_WIPED_WHEN_RETIRED_SQL = (
     "status not in ('revoked', 'superseded') or proof_salt is null"
 )
