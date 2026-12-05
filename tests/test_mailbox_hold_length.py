@@ -40,7 +40,7 @@ from carlos_patient_portal.mailbox_codec import (
     validate_outer,
 )
 from carlos_patient_portal.mailbox_models import MailboxCopy, MailboxDevice
-from carlos_patient_portal.models import PatientPortalAccount
+from carlos_patient_portal.models import PatientPortalAccount, PatientPortalAuditEvent
 from carlos_patient_portal.mycarlos_devices import remove_device
 from carlos_patient_portal.routes import mycarlos_mailbox
 from tests.support import alembic_config_for_tests
@@ -349,11 +349,36 @@ def test_every_404_on_the_holds_read_is_also_a_404_on_the_upload(mailbox):
     """CARLOS seals 7 days on any 404 here, so a 404 here must never let an upload through."""
     _app, client = mailbox
     unknown = "/internal/carlos/patients/6002/mycarlos/device-holds"
-    assert read_holds(client, unknown).status_code == 404
+    answer = read_holds(client, unknown)
+    assert (answer.status_code, answer.json()) == (404, {"detail": "portal account not found"})
     other_upload = "/internal/carlos/patients/6002/mycarlos/deliveries"
     body = upload_body(7 * DAY)
     refused = client.post(other_upload, content=body, headers=job_headers(other_upload, body=body))
     assert refused.status_code == 404
+
+
+def test_each_holds_read_writes_one_system_audit_row_and_an_unknown_patient_none(mailbox):
+    app, client = mailbox
+    assert read_holds(client).status_code == 200
+    assert (
+        read_holds(client, "/internal/carlos/patients/6002/mycarlos/device-holds").status_code
+        == 404
+    )
+    with app.state.session_factory() as session:
+        rows = list(
+            session.scalars(
+                select(PatientPortalAuditEvent).where(
+                    PatientPortalAuditEvent.resource_type == "mycarlos_device_holds"
+                )
+            )
+        )
+        account_id = session.scalars(
+            select(PatientPortalAccount.id).where(PatientPortalAccount.demographic_no == 6001)
+        ).one()
+    assert [
+        (r.event_type, r.outcome, r.actor_type, r.demographic_no, r.account_id) for r in rows
+    ] == [("mycarlos.device_list", "success", "system", 6001, account_id)]
+    assert rows[0].assertion_id and rows[0].assertion_key_id
 
 
 def test_only_the_delivery_jobs_holds_read_may_read_holds(mailbox):

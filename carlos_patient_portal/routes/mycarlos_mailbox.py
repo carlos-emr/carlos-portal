@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from carlos_patient_portal.audit import record_audit_event
 from carlos_patient_portal.config import Settings
 from carlos_patient_portal.device_identity import (
     DEVICE_ASSERTION_HEADER,
@@ -36,6 +37,7 @@ from carlos_patient_portal.device_identity import (
     verify_device_assertion,
 )
 from carlos_patient_portal.internal_routes import (
+    INTERNAL_ACCOUNT_NOT_FOUND_DETAIL,
     InternalRouteDependencies,
     InternalRuntime,
     device_max_holds,
@@ -72,6 +74,9 @@ from carlos_patient_portal.mailbox_models import (
     MailboxProof,
 )
 from carlos_patient_portal.models import (
+    AUDIT_ACTOR_TYPE_SYSTEM,
+    AUDIT_EVENT_MYCARLOS_DEVICE_LIST,
+    AUDIT_OUTCOME_SUCCESS,
     MYCARLOS_DEVICE_STATUS_ACTIVE,
     PatientPortalAccount,
     PatientPortalMyCarlosDevice,
@@ -551,42 +556,58 @@ def register_internal_mailbox_routes(
         a refused job (the same delivery job key) or delivery switched off (neither registered).
         Only key ids and holds: no names, keys or dates.
         """
-        try:
-            if not 1 <= demographic_no <= 2147483647:
-                raise MailboxRefusal("delivery_not_found", 404)
-            with runtime.session_factory() as session, session.begin():
-                account_id = session.scalar(
-                    select(PatientPortalAccount.id).where(
-                        PatientPortalAccount.clinic_id == principal.clinic_id,
-                        PatientPortalAccount.demographic_no == demographic_no,
-                    )
+        # The shared account-lookup 404, as the staff device list answers. CARLOS reads no 404 body.
+        not_found = response({"detail": INTERNAL_ACCOUNT_NOT_FOUND_DETAIL}, 404)
+        if not 1 <= demographic_no <= 2147483647:
+            return not_found
+        with runtime.session_factory() as session, session.begin():
+            account_id = session.scalar(
+                select(PatientPortalAccount.id).where(
+                    PatientPortalAccount.clinic_id == principal.clinic_id,
+                    PatientPortalAccount.demographic_no == demographic_no,
                 )
-                if account_id is None:
-                    raise MailboxRefusal("delivery_not_found", 404)
-                devices = list(
-                    session.scalars(
-                        select(PatientPortalMyCarlosDevice)
-                        .where(
-                            PatientPortalMyCarlosDevice.account_id == account_id,
-                            PatientPortalMyCarlosDevice.status == MYCARLOS_DEVICE_STATUS_ACTIVE,
-                        )
-                        .order_by(PatientPortalMyCarlosDevice.id)
+            )
+            if account_id is None:
+                return not_found
+            devices = list(
+                session.scalars(
+                    select(PatientPortalMyCarlosDevice)
+                    .where(
+                        PatientPortalMyCarlosDevice.account_id == account_id,
+                        PatientPortalMyCarlosDevice.status == MYCARLOS_DEVICE_STATUS_ACTIVE,
                     )
+                    .order_by(PatientPortalMyCarlosDevice.id)
                 )
-                holds = device_max_holds(session, devices)
-                content = {
-                    "hold_days": limits.hold_days,
-                    "devices": [
-                        {
-                            "device_key_id": device.device_key_id,
-                            "max_hold_seconds": holds[device.id],
-                        }
-                        for device in devices
-                    ],
-                }
-            return response(content)
-        except MailboxRefusal as exc:
-            return refusal_response(exc)
+            )
+            holds = device_max_holds(session, devices)
+            # One row per read, as the staff device list writes, under its event type (no new
+            # type, so no migration): the delivery job as a system actor.
+            record_audit_event(
+                session,
+                event_type=AUDIT_EVENT_MYCARLOS_DEVICE_LIST,
+                outcome=AUDIT_OUTCOME_SUCCESS,
+                actor_type=AUDIT_ACTOR_TYPE_SYSTEM,
+                actor=principal.display_name,
+                actor_id=principal.actor_id,
+                clinic_id=principal.clinic_id,
+                demographic_no=demographic_no,
+                account_id=account_id,
+                resource_type="mycarlos_device_holds",
+                resource_id=str(account_id),
+                assertion_key_id=principal.key_id,
+                assertion_id=principal.assertion_id,
+            )
+            content = {
+                "hold_days": limits.hold_days,
+                "devices": [
+                    {
+                        "device_key_id": device.device_key_id,
+                        "max_hold_seconds": holds[device.id],
+                    }
+                    for device in devices
+                ],
+            }
+        return response(content)
 
     @app.get("/internal/carlos/mycarlos/delivery-events", dependencies=[Depends(body_guard(0))])
     def events(
