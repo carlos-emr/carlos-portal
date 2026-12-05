@@ -313,7 +313,9 @@ revocation channel** for a device that has not seen a revocation.
 - **Capabilities are additive**: new fields may appear in `v: 1`; a client ignores unknown fields
   there and never sends what the capabilities do not name.
 - A new major version is a new `typ` and route set (`mycarlos-send/2`), served side by side.
-- **Canonical form is RFC 8785 (JCS) over I-JSON (RFC 7493):** keys sorted, no spaces, UTF-8, only
+- **Canonical form is RFC 8785 (JCS) over I-JSON (RFC 7493):** keys sorted **by UTF-16 code unit**
+  (RFC 8785 section 3.2.3), not by code point: U+10000 sorts before U+E000. Every contract key is ASCII,
+  where the two orders agree, but a verifier compares the bytes it is given. No spaces, UTF-8, only
   strings, **integers in 0..2^53-1** and `null`. A float (`1.0`, `1e3`), `NaN`, `Infinity`, an integer
   above 2^53-1 or below 0, and a **lone surrogate** (an escape such as `\ud800` with no partner) are
   refused at parse (`not_json` or `bad_number`, never an uncaught exception). Escaping is only `"`, `\`

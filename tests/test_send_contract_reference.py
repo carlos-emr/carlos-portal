@@ -810,3 +810,22 @@ def test_a_request_has_small_fixed_defaults_and_is_never_extended():
     assert limits["request_lifetime_default_seconds"] == 7 * 24 * 3600
     assert limits["request_lifetime_default_seconds"] <= limits["request_lifetime_max_seconds"]
     assert FIXTURE["rules"]["no_extensions"] and "No extensions" in DOC
+
+
+def test_canonical_orders_keys_by_utf16_code_unit_as_rfc_8785_does():
+    # Characters by code point, so the source holds no escapes or invisible characters.
+    euro, hebrew, smile, o_umlaut = chr(0x20AC), chr(0xFB33), chr(0x1F600), chr(0xF6)
+    private, astral = chr(0xE000), chr(0x10000)
+    # RFC 8785 section 3.2.3's own example: U+1F600 (D83D DE00) sorts before U+FB33 by UTF-16
+    # code unit, though after it by code point.
+    keys = [euro, chr(0x0D), hebrew, "1", smile, chr(0x80), o_umlaut]
+    value = {key: index for index, key in enumerate(keys)}
+    expected = [chr(0x0D), "1", chr(0x80), o_umlaut, euro, smile, hebrew]
+    assert list(json.loads(reference.canonical(value))) == expected
+    # The same rule in nested objects: U+10000 (D800 DC00) before U+E000.
+    nested = {"b": {private: 2, astral: 1}, "a": [{private: None, astral: None}]}
+    text = '{"a":[{"A":null,"P":null}],"b":{"A":1,"P":2}}'
+    assert reference.canonical(nested) == text.replace("A", astral).replace("P", private).encode()
+    # Code point order (json.dumps sort_keys) gets these wrong, so the test pins the fix.
+    by_code_point = json.dumps(nested, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert by_code_point.encode() != reference.canonical(nested)

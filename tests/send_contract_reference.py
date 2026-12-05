@@ -155,17 +155,31 @@ OPAQUE_REF = re.compile(r"^[A-Za-z0-9_-]{22}$")
 MAX_SAFE_INT = 2**53 - 1  # I-JSON (RFC 7493) and RFC 8785: the largest integer every language holds
 
 
+def utf16_order(value):
+    """`value` with every object's keys in RFC 8785 order: by UTF-16 code unit, compared as unsigned
+    integers (section 3.2.3). This differs from code point order once a key holds a character above
+    U+FFFF: U+10000 is D800 DC00, so it sorts BEFORE U+E000, where code point order puts it after.
+    `json.dumps(sort_keys=True)` sorts by code point, so the order is fixed here instead."""
+    if isinstance(value, dict):
+        return {
+            key: utf16_order(value[key])
+            for key in sorted(value, key=lambda key: key.encode("utf-16-be"))
+        }
+    if isinstance(value, list):
+        return [utf16_order(item) for item in value]
+    return value
+
+
 def canonical(value):
     """The bytes every object is hashed and signed as: sorted keys, no spaces, UTF-8, integers in
     0..2^53-1, strings and null only. For such objects this IS RFC 8785 (the JSON Canonicalization
-    Scheme): there are no floats, so no number formatting; key order is by UTF-16 code unit, which
-    equals code point order for the ASCII keys used here; and only `"`, `\\` and the controls
-    below U+0020 are escaped (the short forms \\b \\t \\n \\f \\r, otherwise \\u00xx lower case).
+    Scheme): there are no floats, so no number formatting; key order is by UTF-16 code unit
+    (`utf16_order`; for the ASCII keys every contract object uses it equals code point order, so no
+    signed byte changes); and only `"`, `\\` and the controls below U+0020 are escaped (the short
+    forms \\b \\t \\n \\f \\r, otherwise \\u00xx lower case).
     Implementers: use a real RFC 8785 serialiser (in Java not Gson, which also escapes <, >, & and
     ' as \\u003c ...: that is NOT canonical and would break every signature)."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
-        "utf-8"
-    )
+    return json.dumps(utf16_order(value), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def digest(value):
