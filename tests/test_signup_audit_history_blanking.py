@@ -88,7 +88,7 @@ def test_0033_blanks_only_the_card_hashes_of_signup_events(tmp_path) -> None:
                 for name in ids
             }
 
-        command.upgrade(config, "0033_blank_signup_audit_card_hashes")
+        command.upgrade(config, "0033_blank_signup_card_hashes")
 
         with engine.connect() as connection:
             after = {

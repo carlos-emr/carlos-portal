@@ -28,7 +28,7 @@ ship or hold on its own. Audit events already exported with `export-audit` keep 
 
 Downgrade changes nothing: the hashes are gone and cannot be recomputed without the card numbers.
 
-Revision ID: 0033_blank_signup_audit_card_hashes
+Revision ID: 0033_blank_signup_card_hashes
 Revises: 0032_signup_card_counter
 Create Date: 2026-12-04 19:30:00+00:00
 """
@@ -39,7 +39,8 @@ import sqlalchemy as sa
 from alembic import op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
-    "revision": "0033_blank_signup_audit_card_hashes",
+    # At most 32 characters: alembic_version.version_num is VARCHAR(32) on PostgreSQL.
+    "revision": "0033_blank_signup_card_hashes",
     "down_revision": "0032_signup_card_counter",
     "branch_labels": None,
     "depends_on": None,
