@@ -365,6 +365,22 @@ def test_every_404_on_the_holds_read_is_also_a_404_on_the_upload(mailbox):
     assert refused.status_code == 404
 
 
+def test_a_refused_job_assertion_is_a_404_on_both_the_holds_read_and_the_upload(mailbox):
+    """The second cause: the same delivery job's assertion, refused (here replayed), on both."""
+    app, client = mailbox
+    holds = job_headers(HOLDS_PATH, body=b"", permission=HOLDS_READ, method="GET")
+    assert client.get(HOLDS_PATH, headers=holds).status_code == 200
+    replayed = client.get(HOLDS_PATH, headers=holds)
+    assert (replayed.status_code, replayed.json()) == (404, {"detail": "not found"})
+    body = upload_body(7 * DAY)
+    upload_headers = job_headers(body=body)
+    assert client.post(UPLOAD_PATH, content=body, headers=upload_headers).status_code == 201
+    replayed = client.post(UPLOAD_PATH, content=body, headers=upload_headers)
+    assert (replayed.status_code, replayed.json()) == (404, {"detail": "not found"})
+    with app.state.session_factory() as session:
+        assert len(session.scalars(select(MailboxCopy)).all()) == 1
+
+
 def test_each_holds_read_writes_one_system_audit_row_and_an_unknown_patient_none(mailbox):
     app, client = mailbox
     assert read_holds(client).status_code == 200
