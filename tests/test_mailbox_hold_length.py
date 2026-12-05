@@ -104,7 +104,16 @@ def mailbox(monkeypatch):
 
 @pytest.mark.parametrize(
     ("hold_days", "seconds"),
-    [(None, 604800), (1, 86400), (30, 2592000), (90, 7776000), (120, 7776000), (999, 7776000)],
+    [
+        (None, 604800),
+        (1, 86400),
+        (30, 2592000),
+        (89, 7689600),
+        (90, 7776000),
+        (91, 7776000),
+        (120, 7776000),
+        (999, 7776000),
+    ],
 )
 def test_a_device_takes_what_its_hold_says_cut_to_90_days_and_7_without(hold_days, seconds):
     assert device_max_hold(hold_days) == seconds
@@ -179,6 +188,23 @@ def test_a_repeated_upload_of_a_stored_copy_is_answered_after_the_device_goes_ba
     assert listing(client).status_code == 200  # the phone went back to a 7-day build
     repeated = upload(client, body)
     assert (repeated.status_code, repeated.json()["status"]) == (200, "waiting")
+
+
+@pytest.mark.parametrize("lifetime", [30 * DAY + 1, 90 * DAY])
+def test_a_repeat_cannot_lengthen_a_stored_copys_hold(mailbox, lifetime):
+    """The same delivery ID with a later expires_at is a different body: a conflict, never stored.
+
+    Checked before the hold limit, so a longer repeat inside or past the limit is refused alike.
+    """
+    app, client = mailbox
+    assert listing(client, "hold=90d").status_code == 200
+    delivery_id = str(uuid4())
+    assert upload(client, upload_body(7 * DAY, delivery_id)).status_code == 201
+    longer = upload(client, upload_body(lifetime, delivery_id))
+    assert (longer.status_code, longer.json()) == (409, {"code": "delivery_conflict"})
+    with app.state.session_factory() as session:
+        copy = session.scalars(select(MailboxCopy)).one()
+        assert copy.expires_at - copy.created_at == 7 * DAY
 
 
 # ---------------------------------------------------------------------------------------------

@@ -351,6 +351,11 @@ The portal cannot see what a copy holds, so the kind of a copy is written on its
   90 and never rounded up, or 7 days without `hold`, so a phone that goes back to an older build
   is lowered at its next listing. The internal device list gives CARLOS each device's
   `max_hold_seconds` and the clinic's `hold_days`, and an upload longer than either is refused.
+  Lowering touches no copy already stored: one accepted while the device said 90 days stays
+  waiting until its own `expires_at`, within the bound it was stored under. The older build
+  refuses it at pickup, so it is never filed, and CARLOS shows it as not picked up only once it
+  expires. A repeat upload cannot lengthen a stored copy: a later `expires_at` is a different
+  body, refused as `delivery_conflict`.
 
 The vectors `portal.serve` fix the planned serve rule.
 
