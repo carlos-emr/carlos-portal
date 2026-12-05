@@ -556,8 +556,15 @@ def assemble_messages(
     booking_locations: Mapping[str, str] | None = None,
     wait_minutes: int = DEFAULT_BOOKING_CHOICE_WAIT_MINUTES,
     error: str | None = None,
+    messages_on: bool = True,
+    payment_requests_on: bool = True,
 ) -> MessagesViewModel:
-    """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's."""
+    """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's.
+
+    The booking prompts (the clinic messages module) and the payment requests (their own module)
+    share this page. Each list is built only while its own module is on, so a billing-only portal
+    never lists a prompt whose link is switched off, and a portal with payments off never lists
+    an amount or the clinic's payment instructions."""
     text = portal_text(locale)
 
     def href(prompt: PatientPortalBookingPrompt) -> str:
@@ -578,8 +585,13 @@ def assemble_messages(
             booking=booking,
         )
 
-    prompts = tuple(view(prompt) for prompt in list_active_prompts_for_account(session, account.id))
-    # Built from the prompt the route opened, not looked up in the capped list above.
+    prompts = (
+        tuple(view(prompt) for prompt in list_active_prompts_for_account(session, account.id))
+        if messages_on
+        else ()
+    )
+    # Built from the prompt the route opened, not looked up in the capped list above. The route
+    # that opens one is gated with its module, so a selected prompt means the messages are on.
     selected = (
         view(
             selected_prompt,
@@ -599,6 +611,7 @@ def assemble_messages(
         if selected_prompt is not None
         else None
     )
+
     def payment_view(
         request: PatientPortalPaymentRequest, *, opened: bool
     ) -> PaymentRequestViewModel:
@@ -619,9 +632,13 @@ def assemble_messages(
         not_found=not_found,
         no_online_booking=text["booking_prompt_no_online_booking"],
         error=error,
-        payment_requests=tuple(
-            payment_view(request, opened=False)
-            for request in list_visible_requests_for_account(session, account.id)
+        payment_requests=(
+            tuple(
+                payment_view(request, opened=False)
+                for request in list_visible_requests_for_account(session, account.id)
+            )
+            if payment_requests_on
+            else ()
         ),
         selected_payment=(
             payment_view(selected_payment_request, opened=True)

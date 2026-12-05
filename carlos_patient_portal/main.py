@@ -78,6 +78,7 @@ from carlos_patient_portal.models import (
     PatientPortalBookingPrompt,
     PatientPortalPaymentRequest,
 )
+from carlos_patient_portal.modules import PortalModule, effective_switches, install_module_gate
 from carlos_patient_portal.mycarlos_apns_wiring import HttpClient, availability_dispatch_for
 from carlos_patient_portal.mycarlos_waiting import count_waiting_for_account, has_active_device
 from carlos_patient_portal.payment_requests import count_unread_requests_for_account
@@ -1004,6 +1005,11 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 base_path=request.url_for("portal_email_passwords").path,
                 locale=request_locale(request),
             )
+        # The same answer the router's gate saw for this request (kept on the scope), so the page
+        # never lists what a link on it would 404.
+        switches = effective_switches(request.app, request.scope)
+        messages_on = switches[PortalModule.CLINIC_MESSAGES]
+        payment_requests_on = switches[PortalModule.PAYMENT_REQUESTS]
         messages: MessagesViewModel | None = None
         if active_module == "messages":
             messages = assemble_messages(
@@ -1021,13 +1027,17 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 booking_locations=settings.resolved_booking_locations,
                 wait_minutes=settings.booking_choice_wait_minutes,
                 error=message_error,
+                messages_on=messages_on,
+                payment_requests_on=payment_requests_on,
             )
-        new_message_count = (
-            count_unread_prompts_for_account(session, authenticated_session.account.id)
-            + count_unread_requests_for_account(session, authenticated_session.account.id)
-            if active_module == "dashboard"
-            else 0
-        )
+        new_message_count = 0
+        if active_module == "dashboard":
+            # Each counted by its own module, as the page lists them.
+            account_id = authenticated_session.account.id
+            if messages_on:
+                new_message_count += count_unread_prompts_for_account(session, account_id)
+            if payment_requests_on:
+                new_message_count += count_unread_requests_for_account(session, account_id)
         documents_tile: DocumentsTileViewModel | None = None
         if (
             active_module == "dashboard"
@@ -1192,6 +1202,9 @@ def create_app(
     register_exception_handlers(app, runtime)
     register_security_middleware(app, runtime)
     register_app_routes(app, runtime)
+    # After the last route is registered, so every module route in app.router.routes is the one
+    # gated (see modules.install_module_gate). Every module is on until the clinic's switches exist.
+    install_module_gate(app)
     # Added last so it ends up outermost: Starlette prepends each middleware, so registering the
     # host check first would let request logging, metrics, maintenance responses, and rate-limit
     # bucket consumption all run for a request whose Host header is rejected a layer later.
