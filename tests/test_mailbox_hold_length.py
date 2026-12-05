@@ -24,6 +24,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
+from pydantic import ValidationError
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -154,6 +155,13 @@ def test_the_clinics_hold_is_a_setting(monkeypatch):
     _app, client, _proxy = build_http_mailbox(mycarlos_mailbox_hold_days=90)
     assert listing(client, "hold=90d").status_code == 200
     assert upload(client, upload_body(90 * DAY)).status_code == 201
+
+
+@pytest.mark.parametrize("hold_days", [6, 91])
+def test_the_clinics_hold_is_7_to_90_days_until_carlos_writes_it_per_device(hold_days):
+    """Today's CARLOS seals every copy for 7 days: a shorter clinic hold would refuse them all."""
+    with pytest.raises(ValidationError):
+        build_http_mailbox(mycarlos_mailbox_hold_days=hold_days)
 
 
 def test_a_device_saying_less_than_the_clinic_is_held_to_its_own(mailbox):

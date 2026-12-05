@@ -21,10 +21,10 @@ existing rows start at 7 days (604800), what every build before the hold takes, 
 again. Nothing is rewritten; no copy changes.
 
 Downgrade refuses while any copy lives longer than 7 days (the old bound would reject it), then
-drops the column. Numbered 0036 after the open 0031-0035 (#188, #198, the module switches); the
-down revision is re-pointed to the line's head when it merges.
+drops the column. Numbered 0037 after the open 0031-0036 (#188, #198, the module switches, #197's
+invite-proof wipe); the down revision is a placeholder, re-pointed to the line's head at merge.
 
-Revision ID: 0036_mycarlos_hold_length
+Revision ID: 0037_mycarlos_hold_length
 Revises: 0030_signup_invite_unique
 Create Date: 2026-12-05 12:00:00+00:00
 """
@@ -35,7 +35,7 @@ import sqlalchemy as sa
 from alembic import op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
-    "revision": "0036_mycarlos_hold_length",
+    "revision": "0037_mycarlos_hold_length",
     "down_revision": "0030_signup_invite_unique",
     "branch_labels": None,
     "depends_on": None,
