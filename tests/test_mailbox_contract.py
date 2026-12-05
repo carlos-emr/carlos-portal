@@ -33,6 +33,14 @@ from carlos_patient_portal.staff_identity import staff_request_hash
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/mailbox-contract-v1.json").read_bytes())
 
+# The shared fixture still carries the 7-day bound from before the hold design: its "lifetime seven
+# days plus1" vector expects invalid_delivery. The portal's codec now takes a copy of up to 90 days
+# and refuses one longer than the clinic's hold or its device's at admission, as hold_exceeded
+# (tests/test_mailbox_hold_length.py). Regenerating this three-repo fixture is the hold design's
+# rule 4, Ben's call; until then the vector is read under the widened bound and the fixture is
+# left byte-for-byte as frozen.
+WIDENED_BY_THE_HOLD = {"lifetime seven days plus1": 7 * 24 * 60 * 60 + 1}
+
 
 def test_frozen_source_contract_and_unchanged_m0_fixture():
     assert (
@@ -51,7 +59,11 @@ def test_frozen_source_contract_and_unchanged_m0_fixture():
 def test_exact_shared_upload_bytes(vector):
     body = bytes.fromhex(vector["body"]["hex"])
     assert hashlib.sha256(body).hexdigest() == vector["body"]["sha256"]
-    if vector["expect"] == "accept":
+    if vector["name"] in WIDENED_BY_THE_HOLD:
+        assert vector["expect"] == "invalid_delivery"  # the fixture's old bound, unchanged
+        outer = parse_upload(body).outer
+        assert outer["expires_at"] - outer["created_at"] == WIDENED_BY_THE_HOLD[vector["name"]]
+    elif vector["expect"] == "accept":
         parsed = parse_upload(body)
         assert parsed.outer == vector["outer"]
         assert parsed.body_sha256 == vector["body"]["sha256"]

@@ -52,6 +52,7 @@ from tests.test_mycarlos_mailbox_http import (
 )
 
 DAY = 24 * 60 * 60
+HOLD_EXCEEDED = {"code": "hold_exceeded"}
 SEALED = parse_upload(BODY).sealed
 CHECKS = {
     "patient_portal_mycarlos_mailbox_copies": {
@@ -146,9 +147,9 @@ def test_a_7_day_reader_is_sent_7_days_and_a_longer_copy_is_refused(mailbox):
     _app, client = mailbox
     # The device has never listed with a hold: today's 7-day copies are taken, longer ones not.
     assert upload(client, upload_body(7 * DAY)).status_code == 201
-    refused = upload(client, upload_body(7 * DAY + 1))
-    assert (refused.status_code, refused.json()) == (400, {"code": "invalid_delivery"})
-    assert upload(client, upload_body(30 * DAY)).status_code == 400
+    for lifetime in (7 * DAY + 1, 30 * DAY):
+        refused = upload(client, upload_body(lifetime))
+        assert (refused.status_code, refused.json()) == (400, HOLD_EXCEEDED), lifetime
 
 
 def test_a_90_day_reader_is_sent_up_to_the_clinics_hold(mailbox):
@@ -156,7 +157,11 @@ def test_a_90_day_reader_is_sent_up_to_the_clinics_hold(mailbox):
     assert listing(client, "hold=90d").status_code == 200
     assert upload(client, upload_body(30 * DAY)).status_code == 201
     # The clinic's hold (30 days) caps a device that takes more.
-    assert upload(client, upload_body(30 * DAY + 1)).status_code == 400
+    refused = upload(client, upload_body(30 * DAY + 1))
+    assert (refused.status_code, refused.json()) == (400, HOLD_EXCEEDED)
+    # Past the codec's 90 days the outer record itself is wrong: invalid_delivery, not the hold.
+    beyond = upload(client, upload_body(MAX_HOLD_SECONDS + 1))
+    assert (beyond.status_code, beyond.json()) == (400, {"code": "invalid_delivery"})
 
 
 def test_the_clinics_hold_is_a_setting(monkeypatch):
@@ -177,7 +182,8 @@ def test_a_device_saying_less_than_the_clinic_is_held_to_its_own(mailbox):
     _app, client = mailbox
     assert listing(client, "hold=10d").status_code == 200
     assert upload(client, upload_body(10 * DAY)).status_code == 201
-    assert upload(client, upload_body(10 * DAY + 1)).status_code == 400
+    refused = upload(client, upload_body(10 * DAY + 1))
+    assert (refused.status_code, refused.json()) == (400, HOLD_EXCEEDED)
 
 
 def test_a_repeated_upload_of_a_stored_copy_is_answered_after_the_device_goes_back(mailbox):

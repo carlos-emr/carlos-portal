@@ -350,7 +350,8 @@ The portal cannot see what a copy holds, so the kind of a copy is written on its
   copies. Every listing records it on its own device (`max_hold_seconds`): the days said, cut to
   90 and never rounded up, or 7 days without `hold`, so a phone that goes back to an older build
   is lowered at its next listing. The internal device list gives CARLOS each device's
-  `max_hold_seconds` and the clinic's `hold_days`, and an upload longer than either is refused.
+  `max_hold_seconds` and the clinic's `hold_days`, and an upload longer than either is refused as
+  `hold_exceeded`.
   Lowering touches no copy already stored: one accepted while the device said 90 days stays
   waiting until its own `expires_at`, within the bound it was stored under. The older build
   refuses it at pickup, so it is never filed, and CARLOS shows it as not picked up only once it
@@ -520,10 +521,10 @@ An upload is refused as `invalid_delivery` unless all of these hold:
 - the delivery ID is a UUID, and the opaque IDs use the allowed characters;
 - `size` equals the bytes received, more than 48 and at most 20 MiB;
 - `ciphertext_sha256` matches the bytes received;
-- `created_at < expires_at ≤ created_at + 90 days`, and (checked against the device below) no
-  longer than the clinic's hold or than what the device's last listing said it takes (7 days if
-  it said nothing). A repeat of a stored copy is answered as stored, whatever the device has said
-  since.
+- `created_at < expires_at ≤ created_at + 90 days`. Within that, a copy longer than the clinic's
+  hold or than what the device's last listing said it takes (7 days if it said nothing) is
+  refused as `hold_exceeded` instead, checked against the device below. A repeat of a stored copy
+  is answered as stored, whatever the device has said since.
 
 The device must also be an active device of the patient in the route, checked against the
 portal's own tables:
@@ -807,6 +808,7 @@ The portal logs the code in its audit trail, never content. On the wire:
 | Code | HTTP | Meaning |
 |---|---|---|
 | `invalid_delivery` | 400 | Upload refused: the outer record or bytes are wrong |
+| `hold_exceeded` | 400 | Upload refused: the copy lives longer than the clinic's hold or than its device takes. A CARLOS from before the hold reads this unknown code as `portal_failure`, still terminal; from stage 3 CARLOS records it by name |
 | `delivery_not_found` | 404 with code | No such copy for this device: wrong ID, another device's, expired, or deleted |
 | `invalid_receipt` | 400 | The receipt is malformed, isn't the device's, or names another patient |
 | `receipt_mismatch` | 409 | The receipt doesn't match the route or the stored copy |

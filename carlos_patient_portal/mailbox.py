@@ -428,7 +428,10 @@ def admit_upload(
     # refuse it at pickup, and the clinic's hold caps every device. A repeat of a stored copy is
     # answered above, whatever the device has said since.
     if value["expires_at"] - value["created_at"] > hold_limit(m, limits):
-        raise MailboxRefusal("invalid_delivery")
+        # Its own code, so CARLOS can tell "longer than this clinic or device holds" from a
+        # malformed copy. A CARLOS from before the hold reads an unknown code as portal_failure,
+        # still terminal.
+        raise MailboxRefusal("hold_exceeded")
     for row, max_bytes, max_copies in (
         (m.device_quota, limits.device_bytes, limits.device_copies),
         (m.account_quota, limits.account_bytes, limits.account_copies),
