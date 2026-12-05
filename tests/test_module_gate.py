@@ -55,6 +55,12 @@ EVERY_MODULE_FLAG = {
     "mycarlos_approval_enabled": True,
     "mycarlos_availability_enabled": True,
 }
+# The modules that own no route yet (modules.py, above ROUTE_MODULES).
+ROUTELESS_MODULES = {
+    PortalModule.PATIENT_SEND_REQUESTED,
+    PortalModule.PATIENT_SEND_ANY_TIME,
+    PortalModule.DOCUMENTS_TILE,
+}
 METHODS = ("GET", "POST", "HEAD", "OPTIONS", "PUT", "DELETE")
 HOST = "https://portal.example.test"
 
@@ -421,13 +427,18 @@ def test_links_to_an_off_module_are_built_as_when_it_is_on(gate_app, module):
         for r in gate_app.router.routes
         if getattr(r, GATED_ROUTE_ATTRIBUTE, None) == module
     }
-    assert gated & now.keys(), f"no named route of {module} was linked"
+    if module in ROUTELESS_MODULES:
+        # Nothing of its own to link yet (modules.py, above ROUTE_MODULES): unchanged links suffice.
+        assert not gated
+    else:
+        assert gated & now.keys(), f"no named route of {module} was linked"
 
 
 @pytest.mark.parametrize("module", list(PortalModule))
 def test_the_signed_in_dashboard_renders_with_any_one_module_off(module):
     """The dashboard is always on and its template links to the modules with `url_for`."""
-    app = payment_app(**EVERY_MODULE_FLAG)
+    # The myCarlos flags need a valid public base, as every_route_app gives them.
+    app = payment_app(public_base_url=HOST, **EVERY_MODULE_FLAG)
     patient = TestClient(app)
     browser_sign_in_seeded_patient(app, patient)
     app.state.module_switch_reader = off(module)
