@@ -49,6 +49,7 @@ from carlos_patient_portal.mailbox import (
     mailbox_lock,
     outer_record,
     rate,
+    record_device_hold,
     record_request_anchor,
 )
 from carlos_patient_portal.mailbox_codec import (
@@ -135,9 +136,10 @@ def listing_accept(value: str) -> frozenset[str]:
     return ACCEPTED_LISTING_KINDS.intersection(kinds)
 
 
-# The longest hold a myCarlos says it takes, in the listing's `hold` (the hold-length design,
-# stage 1): `90d` from a build that accepts a copy living up to 90 days. A device without it is a
-# 7-day reader. Accepted and ignored for now; the next step records it on the device.
+# The longest hold a myCarlos says it takes, in the listing's `hold` (the hold-length design):
+# `90d` from a build that accepts a copy living up to 90 days. A device without it is a 7-day
+# reader. Every listing records it on the device (stage 2, `record_device_hold`), and an upload
+# longer than the device takes, or than the clinic's hold, is refused.
 #
 # Only a malformed value is refused. A well-formed one this portal does not know (a later
 # build's `120d`, a shorter `30d`) is accepted, like an unknown kind in `accept`: a refused
@@ -259,8 +261,7 @@ def register_device_mailbox_routes(app: FastAPI, runtime: PortalRuntime) -> None
             )
             if "accept" in values:
                 listing_accept(values["accept"])
-            if "hold" in values:
-                listing_hold(values["hold"])
+            hold_days = listing_hold(values["hold"]) if "hold" in values else None
             through = (
                 cursor(values["through"])
                 if "through" in values
@@ -284,6 +285,9 @@ def register_device_mailbox_routes(app: FastAPI, runtime: PortalRuntime) -> None
                 now=now,
                 limits=limits,
             )
+            # Every listing says what this device takes (the query string is signed with the
+            # rest of the request), so the next copy CARLOS seals for it fits.
+            record_device_hold(m, hold_days)
             rows = list(
                 session.scalars(
                     select(MailboxCopy)

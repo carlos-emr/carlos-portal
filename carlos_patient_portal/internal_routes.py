@@ -102,6 +102,8 @@ from carlos_patient_portal.job_identity import (
     authenticate_carlos_job,
     consume_job_assertion,
 )
+from carlos_patient_portal.mailbox_codec import FALLBACK_HOLD_SECONDS
+from carlos_patient_portal.mailbox_models import MailboxDevice
 from carlos_patient_portal.models import (
     AUDIT_ACTOR_TYPE_STAFF,
     AUDIT_ACTOR_TYPE_SYSTEM,
@@ -429,6 +431,9 @@ class InternalClinicKeysPublishResponse(BaseModel):
 class InternalMyCarlosDeviceResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # The longest copy this device takes (hold design, stage 2): CARLOS seals it for
+    # min(hold_days, this), and 7 days when it cannot read it.
+    max_hold_seconds: int
     device_key_id: str
     device_name: str
     status: str
@@ -446,6 +451,8 @@ class InternalMyCarlosDevicesResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recipient_id: str | None
+    # The clinic's hold, in days (PATIENT_PORTAL_MYCARLOS_MAILBOX_HOLD_DAYS).
+    hold_days: int
     devices: list[InternalMyCarlosDeviceResponse]
 
 
@@ -2121,8 +2128,27 @@ def clinic_key_payload(key: PatientPortalClinicKey) -> dict[str, object]:
     }
 
 
-def mycarlos_device_payload(device: PatientPortalMyCarlosDevice) -> dict[str, object]:
+def device_max_holds(
+    session: Session, devices: list[PatientPortalMyCarlosDevice]
+) -> dict[int, int]:
+    """What each device takes, from its own last listing (`max_hold_seconds`): 7 days for a device
+    that has not listed since the portal records it (stage 3 of the hold design uses the same)."""
+    ids = [device.id for device in devices]
+    recorded = dict(
+        session.execute(
+            select(MailboxDevice.device_id, MailboxDevice.max_hold_seconds).where(
+                MailboxDevice.device_id.in_(ids)
+            )
+        ).all()
+    )
+    return {device_id: recorded.get(device_id, FALLBACK_HOLD_SECONDS) for device_id in ids}
+
+
+def mycarlos_device_payload(
+    device: PatientPortalMyCarlosDevice, max_hold_seconds: int
+) -> dict[str, object]:
     return {
+        "max_hold_seconds": max_hold_seconds,
         "device_key_id": device.device_key_id,
         "device_name": device.device_name,
         "status": device.status,
@@ -2165,6 +2191,7 @@ def register_internal_mycarlos_routes(
     deps: InternalRouteDependencies,
     *,
     mailbox_enabled: bool = False,
+    hold_days: int = 30,
 ) -> None:
     """Send to myCarlos (carlos-portal#41): clinic keys from CARLOS, and a patient's devices.
 
@@ -2246,9 +2273,11 @@ def register_internal_mycarlos_routes(
             resource_type="mycarlos_devices",
             resource_id=str(account_id),
         )
+        holds = device_max_holds(session, devices)
         return {
             "recipient_id": recipient_id_for_account(session, account_id),
-            "devices": [mycarlos_device_payload(device) for device in devices],
+            "hold_days": hold_days,
+            "devices": [mycarlos_device_payload(device, holds[device.id]) for device in devices],
         }
 
     @app.post(
@@ -2297,7 +2326,7 @@ def register_internal_mycarlos_routes(
             resource_id=str(device.id),
             reason="removed" if removed_now else "already_removed",
         )
-        return mycarlos_device_payload(device)
+        return mycarlos_device_payload(device, device_max_holds(session, [device])[device.id])
 
 
 def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> None:
@@ -2323,7 +2352,10 @@ def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> N
     register_internal_payment_request_routes(app, runtime, deps)
     if runtime.settings.mycarlos_delivery_enabled:
         register_internal_mycarlos_routes(
-            app, deps, mailbox_enabled=runtime.settings.mycarlos_mailbox_enabled
+            app,
+            deps,
+            mailbox_enabled=runtime.settings.mycarlos_mailbox_enabled,
+            hold_days=runtime.settings.mycarlos_mailbox_hold_days,
         )
         if runtime.settings.mycarlos_mailbox_enabled:
             from carlos_patient_portal.routes.mycarlos_mailbox import (

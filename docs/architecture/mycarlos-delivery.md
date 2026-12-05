@@ -27,7 +27,8 @@ clinic key, then seals one copy to each of the patient's accepted devices. The p
 each sealed copy. It can't open them. The patient's myCarlos picks up its copy, checks it, files
 it in the vault as "From <clinic> · Verified", and only then sends a receipt signed by the device.
 The portal hard-deletes the copy and passes the receipt on to CARLOS. Copies nobody picks up are
-deleted after 7 days, and CARLOS shows staff "not picked up".
+deleted at the end of the clinic's hold (1 to 90 days, 30 by default; 7 days for a device that
+has not said it takes longer), and CARLOS shows staff "not picked up".
 
 Anything email can send today can be sent this way. CARLOS already renders every attachment
 (eDocs, eForms, forms, labs and HRM reports) to PDF for email. A send with several documents
@@ -112,7 +113,7 @@ The manifest has exactly these claims, no more and no fewer:
 | `provider_name` | The provider the document is from |
 | `patient` | `{"name", "birth_date"}` as on the chart (birth date `YYYY-MM-DD`). Used to file the document under the right person (decision M). |
 | `document` | `{"title", "type", "service_date", "media_type", "size", "sha256"}`. `media_type` is `application/pdf` in v1. `type` is a short hint such as `lab_report`, `imaging_report`, `letter` or `other`; receivers treat an unknown value as `other`. `size` and `sha256` cover the exact PDF bytes. |
-| `created_at`, `expires_at` | `expires_at` is at most 7 days after `created_at` (decision C) |
+| `created_at`, `expires_at` | `expires_at` is at most the hold for that device after `created_at`: the clinic's hold, cut to what the device takes (decision C, revised by the hold-length design); never more than 90 days |
 | `kid` | The clinic key that signed it |
 
 The PDF keeps its own PAdES signature (carlos#4691), so it stays verifiable after it leaves the
@@ -206,7 +207,9 @@ The portal never receives or stores a title, a name or any document content.
 - **Size:** a sealed copy is at most **20 MiB** (20,971,520 bytes). CARLOS's email limit
   (`SMTPEmailSender.MAX_PREPARED_MESSAGE_BYTES`) is 50 MiB, and the smaller limit applies. CARLOS
   refuses to build a larger copy, and staff send that document another way.
-- **Lifetime:** at most 7 days from `created_at` to `expires_at`.
+- **Lifetime:** from `created_at` to `expires_at`, at most the clinic's hold
+  (`PATIENT_PORTAL_MYCARLOS_MAILBOX_HOLD_DAYS`, 1 to 90, default 30), and at most what the device
+  takes: what its last listing said in `hold=`, or 7 days if it said nothing. Never over 90 days.
 - **Quotas:** per-clinic and per-patient quotas and rates are milestone M4 detail.
 
 **Not in v1:** transparency-log inclusion proofs
@@ -338,12 +341,14 @@ The portal cannot see what a copy holds, so the kind of a copy is written on its
   to pickups that name it); the portal does not interpret kinds.
 - A pickup may also say the longest hold the device takes, `hold=90d`: a myCarlos build that
   accepts a copy living up to 90 days (a clinic will choose its hold, 1 to 90 days). A device that
-  does not send it takes 7 days. For now the portal accepts any well-formed value (`1d` to
-  `999d`, no leading zero) and ignores it; only a malformed one is refused, as `invalid_cursor`.
-  A value the portal does not know yet is accepted on purpose, as an unknown kind is: a refused
-  listing makes myCarlos ask again without its other options, `accept` included, which would cut
-  the device off from kinded copies. Recording it per device (taken as the device's own maximum,
-  never rounded up) and sending longer holds only to devices that said so are later steps.
+  does not send it takes 7 days. The portal accepts any well-formed value (`1d` to `999d`, no
+  leading zero); only a malformed one is refused, as `invalid_cursor`. A value the portal does
+  not know yet is accepted on purpose, as an unknown kind is: a refused listing makes myCarlos ask
+  again without its other options, `accept` included, which would cut the device off from kinded
+  copies. Every listing records it on its own device (`max_hold_seconds`): the days said, cut to
+  90 and never rounded up, or 7 days without `hold`, so a phone that goes back to an older build
+  is lowered at its next listing. The internal device list gives CARLOS each device's
+  `max_hold_seconds` and the clinic's `hold_days`, and an upload longer than either is refused.
 
 The vectors `portal.serve` fix the planned serve rule.
 
@@ -508,7 +513,10 @@ An upload is refused as `invalid_delivery` unless all of these hold:
 - the delivery ID is a UUID, and the opaque IDs use the allowed characters;
 - `size` equals the bytes received, more than 48 and at most 20 MiB;
 - `ciphertext_sha256` matches the bytes received;
-- `created_at < expires_at ≤ created_at + 7 days`.
+- `created_at < expires_at ≤ created_at + 90 days`, and (checked against the device below) no
+  longer than the clinic's hold or than what the device's last listing said it takes (7 days if
+  it said nothing). A repeat of a stored copy is answered as stored, whatever the device has said
+  since.
 
 The device must also be an active device of the patient in the route, checked against the
 portal's own tables:

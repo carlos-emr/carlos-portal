@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 CARLOS Contributors. All Rights Reserved.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU Affero General Public License as published by the Free Software Foundation, either version 3
+# of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""The mailbox hold length (hold-length design, stage 2). All data is FAKE.
+
+- every listing records what its own device takes: `hold=Nd` (cut to 90 days), or 7 days without;
+- an upload is refused when it would outlive what the device takes or the clinic's hold;
+- the codec and the database take a copy of up to 90 days, never longer;
+- the migration's downgrade refuses while a copy lives longer than the old 7-day bound.
+"""
+
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
+
+from carlos_patient_portal.mailbox import device_max_hold
+from carlos_patient_portal.mailbox_codec import (
+    FALLBACK_HOLD_SECONDS,
+    MAX_HOLD_SECONDS,
+    MailboxRefusal,
+    json_bytes,
+    parse_upload,
+    validate_outer,
+)
+from carlos_patient_portal.mailbox_models import MailboxCopy, MailboxDevice
+from carlos_patient_portal.routes import mycarlos_mailbox
+from tests.support import alembic_config_for_tests
+from tests.test_mycarlos_mailbox_http import (
+    BODY,
+    LIST_PATH,
+    NOW,
+    OUTER,
+    UPLOAD_PATH,
+    build_http_mailbox,
+    device_headers,
+    job_headers,
+)
+
+DAY = 24 * 60 * 60
+SEALED = parse_upload(BODY).sealed
+CHECKS = {
+    "patient_portal_mycarlos_mailbox_copies": {
+        "ck_pp_mailbox_copy_state",
+        "ck_pp_mailbox_copy_bindings",
+        "ck_pp_mailbox_copy_terminal",
+    },
+    "patient_portal_mycarlos_mailbox_devices": {
+        "ck_pp_mailbox_device_counters",
+        "ck_pp_mailbox_device_max_hold",
+    },
+}
+
+
+def upload_body(lifetime: int, delivery_id: str | None = None) -> bytes:
+    """The fixture's sealed copy under a new delivery ID, living `lifetime` seconds."""
+    outer = {
+        **OUTER,
+        "delivery_id": delivery_id or str(uuid4()),
+        "expires_at": OUTER["created_at"] + lifetime,
+    }
+    encoded = json_bytes(outer)
+    return len(encoded).to_bytes(8, "big") + encoded + len(SEALED).to_bytes(8, "big") + SEALED
+
+
+def upload(client, body: bytes):
+    return client.post(UPLOAD_PATH, content=body, headers=job_headers(body=body))
+
+
+def listing(client, query: str = ""):
+    path = LIST_PATH + ("?" + query if query else "")
+    return client.get(path, headers=device_headers(path))
+
+
+def recorded_hold(app) -> int | None:
+    with app.state.session_factory() as session:
+        return session.scalars(select(MailboxDevice.max_hold_seconds)).one_or_none()
+
+
+@pytest.fixture
+def mailbox(monkeypatch):
+    monkeypatch.setattr(mycarlos_mailbox, "time", lambda: NOW)
+    app, client, _proxy = build_http_mailbox()  # the clinic's hold: 30 days (the default)
+    return app, client
+
+
+# ---------------------------------------------------------------------------------------------
+# What a listing records
+
+
+@pytest.mark.parametrize(
+    ("hold_days", "seconds"),
+    [(None, 604800), (1, 86400), (30, 2592000), (90, 7776000), (120, 7776000), (999, 7776000)],
+)
+def test_a_device_takes_what_its_hold_says_cut_to_90_days_and_7_without(hold_days, seconds):
+    assert device_max_hold(hold_days) == seconds
+
+
+def test_every_listing_records_its_own_hold_up_and_down(mailbox):
+    app, client = mailbox
+    for query, seconds in (
+        ("limit=50&accept=reading-aid/1&hold=90d", MAX_HOLD_SECONDS),
+        ("hold=30d", 30 * DAY),  # a shorter hold is taken as said, never rounded up
+        ("", FALLBACK_HOLD_SECONDS),  # an older build again (a restore): back to 7 days
+        ("hold=120d", MAX_HOLD_SECONDS),  # a later build's longer hold: cut to 90
+    ):
+        assert listing(client, query).status_code == 200, query
+        assert recorded_hold(app) == seconds, query
+
+
+def test_a_refused_listing_records_nothing(mailbox):
+    app, client = mailbox
+    assert listing(client, "hold=90d").status_code == 200
+    assert listing(client, "hold=0d").status_code == 400
+    assert recorded_hold(app) == MAX_HOLD_SECONDS
+
+
+# ---------------------------------------------------------------------------------------------
+# What an upload may be
+
+
+def test_a_7_day_reader_is_sent_7_days_and_a_longer_copy_is_refused(mailbox):
+    _app, client = mailbox
+    # The device has never listed with a hold: today's 7-day copies are taken, longer ones not.
+    assert upload(client, upload_body(7 * DAY)).status_code == 201
+    refused = upload(client, upload_body(7 * DAY + 1))
+    assert (refused.status_code, refused.json()) == (400, {"code": "invalid_delivery"})
+    assert upload(client, upload_body(30 * DAY)).status_code == 400
+
+
+def test_a_90_day_reader_is_sent_up_to_the_clinics_hold(mailbox):
+    _app, client = mailbox
+    assert listing(client, "hold=90d").status_code == 200
+    assert upload(client, upload_body(30 * DAY)).status_code == 201
+    # The clinic's hold (30 days) caps a device that takes more.
+    assert upload(client, upload_body(30 * DAY + 1)).status_code == 400
+
+
+def test_the_clinics_hold_is_a_setting(monkeypatch):
+    monkeypatch.setattr(mycarlos_mailbox, "time", lambda: NOW)
+    _app, client, _proxy = build_http_mailbox(mycarlos_mailbox_hold_days=90)
+    assert listing(client, "hold=90d").status_code == 200
+    assert upload(client, upload_body(90 * DAY)).status_code == 201
+
+
+def test_a_device_saying_less_than_the_clinic_is_held_to_its_own(mailbox):
+    _app, client = mailbox
+    assert listing(client, "hold=10d").status_code == 200
+    assert upload(client, upload_body(10 * DAY)).status_code == 201
+    assert upload(client, upload_body(10 * DAY + 1)).status_code == 400
+
+
+def test_a_repeated_upload_of_a_stored_copy_is_answered_after_the_device_goes_back(mailbox):
+    _app, client = mailbox
+    assert listing(client, "hold=90d").status_code == 200
+    body = upload_body(30 * DAY)
+    assert upload(client, body).status_code == 201
+    assert listing(client).status_code == 200  # the phone went back to a 7-day build
+    repeated = upload(client, body)
+    assert (repeated.status_code, repeated.json()["status"]) == (200, "waiting")
+
+
+# ---------------------------------------------------------------------------------------------
+# The codec and the database bound
+
+
+def test_the_codec_takes_a_copy_of_up_to_90_days():
+    validate_outer({**OUTER, "expires_at": OUTER["created_at"] + MAX_HOLD_SECONDS})
+    with pytest.raises(MailboxRefusal):
+        validate_outer({**OUTER, "expires_at": OUTER["created_at"] + MAX_HOLD_SECONDS + 1})
+
+
+def test_the_database_refuses_a_copy_longer_than_90_days_and_a_hold_outside_its_bounds(mailbox):
+    app, client = mailbox
+    assert listing(client, "hold=90d").status_code == 200
+    assert upload(client, upload_body(30 * DAY)).status_code == 201
+    engine = app.state.database_engine
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(
+            text(
+                "update patient_portal_mycarlos_mailbox_copies set expires_at=created_at+:lifetime"
+            ),
+            {"lifetime": MAX_HOLD_SECONDS + 1},
+        )
+    for seconds in (86399, MAX_HOLD_SECONDS + 1):
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text("update patient_portal_mycarlos_mailbox_devices set max_hold_seconds=:s"),
+                {"s": seconds},
+            )
+
+
+# ---------------------------------------------------------------------------------------------
+# The migration
+
+
+def migrate(app, direction: str, revision: str) -> None:
+    with app.state.database_engine.begin() as connection:
+        config = alembic_config_for_tests()
+        config.attributes["connection"] = connection
+        getattr(command, direction)(config, revision)
+
+
+def test_the_downgrade_refuses_while_a_copy_lives_longer_than_7_days(mailbox):
+    app, client = mailbox
+    assert listing(client, "hold=90d").status_code == 200
+    assert upload(client, upload_body(30 * DAY)).status_code == 201
+    with pytest.raises(RuntimeError, match="7-day copy bound"):
+        migrate(app, "downgrade", "0030_signup_invite_unique")
+    with app.state.session_factory() as session:
+        assert session.scalars(select(MailboxCopy.status)).all() == ["waiting"]
+        assert recorded_hold(app) == MAX_HOLD_SECONDS
+
+
+def test_a_downgrade_and_upgrade_start_every_device_again_at_7_days(mailbox):
+    app, client = mailbox
+    assert listing(client, "hold=90d").status_code == 200
+    assert upload(client, upload_body(7 * DAY)).status_code == 201
+    migrate(app, "downgrade", "0030_signup_invite_unique")
+    migrate(app, "upgrade", "head")
+    # The column is new again: what the device takes is unknown until it lists, so 7 days.
+    assert recorded_hold(app) == FALLBACK_HOLD_SECONDS
+
+
+def test_the_tables_rebuilt_by_the_migration_keep_every_check_both_ways(mailbox):
+    """SQLite rebuilds a table to change a CHECK (batch mode): none of the others may be lost."""
+    app, _client = mailbox
+    for direction, revision in (("downgrade", "0030_signup_invite_unique"), ("upgrade", "head")):
+        migrate(app, direction, revision)
+        inspector = inspect(app.state.database_engine)
+        for table, names in CHECKS.items():
+            expected = names - (
+                {"ck_pp_mailbox_device_max_hold"} if direction == "downgrade" else set()
+            )
+            found = {check["name"] for check in inspector.get_check_constraints(table)}
+            assert found == expected, (direction, table)

@@ -91,6 +91,11 @@ class SplitIngressProxy:
 def http_mailbox(monkeypatch, request):
     monkeypatch.setattr(mycarlos_mailbox, "time", lambda: NOW)
     configured_prefix, wire_prefix = getattr(request, "param", (PREFIX, PREFIX))
+    return build_http_mailbox(configured_prefix, wire_prefix)
+
+
+def build_http_mailbox(configured_prefix=PREFIX, wire_prefix=PREFIX, **settings):
+    """One patient with one active device, behind the split ingress (the caller patches `time`)."""
     app = internal_app(
         mycarlos_delivery_enabled=True,
         mycarlos_mailbox_enabled=True,
@@ -98,6 +103,7 @@ def http_mailbox(monkeypatch, request):
         internal_job_assertion_public_keyring=json.dumps(
             {"delivery-sync": {JOB_KID: ref.b64url(JOB.ed25519_public)}}
         ),
+        **settings,
     )
     MailboxBase.metadata.create_all(app.state.database_engine)
     with app.state.session_factory() as session, session.begin():
