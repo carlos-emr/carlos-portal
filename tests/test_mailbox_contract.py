@@ -56,7 +56,11 @@ def test_frozen_source_contract_and_unchanged_m0_fixture():
 
 
 def test_the_hold_widens_exactly_the_named_vectors_of_the_frozen_fixture():
-    """Only the named vector is read under the widened bound; every other refusal still refuses."""
+    """Only the named vector is read under the widened bound; every other refusal still refuses.
+
+    A regenerated fixture that renames or drops it fails here, so the exception is removed rather
+    than left silently dead.
+    """
     names = [vector["name"] for vector in FIXTURE["uploads"]]
     assert all(names.count(name) == 1 for name in WIDENED_BY_THE_HOLD)
 
@@ -67,8 +71,14 @@ def test_exact_shared_upload_bytes(vector):
     assert hashlib.sha256(body).hexdigest() == vector["body"]["sha256"]
     if vector["name"] in WIDENED_BY_THE_HOLD:
         assert vector["expect"] == "invalid_delivery"  # the fixture's old bound, unchanged
-        outer = parse_upload(body).outer
-        assert outer["expires_at"] - outer["created_at"] == WIDENED_BY_THE_HOLD[vector["name"]]
+        # A full accepted parse of the frozen bytes, as the accept branch pins it. A refusal vector
+        # carries no "outer", so the expected one is the outer frame of those same bytes.
+        parsed = parse_upload(body)
+        frame = int.from_bytes(body[:8], "big")
+        assert parsed.outer == json.loads(body[8 : 8 + frame])
+        assert parsed.body_sha256 == vector["body"]["sha256"]
+        lifetime = parsed.outer["expires_at"] - parsed.outer["created_at"]
+        assert lifetime == WIDENED_BY_THE_HOLD[vector["name"]]
     elif vector["expect"] == "accept":
         parsed = parse_upload(body)
         assert parsed.outer == vector["outer"]
