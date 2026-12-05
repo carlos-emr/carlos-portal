@@ -1039,8 +1039,11 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             if payment_requests_on:
                 new_message_count += count_unread_requests_for_account(session, account_id)
         documents_tile: DocumentsTileViewModel | None = None
+        # The clinic's Documents tile switch: off shows no tile at all and reads no count.
+        documents_tile_on = switches[PortalModule.DOCUMENTS_TILE]
         if (
             active_module == "dashboard"
+            and documents_tile_on
             and settings.mycarlos_delivery_enabled
             and settings.mycarlos_mailbox_enabled
         ):
@@ -1081,6 +1084,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 messages=messages,
                 new_message_count=new_message_count,
                 documents_tile=documents_tile,
+                documents_tile_on=documents_tile_on,
                 mycarlos=mycarlos,
                 phone_confirmation=phone_confirmation,
             ),

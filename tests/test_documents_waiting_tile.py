@@ -33,6 +33,7 @@ from carlos_patient_portal.i18n import (
 )
 from carlos_patient_portal.mailbox_models import MailboxCopy
 from carlos_patient_portal.models import PatientPortalAccount, PatientPortalMyCarlosDevice
+from carlos_patient_portal.modules import PortalModule, all_modules_on
 from carlos_patient_portal.mycarlos_waiting import (
     count_waiting_for_account,
     has_active_device,
@@ -271,6 +272,27 @@ def test_with_delivery_or_the_mailbox_off_the_greyed_future_tile_stays(overrides
     assert "tile-documents-title" not in page
     assert "Documents may be available in a future release." in page
     assert "<span>Future</span>" in page
+
+
+@pytest.mark.parametrize("features_on", [True, False])
+def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on) -> None:
+    """The clinic's Documents tile switch: off shows neither the live tile nor the greyed "Future"
+    one (which would promise what the clinic turned off), whatever the deployment's flags."""
+    flags = {"mycarlos_delivery_enabled": features_on, "mycarlos_mailbox_enabled": features_on}
+    app = migrated_development_app(**flags)
+    client, account_id = signed_in(app)
+    if features_on:
+        add_copy(app, add_device(app, account_id))
+    switches = {**all_modules_on(), PortalModule.DOCUMENTS_TILE: False}
+    app.state.module_switch_reader = lambda: switches
+
+    page = client.get("/portal")
+
+    assert page.status_code == 200
+    assert "tile-documents-title" not in page.text
+    assert "Documents may be available in a future release." not in page.text
+    # The rest of the dashboard is untouched.
+    assert "tile-messages-title" in page.text
 
 
 def test_the_count_is_only_read_for_the_dashboard() -> None:
