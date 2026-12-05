@@ -74,11 +74,12 @@ def test_a_billing_only_portal_shows_the_payment_and_never_a_booking_prompt() ->
     app, patient, prompt_id, payment_id = with_one_of_each()
     switch_off(app, PortalModule.CLINIC_MESSAGES)
 
+    # The dashboard first: opening the payment request below marks it read.
+    dashboard = patient.get("/portal")
     opened = patient.get(f"/portal/messages/payment/{payment_id}")
     # A payment id the patient cannot open renders the page's list under the not-found notice:
     # the payment requests only.
     unknown = patient.get(f"/portal/messages/payment/{UNKNOWN_ID}")
-    dashboard = patient.get("/portal")
 
     assert opened.status_code == 200
     assert PAYMENT_AMOUNT in opened.text
@@ -99,11 +100,12 @@ def test_with_payments_off_the_messages_never_list_an_amount_or_the_payment_inst
     app, patient, prompt_id, payment_id = with_one_of_each()
     switch_off(app, PortalModule.PAYMENT_REQUESTS)
 
+    # The dashboard first: opening the prompt below marks it read.
+    dashboard = patient.get("/portal")
     listing = patient.get("/portal/messages")
     opened = patient.get(f"/portal/messages/{prompt_id}")
     # A prompt id the patient cannot open renders the page's list: the prompts only.
     unknown = patient.get(f"/portal/messages/{UNKNOWN_ID}")
-    dashboard = patient.get("/portal")
 
     assert listing.status_code == 200
     assert PROMPT_TITLE in listing.text
