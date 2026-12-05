@@ -12,10 +12,12 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import Connection, engine_from_config, pool
 
 from carlos_patient_portal import models
 from carlos_patient_portal.approval_models import ApprovalBase
@@ -35,6 +37,45 @@ def get_url() -> str:
     if configured_url:
         return configured_url
     return get_migration_database_url()
+
+
+@contextmanager
+def sqlite_foreign_keys_off(connection: Connection) -> Iterator[None]:
+    """Let SQLite rebuild a table other rows reference; checked by `migrate_checked`.
+
+    To change a table, SQLite batch mode builds a new one and drops the old. With foreign keys on,
+    dropping a table that other rows reference fails, so 0037's rebuild of the mailbox copies table
+    failed whenever a copy existed (deferring the keys does not help). The pragma is a no-op inside
+    a transaction, so it is switched off on the connection before the migration's transaction and
+    back on after it, whatever happened. A connection the caller already holds in a transaction is
+    left alone: nothing changes for it. PostgreSQL alters in place and never needs this.
+    """
+    if connection.dialect.name != "sqlite" or connection.in_transaction():
+        yield
+        return
+    # The raw connection is in autocommit (database.py), so the pragma takes effect now.
+    raw = connection.connection.dbapi_connection
+    raw.execute("PRAGMA foreign_keys=OFF")
+    try:
+        yield
+    finally:
+        raw.execute("PRAGMA foreign_keys=ON")
+
+
+def migrate_checked(connection: Connection) -> None:
+    """Run the migrations in one transaction; on SQLite, refuse to commit a dangling reference.
+
+    With foreign keys off nothing else would notice a rebuild that lost a referenced row, so every
+    reference is checked before the commit, and any dangling one rolls the whole migration back.
+    """
+    with context.begin_transaction():
+        context.run_migrations()
+        if connection.dialect.name == "sqlite":
+            dangling = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+            if dangling:
+                raise RuntimeError(
+                    f"migration refused: {len(dangling)} row(s) would reference a missing row"
+                )
 
 
 def run_migrations_offline() -> None:
@@ -57,8 +98,8 @@ def run_migrations_online() -> None:
     existing_connection = config.attributes.get("connection")
     if existing_connection is not None:
         context.configure(connection=existing_connection, target_metadata=target_metadata)
-        with context.begin_transaction():
-            context.run_migrations()
+        with sqlite_foreign_keys_off(existing_connection):
+            migrate_checked(existing_connection)
         return
 
     configuration = config.get_section(config.config_ini_section, {})
@@ -71,9 +112,8 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
-
-        with context.begin_transaction():
-            context.run_migrations()
+        with sqlite_foreign_keys_off(connection):
+            migrate_checked(connection)
 
 
 if context.is_offline_mode():

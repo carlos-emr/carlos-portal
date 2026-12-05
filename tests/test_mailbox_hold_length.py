@@ -254,7 +254,9 @@ def test_the_database_refuses_a_copy_longer_than_90_days_and_a_hold_outside_its_
 
 
 def migrate(app, direction: str, revision: str) -> None:
-    with app.state.database_engine.begin() as connection:
+    # Not begin(): the migration opens its own transaction, so on SQLite it can switch foreign keys
+    # off before it (env.py), as it must to rebuild the copies table while copies exist.
+    with app.state.database_engine.connect() as connection:
         config = alembic_config_for_tests()
         config.attributes["connection"] = connection
         getattr(command, direction)(config, revision)
@@ -268,7 +270,8 @@ def test_the_downgrade_refuses_while_a_copy_lives_longer_than_7_days(mailbox):
         migrate(app, "downgrade", "0030_signup_invite_unique")
     with app.state.session_factory() as session:
         assert session.scalars(select(MailboxCopy.status)).all() == ["waiting"]
-        assert recorded_hold(app) == MAX_HOLD_SECONDS
+    # Its own session: one SQLite connection cannot hold two transactions at once.
+    assert recorded_hold(app) == MAX_HOLD_SECONDS
 
 
 def test_a_downgrade_and_upgrade_start_every_device_again_at_7_days(mailbox):
@@ -279,6 +282,11 @@ def test_a_downgrade_and_upgrade_start_every_device_again_at_7_days(mailbox):
     migrate(app, "upgrade", "head")
     # The column is new again: what the device takes is unknown until it lists, so 7 days.
     assert recorded_hold(app) == FALLBACK_HOLD_SECONDS
+    # Both rebuilds kept the copy its blob and proof rows point at, and keys are enforced again.
+    with app.state.session_factory() as session:
+        assert session.scalars(select(MailboxCopy.status)).all() == ["waiting"]
+        assert session.execute(text("PRAGMA foreign_keys")).scalar_one() == 1
+        assert session.execute(text("PRAGMA foreign_key_check")).all() == []
 
 
 def test_the_tables_rebuilt_by_the_migration_keep_every_check_both_ways(mailbox):
