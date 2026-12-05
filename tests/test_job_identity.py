@@ -170,9 +170,13 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",
     }
-    assert SYSTEM_JOBS["payment-settlement"].permissions == {"portal.payment.report_paid"}
+    assert SYSTEM_JOBS["payment-settlement"].permissions == {
+        "portal.payment.report_paid",
+        "portal.payment.confirm",
+    }
     assert JOB_ONLY_PERMISSIONS == {
         "portal.payment.report_paid",
+        "portal.payment.confirm",
         SYNC,
         SIGNUP,
         "portal.mycarlos.clinic_keys.publish",
@@ -211,6 +215,7 @@ def test_signup_and_payment_jobs_are_limited_to_their_designated_routes() -> Non
     }
     assert paths_by_job["payment-settlement"] == {
         "/internal/carlos/patients/{demographic_no}/payment-settlements",
+        "/internal/carlos/patients/{demographic_no}/payment-confirmations",
     }
 
 
