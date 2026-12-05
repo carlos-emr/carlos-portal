@@ -20,6 +20,11 @@ the spec's "Response codes": a failed assertion is the same generic 404 as the j
 refused code is 403 `link_code_invalid`, a key that is already linked is 409 `device_exists`, and
 linking before the clinic has published an active signing key is 409 `clinic_keys_missing`.
 Every attempt is audited as `mycarlos.link` with its code, never its content.
+
+`POST /api/mycarlos/device/remove` is the app's Unlink: the signed device removes itself as the
+patient's own act (audited as `mycarlos.device_remove`, reason `removed_from_app`), and the clinic
+gets the same `device_removed` feed event as for a removal on the portal page. A device already
+removed is told 403 `device_removed`; anything else is the generic 404.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -47,14 +52,16 @@ from carlos_patient_portal.device_identity import (
 from carlos_patient_portal.models import (
     ACCOUNT_STATUS_ACTIVE,
     AUDIT_ACTOR_TYPE_PATIENT,
+    AUDIT_EVENT_MYCARLOS_DEVICE_REMOVE,
     AUDIT_EVENT_MYCARLOS_LINK,
     AUDIT_OUTCOME_FAILURE,
     AUDIT_OUTCOME_SUCCESS,
     MYCARLOS_DEVICE_STATUS_ACTIVE,
+    MYCARLOS_REMOVED_BY_PATIENT,
     PatientPortalAccount,
     PatientPortalMyCarlosDevice,
 )
-from carlos_patient_portal.mycarlos_devices import recipient_id_for_account
+from carlos_patient_portal.mycarlos_devices import recipient_id_for_account, remove_device
 from carlos_patient_portal.mycarlos_links import (
     LINK_RESULT_CLINIC_KEYS_MISSING,
     LINK_RESULT_CODE_INVALID,
@@ -70,6 +77,8 @@ from carlos_patient_portal.web_support import MYCARLOS_LINK_PATH, get_request_cl
 
 # The body is five short fields; anything larger is refused before it is read in full.
 MAX_LINK_BODY_BYTES = 4096
+# The app's Unlink: the device removes itself, and the clinic is told (stop-sending design, A).
+MYCARLOS_DEVICE_REMOVE_PATH = "/api/mycarlos/device/remove"
 GENERIC_NOT_FOUND = {"detail": "not found"}
 LINK_STATUS = {
     LINK_RESULT_CODE_INVALID: status.HTTP_403_FORBIDDEN,
@@ -439,3 +448,93 @@ def register_mycarlos_device_routes(app: FastAPI, runtime: PortalRuntime) -> Non
         now: Annotated[int, Depends(mycarlos_clock)],
     ) -> JSONResponse:
         return await inventory_request(request, now, recovery=False)
+
+    def remove_this_device(
+        assertion: str | None,
+        expected_request_hash: str,
+        client_reference_hash: str,
+        now: int,
+    ) -> JSONResponse:
+        try:
+            with runtime.session_factory() as lookup_session:
+                principal = verify_device_assertion(
+                    assertion,
+                    find_device=lambda kid: find_device_record(lookup_session, kid),
+                    expected_request_hash=expected_request_hash,
+                    now=now,
+                )
+            consume_device_assertion(runtime.session_factory, principal, now=now)
+        except DeviceRefusal as refusal:
+            # A device already removed (by the patient, staff, or an earlier call of its own) is
+            # told so, as every device route tells it: the app's "unlink pending" is then done.
+            if refusal.code in {REFUSAL_DEVICE_REMOVED, REFUSAL_RECIPIENT_MISMATCH}:
+                return inventory_response({"code": refusal.code}, 403)
+            return inventory_response(GENERIC_NOT_FOUND, 404)
+        with runtime.session_factory() as session, session.begin():
+            account = session.scalar(
+                select(PatientPortalAccount)
+                .where(
+                    PatientPortalAccount.id == principal.account_id,
+                    PatientPortalAccount.clinic_id == settings.clinic_id,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if account is None or account.status != ACCOUNT_STATUS_ACTIVE:
+                return inventory_response(GENERIC_NOT_FOUND, 404)
+            # The patient's own act, from the app instead of the portal page: recorded as removed
+            # by the patient, so the clinic sees the same device_removed event either way.
+            removal = remove_device(
+                session,
+                account_id=account.id,
+                device_key_id=principal.device_key_id,
+                removed_by=MYCARLOS_REMOVED_BY_PATIENT,
+            )
+            if removal is None:
+                return inventory_response(GENERIC_NOT_FOUND, 404)
+            device, removed_now = removal
+            if not removed_now:
+                # Removed between the assertion check and this lock.
+                return inventory_response({"code": REFUSAL_DEVICE_REMOVED}, 403)
+            record_audit_event(
+                session,
+                event_type=AUDIT_EVENT_MYCARLOS_DEVICE_REMOVE,
+                outcome=AUDIT_OUTCOME_SUCCESS,
+                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
+                actor_id=principal.device_key_id,
+                clinic_id=account.clinic_id,
+                demographic_no=account.demographic_no,
+                account_id=account.id,
+                resource_type="mycarlos_device",
+                resource_id=str(device.id),
+                reason="removed_from_app",
+                client_reference_hash=client_reference_hash,
+            )
+        return inventory_response({"status": "removed"})
+
+    @app.post(MYCARLOS_DEVICE_REMOVE_PATH, include_in_schema=settings.is_development)
+    async def remove_mycarlos_device(
+        request: Request,
+        now: Annotated[int, Depends(mycarlos_clock)],
+    ) -> JSONResponse:
+        """The device removes itself (the app's Unlink): signed, with no body and no query."""
+        if request.scope.get("query_string", b""):
+            return inventory_response(GENERIC_NOT_FOUND, 404)
+        async for chunk in request.stream():
+            if chunk:
+                return inventory_response(GENERIC_NOT_FOUND, 404)
+        expected_request_hash = staff_request_hash(
+            request.method, signed_path(runtime, request), b"", b""
+        )
+        client_reference_hash = hash_sensitive_reference(
+            runtime.audit_hash_secret,
+            "portal_client",
+            get_request_client_reference(request, settings),
+        )
+        return await run_in_threadpool(
+            remove_this_device,
+            request.headers.get(DEVICE_ASSERTION_HEADER),
+            expected_request_hash,
+            client_reference_hash,
+            now,
+        )
