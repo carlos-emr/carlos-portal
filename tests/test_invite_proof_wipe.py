@@ -333,6 +333,11 @@ def test_a_match_on_a_pending_invite_keeps_the_proof_for_the_patients_activation
 def test_cleanup_wipes_a_proof_left_on_an_accepted_invite_and_spares_live_ones(app) -> None:  # noqa: ANN001
     now = utc_now()
     with app.state.session_factory() as session, session.begin():
+        # An accepted invite still holding its proof: as an activation that crossed a result, or
+        # one whose waiting request was purged, leaves it. The invite comes first: create_invite
+        # refuses a patient who already has an account.
+        leftover, _ = create_service_invite(session, 4401)
+        session.flush()
         account = PatientPortalAccount(
             clinic_id="default",
             demographic_no=4401,
@@ -343,9 +348,6 @@ def test_cleanup_wipes_a_proof_left_on_an_accepted_invite_and_spares_live_ones(a
         )
         session.add(account)
         session.flush()
-        # An accepted invite still holding its proof: as an activation that crossed a result, or
-        # one whose waiting request was purged, leaves it.
-        leftover, _ = create_service_invite(session, 4401)
         leftover.status = INVITE_STATUS_ACCEPTED
         leftover.accepted_at = now
         leftover.accepted_account_id = account.id
