@@ -79,6 +79,10 @@ LIMITS = {
     "request_words_max_bytes": 512,
     "request_provider_max_chars": 120,
     "reservation_idle_seconds": 3600,
+    # Ben's small defaults (4 Dec 2026, Q15): what CARLOS fills in for staff. A request is never
+    # extended: its end and its limits are fixed and signed when it is made.
+    "request_max_files_default": 3,
+    "request_lifetime_default_seconds": 7 * 24 * 3600,
 }
 
 # What a deployment may turn on. Phase 1 fits database blobs; phase 2 (video) needs object storage.
@@ -151,17 +155,31 @@ OPAQUE_REF = re.compile(r"^[A-Za-z0-9_-]{22}$")
 MAX_SAFE_INT = 2**53 - 1  # I-JSON (RFC 7493) and RFC 8785: the largest integer every language holds
 
 
+def utf16_order(value):
+    """`value` with every object's keys in RFC 8785 order: by UTF-16 code unit, compared as unsigned
+    integers (section 3.2.3). This differs from code point order once a key holds a character above
+    U+FFFF: U+10000 is D800 DC00, so it sorts BEFORE U+E000, where code point order puts it after.
+    `json.dumps(sort_keys=True)` sorts by code point, so the order is fixed here instead."""
+    if isinstance(value, dict):
+        return {
+            key: utf16_order(value[key])
+            for key in sorted(value, key=lambda key: key.encode("utf-16-be"))
+        }
+    if isinstance(value, list):
+        return [utf16_order(item) for item in value]
+    return value
+
+
 def canonical(value):
     """The bytes every object is hashed and signed as: sorted keys, no spaces, UTF-8, integers in
     0..2^53-1, strings and null only. For such objects this IS RFC 8785 (the JSON Canonicalization
-    Scheme): there are no floats, so no number formatting; key order is by UTF-16 code unit, which
-    equals code point order for the ASCII keys used here; and only `"`, `\\` and the controls
-    below U+0020 are escaped (the short forms \\b \\t \\n \\f \\r, otherwise \\u00xx lower case).
+    Scheme): there are no floats, so no number formatting; key order is by UTF-16 code unit
+    (`utf16_order`; for the ASCII keys every contract object uses it equals code point order, so no
+    signed byte changes); and only `"`, `\\` and the controls below U+0020 are escaped (the short
+    forms \\b \\t \\n \\f \\r, otherwise \\u00xx lower case).
     Implementers: use a real RFC 8785 serialiser (in Java not Gson, which also escapes <, >, & and
     ' as \\u003c ...: that is NOT canonical and would break every signature)."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
-        "utf-8"
-    )
+    return json.dumps(utf16_order(value), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def digest(value):
@@ -424,7 +442,21 @@ def outer_object(
     }
 
 
-def ack_object(state, reason=None, ref=FAKE_REF, at=CREATED_AT + 600, head=None):
+def ack_scan(state, reason):
+    """The `scan` an acknowledgement must carry (Q5, required scanning): clean on every filed,
+    rejected on a refused with scan_rejected, null on everything else. pending_scan and
+    scanner_unavailable are the clinic's own states and are never signed."""
+    if state == "filed":
+        return "clean"
+    if state == "refused" and reason == "scan_rejected":
+        return "rejected"
+    return None
+
+
+_DEFAULT = object()
+
+
+def ack_object(state, reason=None, ref=FAKE_REF, at=CREATED_AT + 600, head=None, scan=_DEFAULT):
     return {
         "at": at,
         "chain_head": head,
@@ -435,6 +467,7 @@ def ack_object(state, reason=None, ref=FAKE_REF, at=CREATED_AT + 600, head=None)
         "reason": reason,
         "recipient_id": RECIPIENT_ID,
         "ref": ref,
+        "scan": ack_scan(state, reason) if scan is _DEFAULT else scan,
         "state": state,
         "typ": "mycarlos-send-ack",
         "v": VERSION,
@@ -590,6 +623,7 @@ ACK_FIELDS = {
     "reason",
     "recipient_id",
     "ref",
+    "scan",
     "state",
     "typ",
     "v",
@@ -626,7 +660,10 @@ REFUSAL_REASONS = [
     "too_large",
     "type_not_allowed",
     "active_content",
-    "scan_failed",
+    # Required scanning (Q5): the scanner found something; or it stayed down until the message's
+    # time ran out, so nothing was released.
+    "scan_rejected",
+    "scan_unavailable",
     "chain_mismatch",
     "hash_mismatch",
     "duplicate_message",
@@ -639,6 +676,35 @@ REFUSAL_REASONS = [
     "request_required",
     "request_limit_exceeded",
 ]
+# The refusals that close CARLOS's request row as answer_refused (the portal's request is already
+# submitted for good). An allow-list, so a reason added later leaves the request by default. Each
+# is decided at or after the request_ref step, so only once the answer is authenticated. A refusal
+# decided before the signature verified proves nothing about the patient: the portal holds every
+# open request_ref, and closing on it would let it put a false "refused" in the clinic's records.
+REFUSALS_THAT_CLOSE_THE_REQUEST = [
+    "expired",
+    "too_large",
+    "type_not_allowed",
+    "active_content",
+    "scan_rejected",
+    "scan_unavailable",
+    "chain_mismatch",
+    "hash_mismatch",
+    "request_limit_exceeded",
+]
+# Damage on the way (possibly the portal's): the provider is told so, never that the patient erred.
+REFUSALS_SHOWN_AS_TRANSIT_DAMAGE = ["chain_mismatch", "hash_mismatch"]
+
+
+def refusal_closes_the_request(reason, *, authenticated):
+    """Whether a signed refused closes CARLOS's request row. `authenticated`: the envelope's
+    signature verified against an accepted device of this recipient and the SIGNED envelope's
+    request_ref names an open request CARLOS issued for this recipient."""
+    if reason not in REFUSAL_REASONS:
+        raise ValueError(f"not a refusal reason: {reason}")
+    return authenticated and reason in REFUSALS_THAT_CLOSE_THE_REQUEST
+
+
 # Why a recall was not honoured.
 RECALL_REFUSAL_REASONS = ["recall_too_late", "recall_unknown_message"]
 ACK_STATES = ["collected", "filed", "refused", "recalled", "recall_refused"]
@@ -714,18 +780,19 @@ def check_times(created_at, expires_at, now):
     return None
 
 
-def check_request_ref(value, unsolicited):
+def check_request_ref(value, anytime):
     """A send names the upload request it answers: 22 characters of base64url, the clinic's own
-    random handle. `null` is refused (request_required) unless the clinic's capabilities say
-    `unsolicited_send` (default false; this version defines no way to turn it on)."""
+    random handle. `null` (a message without a request) is refused (request_required) unless the
+    clinic's any-time switch is on (module `mycarlos_send_anytime`, capability `anytime_send`,
+    off by default and off with no stored value)."""
     if value is None:
-        return None if unsolicited else "request_required"
+        return None if anytime else "request_required"
     if not isinstance(value, str) or not OPAQUE_REF.match(value):
         return "bad_ref"
     return None
 
 
-def check_outer(obj, working=PHASES["phase1"], now=None, unsolicited=False):
+def check_outer(obj, working=PHASES["phase1"], now=None, anytime=False):
     """None when the outer record is acceptable, else the first reason (a stable name)."""
     if not isinstance(obj, dict):
         return "not_object"
@@ -740,7 +807,7 @@ def check_outer(obj, working=PHASES["phase1"], now=None, unsolicited=False):
     for field in ("clinic_id", "recipient_id", "device_key_id", "sealed_key_kid"):
         if not id_text(obj[field]):
             return "bad_id"
-    reason = check_request_ref(obj["request_ref"], unsolicited)
+    reason = check_request_ref(obj["request_ref"], anytime)
     if reason:
         return reason
     for field in ("chain_head", "envelope_sha256"):
@@ -804,7 +871,7 @@ def check_outer(obj, working=PHASES["phase1"], now=None, unsolicited=False):
     return None
 
 
-def check_envelope(obj, working=PHASES["phase1"], unsolicited=False):
+def check_envelope(obj, working=PHASES["phase1"], anytime=False):
     """None when the (decrypted, signature-checked elsewhere) envelope is acceptable."""
     if not isinstance(obj, dict):
         return "not_object"
@@ -820,7 +887,7 @@ def check_envelope(obj, working=PHASES["phase1"], unsolicited=False):
     for field in ("clinic_id", "recipient_id", "device_key_id"):
         if not id_text(obj[field]):
             return "bad_id"
-    reason = check_request_ref(obj["request_ref"], unsolicited)
+    reason = check_request_ref(obj["request_ref"], anytime)
     if reason:
         return reason
     if obj["in_reply_to"] is not None:
@@ -946,6 +1013,10 @@ def check_ack(obj):
     allowed = REFUSAL_REASONS if obj["state"] == "refused" else RECALL_REFUSAL_REASONS
     if needs_reason and obj["reason"] not in allowed:
         return "bad_reason"
+    # A filed message says it passed the scan, a scan refusal says it failed, nothing else says
+    # anything about the scan (Q5: nothing is released unscanned).
+    if obj["scan"] != ack_scan(obj["state"], obj["reason"]):
+        return "scan_mismatch"
     for field in ("message_id",):
         if not uuid4(obj[field]):
             return "bad_id"
@@ -1118,11 +1189,24 @@ def request_state_now(row, now):
 
 
 def portal_admit(
-    outer, row, now, *, recipient_id=RECIPIENT_ID, unsolicited=False, cancelled_messages=()
+    outer,
+    row,
+    now,
+    *,
+    recipient_id=RECIPIENT_ID,
+    requested=True,
+    anytime=False,
+    cancelled_messages=(),
 ):
     """What the portal does with a create (POST /sends) for the request it names. `row` is the
-    portal's own row for that request_ref, or None. Returns one of: created, same_record,
-    request_required, request_limit, not_found.
+    portal's own row for that request_ref, or None. `requested` and `anytime` are the clinic's two
+    switches as the portal reads them (modules `mycarlos_send_requested`, default on, and
+    `mycarlos_send_anytime`, default off). Returns one of: created, same_record, request_required,
+    request_limit, not_found.
+
+    With the requested switch off, every send that names a request gets the one closed-window 404,
+    whatever the row says: the row is kept ("off never deletes") and is answerable again if the
+    switch comes back on before it expires.
 
     `not_found` is ONE answer (404, the same body) for every way a window can be shut or absent:
     no such request, another account's request, a request already used, one withdrawn, one that
@@ -1136,7 +1220,9 @@ def portal_admit(
         return "gone"
     ref = outer["request_ref"]
     if ref is None:
-        return "created" if unsolicited else "request_required"
+        return "created" if anytime else "request_required"
+    if not requested:
+        return "not_found"
     if row is None or row["recipient_id"] != recipient_id or row["request_ref"] != ref:
         return "not_found"
     state = request_state_now(row, now)
@@ -1180,23 +1266,46 @@ def portal_complete(row, message_id, now):
 
 def portal_withdraw(row, now):
     """What the portal does when CARLOS withdraws a request, under the same row lock. Returns
-    (answer, new_row): withdrawn, withdrawn_again, already_submitted or nothing_to_do (the
-    request has already run out)."""
+    (answer, new_row): withdrawn, withdrawn_again, already_submitted, already_declined (the patient
+    declined it: 200, unchanged) or nothing_to_do (the request has already run out)."""
     if row is None:
         return "not_found", row
     if row["state"] == "withdrawn":
         return "withdrawn_again", row
     if row["state"] == "submitted":
         return "already_submitted", row
+    if row["state"] == "declined":
+        return "already_declined", row
     if request_state_now(row, now) == "expired":
         return "nothing_to_do", row
     return "withdrawn", {**row, "state": "withdrawn"}
 
 
+def portal_decline(row, now, *, recipient_id=RECIPIENT_ID, requested=True):
+    """What the portal does when the patient declines a request (POST
+    /api/mycarlos/upload-requests/{request_ref}/decline, no body, no reason), under the request
+    row's lock (the same lock complete, a staff withdrawal and the expiry sweep take). Returns
+    (answer, new_row): declined (200), declined_again (200, nothing written), send_in_progress
+    (409: a send holds the reservation; the app cancels its upload first) or not_found (the one
+    closed-window 404: unknown, another account's, submitted, withdrawn, expired, or the requested
+    switch off)."""
+    if not requested or row is None or row["recipient_id"] != recipient_id:
+        return "not_found", row
+    state = request_state_now(row, now)
+    if state == "declined":
+        return "declined_again", row
+    if state == "reserved":
+        return "send_in_progress", row
+    if state != "open":
+        return "not_found", row
+    return "declined", {**row, "state": "declined", "reserved_by": None, "reserved_at": None}
+
+
 def portal_step(row, step, now):
     """One operation on a request row, for the sequence cases: ("create", message_id),
-    ("part", message_id), ("complete", message_id), ("withdraw",) or ("cancel", message_id).
-    Returns (answer, new_row). `part` refreshes the reservation like any stored part."""
+    ("part", message_id), ("complete", message_id), ("withdraw",), ("decline",) or
+    ("cancel", message_id). Returns (answer, new_row). `part` refreshes the reservation like any
+    stored part."""
     kind = step[0]
     if kind == "create":
         outer = {
@@ -1218,6 +1327,8 @@ def portal_step(row, step, now):
         return portal_complete(row, step[1], now)
     if kind == "withdraw":
         return portal_withdraw(row, now)
+    if kind == "decline":
+        return portal_decline(row, now)
     if kind == "cancel":
         if request_state_now(row, now) == "reserved" and row["reserved_by"] == step[1]:
             return "cancelled", {**row, "state": "open", "reserved_by": None, "reserved_at": None}
@@ -1317,13 +1428,21 @@ REQUEST_STATES = {
         "means": "the time ran out before any send used the window",
         "never_means": "that the patient did anything wrong",
     },
+    "declined": {
+        "by": "portal-claim",
+        "means": (
+            "the patient said they will not send anything for this request; the window is closed"
+        ),
+        "never_means": "a reason (none is asked or kept), or anything about the patient's health",
+    },
 }
 REQUEST_TRANSITIONS = {
-    "open": ["reserved", "withdrawn", "expired"],
+    "open": ["reserved", "withdrawn", "expired", "declined"],
     "reserved": ["open", "submitted", "withdrawn"],
     "submitted": [],
     "withdrawn": [],
     "expired": [],
+    "declined": [],
 }
 RULES = {
     "request_single_use": (
@@ -1333,16 +1452,52 @@ RULES = {
         "reservation, opens it again until it expires; a second patient send needs a new request"
     ),
     "request_closed_answer": (
-        "a send against a request that is unknown, another account's, used, withdrawn, expired or "
-        "reserved by another send gets one answer, 404, with the same body for all of them: the "
-        "refusal says nothing about whether the request exists"
+        "a send against a request that is unknown, another account's, used, withdrawn, expired, "
+        "declined or reserved by another send, or made while the clinic's requested switch is off, "
+        "gets one answer, 404, with the same body for all of them: the refusal says nothing about "
+        "whether the request exists"
     ),
     "request_required": (
-        "every send names a live request_ref in its outer record and, sealed, in its signed "
-        "envelope, and the two must be equal; a null request_ref is refused (request_required) "
-        "unless the clinic's capabilities say unsolicited_send, which is false by default "
-        "and which "
-        "nothing in this version turns on"
+        "a send that answers a request names its live request_ref in its outer record and, sealed, "
+        "in its signed envelope, and the two must be equal; a null request_ref is an any-time "
+        "message, accepted only while the clinic's any-time switch (mycarlos_send_anytime) is on, "
+        "which it is not by default nor with no stored value, and otherwise refused "
+        "(request_required); an any-time message lands in the shared clinic queue"
+    ),
+    "two_clinic_switches": (
+        "the clinic's two switches are independent modules: mycarlos_send_requested (default on) "
+        "and mycarlos_send_anytime (default off, also with no stored value), each under the "
+        "deployment ceiling; capabilities report them as requested_send and anytime_send. Off "
+        "never deletes: every route of the module answers as a closed window, uploads in progress "
+        "are lost at their next part or complete, a staff create is 409 module_disabled, and a "
+        "send already received still goes to the clinic, which files it only if its own record of "
+        "the switches allows it (otherwise a signed refused, request_required)"
+    ),
+    "decline": (
+        "the patient may decline an open request of their own account (no body, no reason asked "
+        "or kept): it becomes declined, final; the same decline again is 200 with nothing written; "
+        "a reserved request is 409 send_in_progress (the app cancels its upload first); anything "
+        "else, or the requested switch off, is the one closed-window 404. "
+        "Decline takes the request "
+        "row's lock like complete, a withdrawal and the expiry sweep; a withdrawal of a declined "
+        "request has nothing to do. CARLOS learns of declines and expiries through the closed-"
+        "requests job route"
+    ),
+    "refused_answer_closes_request": (
+        "the portal's request is submitted when the message completes and never reopens, so a "
+        "signed refused of an AUTHENTICATED answer (the envelope signature verified against an "
+        "accepted device of this recipient; the signed request_ref names an open request CARLOS "
+        "issued for this recipient) for an allow-listed reason closes CARLOS's request row as "
+        "answer_refused, with the reason, in the same transaction as the refusal, and the "
+        "requesting provider is told to make a new request (chain_mismatch and hash_mismatch "
+        "worded as damage on the way); every other refusal, including any decided before the "
+        "signature verified and the clinic-state reasons, leaves the request open and shows the "
+        "provider nothing; a request held submitted with no answer still expires on CARLOS's side "
+        "at its own expires_at"
+    ),
+    "no_extensions": (
+        "expires_at, max_files and max_bytes are fixed when the request is made (default 3 files "
+        "and 7 days; at most 10 files and 30 days); more time or more files is a new request"
     ),
     "complete_needs_the_window": (
         "complete succeeds only while the request is reserved by THIS message and the reservation "
@@ -1476,14 +1631,22 @@ ROUTES = [
         "GET",
         "/api/mycarlos/upload-requests",
         "device assertion; ?after&limit (at most 50)",
-        "200 the device's own requests: sealed signed object, state, expiry; 404 when not enabled",
+        "200 the device's own requests: sealed signed object, state, expiry; 404 when not enabled "
+        "or the requested switch is off",
+    ],
+    [
+        "POST",
+        "/api/mycarlos/upload-requests/{request_ref}/decline",
+        "device assertion; no body, no reason",
+        "200 declined or again; 404 (the closed-window answer); 409 send_in_progress",
     ],
     [
         "POST",
         "/internal/carlos/patients/{demographic_no}/upload-requests",
         "staff assertion, portal.upload_request.manage; body the opaque fields and the sealed "
         "request, idempotent on request_ref",
-        "201, 200 same request again, 409 different body for the same request_ref, 404, 422",
+        "201, 200 same request again, 409 request_conflict (different body for the same "
+        "request_ref), 409 module_disabled (the requested switch is off), 404, 422",
     ],
     [
         "GET",
@@ -1527,6 +1690,13 @@ ROUTES = [
         "job upload-sync, portal.upload_request.collect; lease token or recall",
         "200, 409 lease_expired or conflict, 404",
     ],
+    [
+        "POST",
+        "/internal/carlos/mycarlos/upload-requests/closed",
+        "job upload-sync, portal.upload_request.collect; body {after, limit}",
+        "200 requests that closed without a send (declined or expired), oldest first, each "
+        "request_ref, state and time",
+    ],
 ]
 
 IDEMPOTENCY = [
@@ -1551,13 +1721,19 @@ IDEMPOTENCY = [
     ],
     [
         "create",
-        "a request_ref that is unknown, another account's, used, withdrawn, expired or reserved "
-        "by another send",
+        "a request_ref that is unknown, another account's, used, withdrawn, expired, declined or "
+        "reserved by another send, or any request_ref while the requested switch is off",
         404,
         "the same answer and body for all of them: "
         "it says nothing about whether the request exists",
     ],
-    ["create", "request_ref null while unsolicited_send is false", 422, "request_required"],
+    ["create", "request_ref null while the any-time switch is off", 422, "request_required"],
+    [
+        "create",
+        "request_ref null while the any-time switch is on",
+        201,
+        "created; it lands in the shared clinic queue",
+    ],
     [
         "create",
         "more files, or more sealed bytes, than the live request allows",
@@ -1632,9 +1808,23 @@ IDEMPOTENCY = [
     ],
     [
         "CARLOS filing",
-        "a request already answered by another message, or withdrawn",
+        "a request already answered by another message, withdrawn or declined",
         "n/a",
         "a signed refused, reason request_closed; nothing is filed",
+    ],
+    [
+        "CARLOS filing",
+        "an authenticated answer to an open request it issued for this recipient, refused for an "
+        "allow-listed reason",
+        "n/a",
+        "the signed refused, and CARLOS's request row closed as answer_refused with the reason, in "
+        "one transaction; the portal's request stays submitted; a new send needs a new request",
+    ],
+    [
+        "CARLOS filing",
+        "a message naming an open request, refused bad_signature (before its signature verified)",
+        "n/a",
+        "the signed refused; CARLOS's request row stays open and the provider is shown nothing",
     ],
     [
         "request create (CARLOS staff)",
@@ -1659,9 +1849,29 @@ IDEMPOTENCY = [
     ],
     [
         "request withdraw",
-        "a request that has already run out",
+        "a request that has already run out, or that the patient declined",
         200,
         "nothing to withdraw; unchanged",
+    ],
+    [
+        "request create (staff)",
+        "while the clinic's requested switch is off",
+        409,
+        "module_disabled; nothing stored, CARLOS says so in a plain sentence",
+    ],
+    ["decline (device)", "an open request of the device's own account", 200, "declined"],
+    ["decline (device)", "the same request again, already declined", 200, "nothing written"],
+    [
+        "decline (device)",
+        "a request reserved by a send",
+        409,
+        "send_in_progress; unchanged, the app cancels its upload first",
+    ],
+    [
+        "decline (device)",
+        "unknown, another account's, closed in any other way, or the requested switch off",
+        404,
+        "the one closed-window answer",
     ],
 ]
 
@@ -1680,16 +1890,53 @@ CAPABILITIES = {
         "inbox_key_statement",
         "retention_days",
         "notice",
-        "unsolicited_send",
-        "upload_requests",
+        "requested_send",
+        "anytime_send",
     ],
-    "defaults": {"unsolicited_send": False, "upload_requests": True},
+    "defaults": {"requested_send": True, "anytime_send": False},
     "note": (
-        "unsolicited_send false (the default, and the only value this version lets a component "
-        "turn on) means every send must answer a live upload request; true is reserved for a "
-        "later, separately approved decision. upload_requests tells the app the clinic issues "
-        "requests; an app that finds neither a request nor unsolicited_send offers no Send"
+        "the clinic's two switches (Q13). requested_send (module mycarlos_send_requested, true by "
+        "default): the clinic issues upload requests and accepts their answers, so the app offers "
+        "Send against a live request. anytime_send (module mycarlos_send_anytime, false by default "
+        "and with no stored value): the app also offers a new message without a request. With both "
+        "false the app offers nothing and says the clinic is not accepting messages"
     ),
+}
+
+# The clinic's two switches, as portal modules (carlos-portal #96: the deployment ceiling AND the
+# clinic's switch give the effective state). `default` is the clinic's switch with no stored value.
+MODULES = {
+    "mycarlos_send_requested": {
+        "capability": "requested_send",
+        "default": True,
+        "plain_words": "Patients may answer the clinic's upload requests",
+        "when_off": (
+            "staff create is 409 module_disabled; every send naming a request, and every decline, "
+            "is the one closed-window 404; rows are kept and expire on their own schedule"
+        ),
+    },
+    "mycarlos_send_anytime": {
+        "capability": "anytime_send",
+        "default": False,
+        "plain_words": "Patients may send at any time",
+        "when_off": "a send without a request is 422 request_required",
+    },
+}
+
+# Virus scanning (Q5: required), kept by CARLOS per message and per file, in quarantine. Only
+# `clean` releases anything; `pending_scan` and `scanner_unavailable` are never signed (the patient
+# sees `collected`). Placement (clinic side, ClamAV) is Proposed, Ben to confirm.
+SCAN_STATES = {
+    "pending_scan": {"patient_sees": "collected", "final": False},
+    "scanner_unavailable": {"patient_sees": "collected", "final": False},
+    "clean": {"patient_sees": "filed may follow", "final": True},
+    "rejected": {"patient_sees": "refused, scan_rejected", "final": True},
+}
+SCAN_TRANSITIONS = {
+    "pending_scan": ["clean", "rejected", "scanner_unavailable"],
+    "scanner_unavailable": ["pending_scan"],
+    "clean": [],
+    "rejected": [],
 }
 
 PORTAL_LEARNS = [
@@ -1699,7 +1946,8 @@ PORTAL_LEARNS = [
     "the total size, and when each part arrived",
     "the state, and the clinic's signed acknowledgements it relays",
     "for an upload request: its opaque request_ref, the account, when it was made and expires, the "
-    "most files and bytes it allows, and its state (open, reserved, submitted, withdrawn, expired)",
+    "most files and bytes it allows, and its state (open, reserved, submitted, withdrawn, expired, "
+    "declined)",
 ]
 PORTAL_DOES_NOT_LEARN = [
     "the text, the names, the types or the content of anything",
@@ -1890,16 +2138,16 @@ def build():
     # --- outer record cases.
     outer_cases = []
 
-    def outer_case(name, mutate, now=None, unsolicited=False):
+    def outer_case(name, mutate, now=None, anytime=False):
         value = json.loads(outer_bytes)
         mutate(value)
         outer_cases.append(
             {
                 "name": name,
                 "now": now,
-                "unsolicited": unsolicited,
+                "anytime": anytime,
                 "object": value,
-                "expect": check_outer(value, now=now, unsolicited=unsolicited) or "accept",
+                "expect": check_outer(value, now=now, anytime=anytime) or "accept",
             }
         )
 
@@ -1907,11 +2155,13 @@ def build():
     outer_case("with a clock inside its lifetime", lambda o: None, now=CREATED_AT + 60)
     outer_case("an unknown field", lambda o: o.update(extra=1))
     outer_case("a missing field", lambda o: o.pop("sealed_key"))
-    outer_case("no request_ref while unsolicited_send is off", lambda o: o.update(request_ref=None))
     outer_case(
-        "no request_ref while unsolicited_send is on (reserved, not enabled by this version)",
+        "no request_ref while the any-time switch is off", lambda o: o.update(request_ref=None)
+    )
+    outer_case(
+        "no request_ref while the any-time switch is on",
         lambda o: o.update(request_ref=None),
-        unsolicited=True,
+        anytime=True,
     )
     outer_case("request_ref missing altogether", lambda o: o.pop("request_ref"))
     outer_case("request_ref of 21 characters", lambda o: o.update(request_ref=REQUEST_REF[:-1]))
@@ -2007,7 +2257,7 @@ def build():
     # --- envelope cases.
     envelope_cases = []
 
-    def envelope_case(name, mutate, working=PHASES["phase1"], unsolicited=False):
+    def envelope_case(name, mutate, working=PHASES["phase1"], anytime=False):
         value = json.loads(envelope_bytes)
         mutate(value)
         envelope_cases.append(
@@ -2015,19 +2265,19 @@ def build():
                 "name": name,
                 "object": value,
                 "phase": "phase2_video" if working is PHASES["phase2_video"] else "phase1",
-                "unsolicited": unsolicited,
-                "expect": check_envelope(value, working, unsolicited) or "accept",
+                "anytime": anytime,
+                "expect": check_envelope(value, working, anytime) or "accept",
             }
         )
 
     envelope_case("exactly as built", lambda e: None)
     envelope_case(
-        "no request_ref while unsolicited_send is off", lambda e: e.update(request_ref=None)
+        "no request_ref while the any-time switch is off", lambda e: e.update(request_ref=None)
     )
     envelope_case(
-        "no request_ref while unsolicited_send is on (reserved)",
+        "no request_ref while the any-time switch is on",
         lambda e: e.update(request_ref=None),
-        unsolicited=True,
+        anytime=True,
     )
     envelope_case("request_ref of the wrong shape", lambda e: e.update(request_ref="short"))
     envelope_case("an unknown field", lambda e: e.update(sender_name="FAKE Person"))
@@ -2192,12 +2442,38 @@ def build():
         ),
         ("refused: key revoked", ack_object("refused", "key_revoked", head=head.hex())),
         ("refused without a reason", ack_object("refused", None, head=head.hex())),
-        ("filed with a reason", ack_object("filed", "scan_failed", head=head.hex())),
+        ("filed with a reason", ack_object("filed", "scan_rejected", head=head.hex())),
         ("an unknown reason", ack_object("refused", "because", head=head.hex())),
+        ("the retired reason scan_failed", ack_object("refused", "scan_failed", head=head.hex())),
         ("a recall reason on a refusal", ack_object("refused", "recall_too_late", head=head.hex())),
         (
             "a refusal reason on a recall refusal",
-            ack_object("recall_refused", "scan_failed", head=head.hex()),
+            ack_object("recall_refused", "scan_rejected", head=head.hex()),
+        ),
+        # The scan field (Q5): filed says clean, a scan_rejected refusal says rejected, every other
+        # acknowledgement says null. pending_scan and scanner_unavailable are never signed.
+        (
+            "refused: the scanner found something",
+            ack_object("refused", "scan_rejected", head=head.hex()),
+        ),
+        (
+            "refused: the scanner stayed down until the message expired",
+            ack_object("refused", "scan_unavailable", head=head.hex()),
+        ),
+        ("filed without a scan", ack_object("filed", head=head.hex(), scan=None)),
+        ("collected claiming clean", ack_object("collected", head=head.hex(), scan="clean")),
+        (
+            "a scan_rejected refusal claiming clean",
+            ack_object("refused", "scan_rejected", head=head.hex(), scan="clean"),
+        ),
+        (
+            "a scan_unavailable refusal claiming rejected",
+            ack_object("refused", "scan_unavailable", head=head.hex(), scan="rejected"),
+        ),
+        ("a scan of an unknown word", ack_object("filed", head=head.hex(), scan="pending_scan")),
+        (
+            "an acknowledgement without the scan field",
+            {k: v for k, v in ack_object("filed", head=head.hex()).items() if k != "scan"},
         ),
         ("a state that means read", ack_object("read", head=head.hex())),
         ("a ref with spaces", ack_object("filed", ref="a b" + "c" * 19, head=head.hex())),
@@ -2366,7 +2642,16 @@ def build():
     admit_now = CREATED_AT + 60
     admission_cases = []
 
-    def admission_case(name, row, *, unsolicited=False, mutate=None, at=admit_now, cancelled=False):
+    def admission_case(
+        name,
+        row,
+        *,
+        requested=True,
+        anytime=False,
+        mutate=None,
+        at=admit_now,
+        cancelled=False,
+    ):
         value = json.loads(outer_bytes)
         if mutate:
             mutate(value)
@@ -2375,12 +2660,18 @@ def build():
             {
                 "name": name,
                 "now": at,
-                "unsolicited": unsolicited,
+                "requested": requested,
+                "anytime": anytime,
                 "message_cancelled": cancelled,
                 "row": row,
                 "request_ref": value["request_ref"],
                 "expect": portal_admit(
-                    value, row, at, unsolicited=unsolicited, cancelled_messages=gone
+                    value,
+                    row,
+                    at,
+                    requested=requested,
+                    anytime=anytime,
+                    cancelled_messages=gone,
                 ),
             }
         )
@@ -2421,16 +2712,40 @@ def build():
     )
     admission_case("a request that allows one file when the send has two", request_row(max_files=1))
     admission_case("a request that allows fewer bytes than the files", request_row(max_bytes=1000))
+    admission_case("a request the patient declined", request_row(state="declined"))
     admission_case(
-        "no request_ref while unsolicited_send is off",
+        "an open request while the clinic's requested switch is off",
+        request_row(),
+        requested=False,
+    )
+    admission_case(
+        "the same send retried while the requested switch is off, its reservation still held",
+        request_row(reserved_by=MESSAGE_ID, **reserved_recently),
+        requested=False,
+    )
+    admission_case(
+        "no request_ref while the any-time switch is off",
         request_row(),
         mutate=lambda o: o.update(request_ref=None),
     )
     admission_case(
-        "no request_ref while unsolicited_send is on (reserved)",
+        "no request_ref while the any-time switch is on",
         request_row(),
-        unsolicited=True,
+        anytime=True,
         mutate=lambda o: o.update(request_ref=None),
+    )
+    admission_case(
+        "no request_ref while the any-time switch is on and the requested switch off",
+        request_row(),
+        requested=False,
+        anytime=True,
+        mutate=lambda o: o.update(request_ref=None),
+    )
+    admission_case(
+        "a live request named while only the any-time switch is on",
+        request_row(),
+        requested=False,
+        anytime=True,
     )
     admission_case(
         "a create retried for a message the portal cancelled after a lost window, request open",
@@ -2519,7 +2834,45 @@ def build():
         request_row(state="submitted", reserved_by=MESSAGE_ID, reserved_at=admit_now - 600),
     )
     withdraw_case("a request that has run out", request_row(expires_at=admit_now - 1))
+    withdraw_case("a request the patient declined", request_row(state="declined"))
     withdraw_case("no such request", None)
+
+    # --- decline cases (the patient, under the same lock).
+    decline_cases = []
+
+    def decline_case(name, row, at=admit_now, requested=True):
+        answer, after = portal_decline(row, at, requested=requested)
+        decline_cases.append(
+            {
+                "name": name,
+                "now": at,
+                "requested": requested,
+                "row": row,
+                "expect": answer,
+                "request_state_after": None if after is None else after["state"],
+            }
+        )
+
+    decline_case("an open request", request_row())
+    decline_case("a request already declined", request_row(state="declined"))
+    decline_case(
+        "a request reserved by a send", request_row(reserved_by=MESSAGE_ID, **reserved_recently)
+    )
+    decline_case(
+        "a reservation idle for more than an hour (the request is open again)",
+        request_row(state="reserved", reserved_by=MESSAGE_ID, reserved_at=admit_now - 3601),
+    )
+    decline_case(
+        "a request already submitted",
+        request_row(state="submitted", reserved_by=MESSAGE_ID, reserved_at=admit_now - 600),
+    )
+    decline_case("a withdrawn request", request_row(state="withdrawn"))
+    decline_case("a request that has run out", request_row(expires_at=admit_now - 1))
+    decline_case("another account's request", request_row(recipient_id="other-recipient"))
+    decline_case("no such request", None)
+    decline_case(
+        "an open request while the requested switch is off", request_row(), requested=False
+    )
 
     # --- sequences: the portal's answers when operations race for one window. Each sequence is
     # applied one operation at a time (the request row's lock makes them a total order).
@@ -2578,6 +2931,18 @@ def build():
         "a second complete after the first is unchanged",
         [("create", a), ("complete", a), ("complete", a), ("create", b)],
     )
+    sequence_case(
+        "a decline while a send uploads is refused; the app cancels, then declines",
+        [("create", a), ("decline",), ("cancel", a), ("decline",), ("create", b)],
+    )
+    sequence_case(
+        "a decline closes the window: a later create and the staff withdrawal find it closed",
+        [("decline",), ("create", a), ("withdraw",), ("decline",)],
+    )
+    sequence_case(
+        "complete wins the lock, then the decline",
+        [("create", a), ("complete", a), ("decline",)],
+    )
     answers = {
         "created": [201, {"state": "queued"}],
         "same_record": [200, {"state": "queued"}],
@@ -2593,6 +2958,11 @@ def build():
         "withdrawn_again": [200, {"state": "withdrawn"}],
         "already_submitted": [409, {"code": "already_submitted"}],
         "nothing_to_do": [200, {"state": "expired"}],
+        "already_declined": [200, {"state": "declined"}],
+        # decline (the patient)
+        "declined": [200, {"state": "declined"}],
+        "declined_again": [200, {"state": "declined"}],
+        "send_in_progress": [409, {"code": "send_in_progress"}],
     }
 
     # --- the signing inputs: exactly the bytes a signature covers.
@@ -2675,6 +3045,8 @@ def build():
         "limits": LIMITS,
         "phases": PHASES,
         "refusal_reasons": REFUSAL_REASONS,
+        "refusals_that_close_the_request": REFUSALS_THAT_CLOSE_THE_REQUEST,
+        "refusals_shown_as_transit_damage": REFUSALS_SHOWN_AS_TRANSIT_DAMAGE,
         "recall_refusal_reasons": RECALL_REFUSAL_REASONS,
         "ack_states": ACK_STATES,
         "identifiers": {
@@ -2803,7 +3175,7 @@ def build():
                 "signing_input": encoded(ack_input),
             },
             "filed": encoded(canonical(ack_object("filed", head=head.hex()))),
-            "refused": encoded(canonical(ack_object("refused", "scan_failed", head=head.hex()))),
+            "refused": encoded(canonical(ack_object("refused", "scan_rejected", head=head.hex()))),
             "recalled": encoded(canonical(ack_object("recalled", head=head.hex()))),
             "recall_refused": encoded(
                 canonical(ack_object("recall_refused", "recall_too_late", head=head.hex()))
@@ -2835,12 +3207,16 @@ def build():
             "portal_fields": PORTAL_REQUEST_FIELDS,
         },
         "capabilities": CAPABILITIES,
+        "modules": MODULES,
+        "scan_states": SCAN_STATES,
+        "scan_transitions": SCAN_TRANSITIONS,
         "admission_answers": answers,
         "compact_cases": compact_cases,
         "request_cases": request_cases,
         "admission_cases": admission_cases,
         "complete_cases": complete_cases,
         "withdraw_cases": withdraw_cases,
+        "decline_cases": decline_cases,
         "sequence_cases": sequence_cases,
         "outer_cases": outer_cases,
         "envelope_cases": envelope_cases,

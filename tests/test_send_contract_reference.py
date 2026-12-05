@@ -50,13 +50,11 @@ def test_the_fixture_is_exactly_what_the_generator_makes():
 
 def test_every_listed_case_gives_its_expected_answer_from_the_reference_validators():
     for item in FIXTURE["outer_cases"]:
-        result = reference.check_outer(
-            item["object"], now=item["now"], unsolicited=item["unsolicited"]
-        )
+        result = reference.check_outer(item["object"], now=item["now"], anytime=item["anytime"])
         assert (result or "accept") == item["expect"], item["name"]
     for item in FIXTURE["envelope_cases"]:
         working = reference.PHASES[item["phase"]]
-        result = reference.check_envelope(item["object"], working, item["unsolicited"])
+        result = reference.check_envelope(item["object"], working, item["anytime"])
         assert (result or "accept") == item["expect"], item["name"]
     for item in FIXTURE["request_cases"]:
         result = reference.check_request(item["object"], item["now"])
@@ -69,7 +67,8 @@ def test_every_listed_case_gives_its_expected_answer_from_the_reference_validato
             value,
             item["row"],
             item["now"],
-            unsolicited=item["unsolicited"],
+            requested=item["requested"],
+            anytime=item["anytime"],
             cancelled_messages=gone,
         )
         assert result == item["expect"], item["name"]
@@ -101,14 +100,14 @@ def test_exactly_these_cases_are_accepted_and_every_other_is_refused_with_a_reas
         "exactly as built",
         "with a clock inside its lifetime",
         "created_at ahead of the clock within the skew",
-        "no request_ref while unsolicited_send is on (reserved, not enabled by this version)",
+        "no request_ref while the any-time switch is on",
     }
     assert accepted(FIXTURE["envelope_cases"]) == {
         "exactly as built",
         "a line feed in the body is allowed",
         "text and no attachment",
         "video in phase 2",
-        "no request_ref while unsolicited_send is on (reserved)",
+        "no request_ref while the any-time switch is on",
     }
     assert accepted(FIXTURE["request_cases"]) == {
         "as built",
@@ -123,6 +122,8 @@ def test_exactly_these_cases_are_accepted_and_every_other_is_refused_with_a_reas
         "refused: key revoked",
         "recalled",
         "recall refused with a reason",
+        "refused: the scanner found something",
+        "refused: the scanner stayed down until the message expired",
     }
     assert accepted(FIXTURE["recall_cases"]) == {"as built"}
     assert accepted(FIXTURE["inbox_key_cases"]) == {
@@ -391,6 +392,10 @@ def test_a_closed_window_gives_one_answer_that_says_nothing_about_the_request():
         "a reservation idle for exactly an hour still holds",
         "a withdrawn request",
         "an open request past its time",
+        "a request the patient declined",
+        "an open request while the clinic's requested switch is off",
+        "the same send retried while the requested switch is off, its reservation still held",
+        "a live request named while only the any-time switch is on",
     ]
     for name in closed:
         assert cases[name]["expect"] == "not_found", name
@@ -404,7 +409,7 @@ def test_a_closed_window_gives_one_answer_that_says_nothing_about_the_request():
     assert (
         cases["a request that allows one file when the send has two"]["expect"] == "request_limit"
     )
-    assert cases["no request_ref while unsolicited_send is off"]["expect"] == "request_required"
+    assert cases["no request_ref while the any-time switch is off"]["expect"] == "request_required"
 
 
 def test_the_window_is_for_exactly_one_send_and_a_retry_is_not_a_second_window():
@@ -426,8 +431,10 @@ def test_the_window_is_for_exactly_one_send_and_a_retry_is_not_a_second_window()
     assert set(states) == set(transitions)
     for source, targets in transitions.items():
         assert set(targets) <= set(states), source
-    for final in ("submitted", "withdrawn", "expired"):
+    for final in ("submitted", "withdrawn", "expired", "declined"):
         assert transitions[final] == [], final
+    # Only an open request can be declined (a reserved one is cancelled by its app first).
+    assert [s for s, t in transitions.items() if "declined" in t] == ["open"]
     # Only an open request can be reserved, only a reservation can be submitted, none reopens.
     assert [s for s, t in transitions.items() if "reserved" in t] == ["open"]
     assert [s for s, t in transitions.items() if "submitted" in t] == ["reserved"]
@@ -437,15 +444,31 @@ def test_the_window_is_for_exactly_one_send_and_a_retry_is_not_a_second_window()
     assert not {"read", "seen", "reviewed"} & set(states)
 
 
-def test_unsolicited_sending_is_off_by_default_and_every_send_names_its_request():
+def test_two_clinic_switches_answering_requests_on_and_sending_any_time_off_by_default():
     caps = FIXTURE["capabilities"]
-    assert caps["defaults"]["unsolicited_send"] is False
-    assert {"unsolicited_send", "upload_requests"} <= set(caps["fields"])
-    assert "unsolicited_send" in DOC and "defaults to false" in DOC
+    assert caps["defaults"] == {"requested_send": True, "anytime_send": False}
+    assert {"requested_send", "anytime_send"} <= set(caps["fields"])
+    assert "unsolicited_send" not in caps["fields"]
+    assert DOC.count("unsolicited_send") == 1  # only the revision note that retires it
+    modules = FIXTURE["modules"]
+    assert set(modules) == {"mycarlos_send_requested", "mycarlos_send_anytime"}
+    assert modules["mycarlos_send_requested"]["default"] is True
+    assert modules["mycarlos_send_anytime"]["default"] is False
+    for key, module in modules.items():
+        assert f"`{key}`" in DOC and module["capability"] in caps["fields"], key
+        assert module["plain_words"] in DOC, key
+    assert "off with no stored value" in DOC and "409 module_disabled" in DOC
     for key in ("outer_cases", "envelope_cases"):
         by_name = {case["name"]: case for case in FIXTURE[key]}
-        off = by_name["no request_ref while unsolicited_send is off"]
-        assert off["expect"] == "request_required" and off["unsolicited"] is False
+        off = by_name["no request_ref while the any-time switch is off"]
+        assert off["expect"] == "request_required" and off["anytime"] is False
+        on = by_name["no request_ref while the any-time switch is on"]
+        assert on["expect"] == "accept" and on["anytime"] is True
+    cases = admissions()
+    assert cases["no request_ref while the any-time switch is on"]["expect"] == "created"
+    # The switches are independent: any time on, requested off still admits a message without one.
+    both = "no request_ref while the any-time switch is on and the requested switch off"
+    assert cases[both]["expect"] == "created"
     outer = FIXTURE["end_to_end"]["outer"]
     envelope = FIXTURE["end_to_end"]["envelope"]
     assert outer["request_ref"] == envelope["request_ref"] == FIXTURE["identifiers"]["request_ref"]
@@ -482,13 +505,22 @@ def test_the_document_names_the_request_window_its_job_key_its_permission_and_it
         "`portal.upload_request.manage`",
         "`_portal.upload_request`",
         "Proposed, Ben to confirm",
-        "request-only first",
+        "the request-only window",
+        "two independent clinic switches",
         "requesting provider's inbox",
         "one answer, 404, with the",
         "`request_ref`",
     ):
         assert line in DOC, line
-    assert DOC.count("Proposed, Ben to confirm") >= 3  # Q5 (scanner), Q13 and Q14
+    # Decided 4 Dec 2026: Q5, Q13, Q14 and Q15. Still open: where the scanner runs and the gateway
+    # preset (each named once where it is described), plus the status line and its summary.
+    for still_open in (
+        "**Where it runs (Proposed, Ben to confirm).**",
+        "**Gateway preset (Proposed, Ben to confirm):**",
+    ):
+        assert still_open in DOC, still_open
+    for decided in ("Q5", "Q13", "Q14", "Q15"):
+        assert f"| {decided} |" in DOC and "Decided (Ben, 4 Dec 2026)" in DOC, decided
     for reason in (
         "no_such_request",
         "request_closed",
@@ -501,8 +533,16 @@ def test_the_document_names_the_request_window_its_job_key_its_permission_and_it
     routes = {(method, path): auth for method, path, auth, _ in FIXTURE["routes"]}
     collect = [a for (m, p), a in routes.items() if p.startswith("/internal/carlos/mycarlos/sends")]
     assert collect and all("job upload-sync, portal.upload_request.collect" in a for a in collect)
-    staff = [a for (m, p), a in routes.items() if "/upload-requests" in p and "internal" in p]
+    staff = [
+        a
+        for (m, p), a in routes.items()
+        if "/upload-requests" in p and p.startswith("/internal/carlos/") and "/mycarlos/" not in p
+    ]
     assert len(staff) == 3 and all("portal.upload_request.manage" in a for a in staff)
+    # The job learns of requests closed without a send (declined, expired) with the collect key.
+    closed = routes[("POST", "/internal/carlos/mycarlos/upload-requests/closed")]
+    assert "job upload-sync, portal.upload_request.collect" in closed
+    assert ("POST", "/api/mycarlos/upload-requests/{request_ref}/decline") in routes
 
 
 def test_every_request_rule_is_pinned_in_the_fixture_and_the_document_agrees_with_it():
@@ -533,6 +573,14 @@ def test_complete_and_withdraw_follow_the_reference_and_a_lost_window_is_the_clo
     for case in FIXTURE["withdraw_cases"]:
         answer, _after = reference.portal_withdraw(case["row"], case["now"])
         assert answer == case["expect"], case["name"]
+    for case in FIXTURE["decline_cases"]:
+        answer, after = reference.portal_decline(
+            case["row"], case["now"], requested=case["requested"]
+        )
+        assert answer == case["expect"], case["name"]
+        assert (None if after is None else after["state"]) == case["request_state_after"], case[
+            "name"
+        ]
     answers = FIXTURE["admission_answers"]
     # A lost window on complete is the SAME answer and body as any closed window on create.
     assert answers["window_lost"] == answers["not_found"] == [404, {"code": "not_found"}]
@@ -584,6 +632,7 @@ def test_there_are_never_two_completed_sends_for_one_window_in_any_order_of_even
         ("complete", reference.OTHER_MESSAGE_ID),
         ("cancel", reference.MESSAGE_ID),
         ("withdraw",),
+        ("decline",),
         ("tick", 3601),
     ]
     start = {
@@ -609,12 +658,174 @@ def test_there_are_never_two_completed_sends_for_one_window_in_any_order_of_even
                 answer, row = reference.portal_step(row, step, clock)
                 if step[0] == "withdraw" and answer == "withdrawn":
                     withdrawn_before = True
+                if step[0] == "decline" and answer == "declined":
+                    # A window is declined only while nothing has completed against it.
+                    assert not completed, sequence
+                    withdrawn_before = True
                 if step[0] == "complete" and answer == "received":
                     completed.add(step[1])
-                    # A window the clinic withdrew first is never completed afterwards.
+                    # A window the clinic withdrew, or the patient declined, first is never
+                    # completed afterwards.
                     assert not withdrawn_before, sequence
             assert len(completed) <= 1, sequence
             if completed:
                 assert row["state"] == "submitted" and row["reserved_by"] in completed, sequence
             checked += 1
     assert checked == sum(len(steps) ** n for n in range(1, 6))  # every order up to five events
+
+
+def test_the_patient_may_decline_an_open_request_and_nothing_else():
+    by_name = {case["name"]: case for case in FIXTURE["decline_cases"]}
+    assert by_name["an open request"]["expect"] == "declined"
+    assert by_name["an open request"]["request_state_after"] == "declined"
+    assert by_name["a request already declined"]["expect"] == "declined_again"
+    assert by_name["a request reserved by a send"]["expect"] == "send_in_progress"
+    assert by_name["a request reserved by a send"]["request_state_after"] == "reserved"
+    assert (
+        by_name["a reservation idle for more than an hour (the request is open again)"]["expect"]
+        == "declined"
+    )
+    for name in (
+        "a request already submitted",
+        "a withdrawn request",
+        "a request that has run out",
+        "another account's request",
+        "no such request",
+        "an open request while the requested switch is off",
+    ):
+        assert by_name[name]["expect"] == "not_found", name
+    answers = FIXTURE["admission_answers"]
+    # A closed request answers a decline exactly as it answers a create: one 404, one body.
+    assert answers["not_found"] == [404, {"code": "not_found"}]
+    assert answers["send_in_progress"] == [409, {"code": "send_in_progress"}]
+    assert answers["declined"] == answers["declined_again"] == [200, {"state": "declined"}]
+    # A staff withdrawal of a declined request has nothing to do and changes nothing.
+    withdrawals = {case["name"]: case for case in FIXTURE["withdraw_cases"]}
+    declined = withdrawals["a request the patient declined"]
+    assert (
+        declined["expect"] == "already_declined" and declined["request_state_after"] == "declined"
+    )
+    assert FIXTURE["rules"]["decline"] and "/decline" in DOC and "`send_in_progress`" in DOC
+    assert "upload-requests/closed" in DOC
+
+
+def test_the_virus_scan_is_required_and_only_clean_files_are_released():
+    states, transitions = FIXTURE["scan_states"], FIXTURE["scan_transitions"]
+    assert (
+        set(states)
+        == set(transitions)
+        == {
+            "pending_scan",
+            "scanner_unavailable",
+            "clean",
+            "rejected",
+        }
+    )
+    assert transitions["clean"] == transitions["rejected"] == []
+    assert [s for s, t in transitions.items() if "clean" in t] == ["pending_scan"]
+    for state in ("pending_scan", "scanner_unavailable"):
+        assert states[state]["patient_sees"] == "collected", state
+    assert "scan_failed" not in FIXTURE["refusal_reasons"]
+    for reason in ("scan_rejected", "scan_unavailable"):
+        assert reason in FIXTURE["refusal_reasons"] and f"`{reason}`" in DOC, reason
+    assert "scan" in reference.ACK_FIELDS
+    by_name = {case["name"]: case for case in FIXTURE["ack_cases"]}
+    for name in (
+        "filed without a scan",
+        "collected claiming clean",
+        "a scan_rejected refusal claiming clean",
+        "a scan_unavailable refusal claiming rejected",
+        "a scan of an unknown word",
+    ):
+        assert by_name[name]["expect"] == "scan_mismatch", name
+    assert by_name["the retired reason scan_failed"]["expect"] == "bad_reason"
+    assert (
+        by_name["an acknowledgement without the scan field"]["expect"] == "unknown_or_missing_field"
+    )
+    assert "Required means fail closed" in DOC and "ClamAV" in DOC
+
+
+def test_a_refused_answer_closes_the_request_on_both_sides():
+    # The portal's request is submitted at complete and never reopens: a refused answer must not
+    # leave CARLOS's request looking open to the requesting provider.
+    # Only an AUTHENTICATED answer may close it: the portal holds every open request_ref, so a
+    # refusal decided before the signature verified must never tell the provider anything.
+    close = FIXTURE["refusals_that_close_the_request"]
+    assert close == [
+        "expired",
+        "too_large",
+        "type_not_allowed",
+        "active_content",
+        "scan_rejected",
+        "scan_unavailable",
+        "chain_mismatch",
+        "hash_mismatch",
+        "request_limit_exceeded",
+    ]
+    assert set(close) <= set(FIXTURE["refusal_reasons"])
+    damage = FIXTURE["refusals_shown_as_transit_damage"]
+    assert damage == ["chain_mismatch", "hash_mismatch"] and set(damage) <= set(close)
+    for reason in FIXTURE["refusal_reasons"]:
+        assert reference.refusal_closes_the_request(reason, authenticated=True) is (
+            reason in close
+        ), reason
+        assert not reference.refusal_closes_the_request(reason, authenticated=False), reason
+    # Decided before the signature verified, or about the clinic's own state: never closes.
+    for reason in (
+        "unsupported_version",
+        "bad_signature",
+        "device_not_accepted",
+        "key_revoked",
+        "clinic_mismatch",
+        "owner_group_missing",
+        "not_enabled",
+        "no_such_request",
+        "request_closed",
+        "duplicate_message",
+        "request_required",
+    ):
+        assert not reference.refusal_closes_the_request(reason, authenticated=True), reason
+    by_situation = {row[1]: row[3] for row in FIXTURE["idempotency"] if row[0] == "CARLOS filing"}
+    stays = by_situation[
+        "a message naming an open request, refused bad_signature (before its signature verified)"
+    ]
+    assert "stays open" in stays and "shown nothing" in stays
+    try:
+        reference.refusal_closes_the_request("recall_too_late", authenticated=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a recall refusal is not a refusal of a message")
+    assert "answer_refused" in FIXTURE["rules"]["refused_answer_closes_request"]
+    assert "A refused answer closes the request on both sides" in DOC
+    assert "`answer_refused`" in DOC and "only for an\n   authenticated answer" in DOC
+    assert "AUTHENTICATED" in FIXTURE["rules"]["refused_answer_closes_request"]
+    # The scan's waiting rule no longer promises the patient may simply send again.
+    assert "deletes the quarantine copy, and the patient may send again" not in DOC
+
+
+def test_a_request_has_small_fixed_defaults_and_is_never_extended():
+    limits = FIXTURE["limits"]
+    assert limits["request_max_files_default"] == 3
+    assert limits["request_lifetime_default_seconds"] == 7 * 24 * 3600
+    assert limits["request_lifetime_default_seconds"] <= limits["request_lifetime_max_seconds"]
+    assert FIXTURE["rules"]["no_extensions"] and "No extensions" in DOC
+
+
+def test_canonical_orders_keys_by_utf16_code_unit_as_rfc_8785_does():
+    # Characters by code point, so the source holds no escapes or invisible characters.
+    euro, hebrew, smile, o_umlaut = chr(0x20AC), chr(0xFB33), chr(0x1F600), chr(0xF6)
+    private, astral = chr(0xE000), chr(0x10000)
+    # RFC 8785 section 3.2.3's own example: U+1F600 (D83D DE00) sorts before U+FB33 by UTF-16
+    # code unit, though after it by code point.
+    keys = [euro, chr(0x0D), hebrew, "1", smile, chr(0x80), o_umlaut]
+    value = {key: index for index, key in enumerate(keys)}
+    expected = [chr(0x0D), "1", chr(0x80), o_umlaut, euro, smile, hebrew]
+    assert list(json.loads(reference.canonical(value))) == expected
+    # The same rule in nested objects: U+10000 (D800 DC00) before U+E000.
+    nested = {"b": {private: 2, astral: 1}, "a": [{private: None, astral: None}]}
+    text = '{"a":[{"A":null,"P":null}],"b":{"A":1,"P":2}}'
+    assert reference.canonical(nested) == text.replace("A", astral).replace("P", private).encode()
+    # Code point order (json.dumps sort_keys) gets these wrong, so the test pins the fix.
+    by_code_point = json.dumps(nested, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert by_code_point.encode() != reference.canonical(nested)
