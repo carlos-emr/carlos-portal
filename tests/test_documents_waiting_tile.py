@@ -25,6 +25,7 @@ from itertools import count
 import pytest
 from fastapi.testclient import TestClient
 
+import carlos_patient_portal.main as main_module
 from carlos_patient_portal.i18n import (
     LOCALE_COOKIE_NAME,
     SUPPORTED_LOCALES,
@@ -275,9 +276,10 @@ def test_with_delivery_or_the_mailbox_off_the_greyed_future_tile_stays(overrides
 
 
 @pytest.mark.parametrize("features_on", [True, False])
-def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on) -> None:
+def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on, monkeypatch) -> None:
     """The clinic's Documents tile switch: off shows neither the live tile nor the greyed "Future"
-    one (which would promise what the clinic turned off), whatever the deployment's flags."""
+    one (which would promise what the clinic turned off), whatever the deployment's flags, and
+    reads no device or count at all (not read and then hidden)."""
     flags = {"mycarlos_delivery_enabled": features_on, "mycarlos_mailbox_enabled": features_on}
     app = migrated_development_app(**flags)
     client, account_id = signed_in(app)
@@ -285,8 +287,15 @@ def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on) -> None
         add_copy(app, add_device(app, account_id))
     switches = {**all_modules_on(), PortalModule.DOCUMENTS_TILE: False}
     app.state.module_switch_reader = lambda: switches
+    reads: list[str] = []
+    monkeypatch.setattr(main_module, "has_active_device", lambda *_a, **_k: reads.append("device"))
+    monkeypatch.setattr(
+        main_module, "count_waiting_for_account", lambda *_a, **_k: reads.append("count") or 0
+    )
 
     page = client.get("/portal")
+
+    assert reads == []
 
     assert page.status_code == 200
     assert "tile-documents-title" not in page.text
