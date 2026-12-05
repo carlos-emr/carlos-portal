@@ -61,7 +61,11 @@ from carlos_patient_portal.models import (
     PatientPortalSession,
     utc_now,
 )
-from carlos_patient_portal.self_signup import purge_expired_signup_requests
+from carlos_patient_portal.self_signup import (
+    MAX_SIGNUP_HEALTH_CARD_WINDOW,
+    purge_expired_signup_requests,
+    purge_signup_card_attempts,
+)
 
 DEFAULT_AUDIT_PRUNE_BATCH_SIZE = 1000
 MIN_AUDIT_PRUNE_BATCH_SIZE = 1
@@ -88,6 +92,8 @@ class TransientCleanupResult:
     lapsed_booking_choices: int = 0
     # Self sign-up requests past their TTL that CARLOS never collected.
     signup_requests: int = 0
+    # Per-card sign-up counter rows past the per-card window, which can no longer count.
+    signup_card_attempts: int = 0
 
     @property
     def total(self) -> int:
@@ -103,6 +109,7 @@ class TransientCleanupResult:
             + self.booking_choice_times
             + self.lapsed_booking_choices
             + self.signup_requests
+            + self.signup_card_attempts
         )
 
 
@@ -211,6 +218,7 @@ def cleanup_transient_auth_rows(
     batch_size: int = DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     dry_run: bool = False,
     now: datetime | None = None,
+    signup_health_card_window: timedelta = MAX_SIGNUP_HEALTH_CARD_WINDOW,
 ) -> TransientCleanupResult:
     """Delete expired transient rows, and appointment data the moment it is no longer needed.
 
@@ -218,7 +226,9 @@ def cleanup_transient_auth_rows(
     times do not: they are the portal's only appointment data, so they go at the first run after
     they stop being useful, whatever the retention window. Nor do self sign-up requests, which
     hold a health card number, a date of birth and an email address: they go at the first run
-    after their TTL passes.
+    after their TTL passes. The per-card sign-up counter's rows go once they are older than
+    `signup_health_card_window`, the configured per-card window (by default the longest the
+    settings allow, so a caller that does not pass it never deletes a row that still counts).
     """
     normalized_batch_size = normalize_prune_batch_size(batch_size)
     current_time = now or utc_now()
@@ -457,6 +467,12 @@ def cleanup_transient_auth_rows(
     counts["signup_requests"] = purge_expired_signup_requests(
         session,
         now=current_time,
+        batch_size=normalized_batch_size,
+        dry_run=dry_run,
+    )
+    counts["signup_card_attempts"] = purge_signup_card_attempts(
+        session,
+        before=current_time - signup_health_card_window,
         batch_size=normalized_batch_size,
         dry_run=dry_run,
     )

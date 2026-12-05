@@ -575,6 +575,9 @@ class Settings(BaseSettings):
     self_signup_max_requests_per_client: int = Field(default=5, ge=1, le=1000)
     self_signup_client_window_seconds: int = Field(default=60 * 60, ge=60, le=24 * 60 * 60)
     self_signup_max_requests_per_health_card: int = Field(default=3, ge=1, le=100)
+    # The per-card counter keeps its rows only this long. After the window is lengthened, rows
+    # already deleted under the shorter one cannot count, so the new window fills in gradually.
+    # The upper bound is MAX_SIGNUP_HEALTH_CARD_WINDOW (self_signup.py); keep the two equal.
     self_signup_health_card_window_seconds: int = Field(
         default=24 * 60 * 60,
         ge=60 * 60,

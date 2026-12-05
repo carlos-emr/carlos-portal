@@ -1318,20 +1318,26 @@ are indistinguishable to the caller.
 | `PATIENT_PORTAL_SELF_SIGNUP_CLAIM_LEASE_SECONDS` | `300` | How long CARLOS's claim leases a request (30 to 3600). |
 | `PATIENT_PORTAL_SELF_SIGNUP_INVITE_RESEND_COOLDOWN_SECONDS` | `1800` | How long after an invite was last sent the job may ask for a new code (60 to 86400). |
 
-- **Rate limits** live in the database, so every web worker shares them. They are counted from
-  `signup.request` audit events, as activation failures are, under one PostgreSQL transaction
-  advisory lock that also covers the backlog count and the insert. Only stored requests count: a
-  refused one is audited but does not extend the limit. The per-card count ignores one or two
-  trailing letters (an Ontario version code), so adding or dropping them does not reset it.
+- **Rate limits** live in the database, so every web worker shares them, under one PostgreSQL
+  transaction advisory lock that also covers the backlog count and the inserts. The per-client
+  count reads `signup.request` audit events by the client's keyed hash, as activation failures
+  are counted. The per-card count reads `patient_portal_signup_card_attempts`, which holds only
+  the clinic, the card's keyed hash and the time of each stored request. A row is deleted once it
+  is older than the per-card window: by the next submission, or by `cleanup-transient-auth`
+  (`signup_card_attempts=`). Only stored requests count: a refused one is audited but does not
+  extend either limit. The per-card count ignores one or two trailing letters (an Ontario version
+  code), so adding or dropping them does not reset it.
 - **Storage.** The health card number, date of birth, and typed email are stored only inside an
   AES-256-GCM payload under the outbox keyring (its own HKDF-derived key, bound to the clinic and
   the card hash). The row's only other identifier is the keyed card hash. A request is deleted
   when CARLOS reports a result (carlos-portal#16) or at the first submission or
   `cleanup-transient-auth` run after its TTL passes, whichever comes first.
 - **Audit.** Each stored or refused request writes one `signup.request` event (`success` or
-  `throttled`, with `client_rate_limited` or `health_card_rate_limited`) carrying only keyed
-  hashes: the client address in `client_reference_hash`, the health card in `resource_id` with
-  `resource_type` `signup_health_card`. Never the number, the date of birth, or the email.
+  `throttled`, with `client_rate_limited` or `health_card_rate_limited`). It carries the client
+  address's keyed hash in `client_reference_hash` and, for a stored request, the request id in
+  `resource_id` with `resource_type` `signup_request`. It never carries the card, not even as a
+  keyed hash, nor the date of birth or the email. The audit trail is kept for years, and a keyed
+  card hash in it could be checked against a known card number for that long.
 - **Backlog.** A full backlog answers one global `503` with `Retry-After` for every request, as a
   full password-reset queue does, and counts `self_signup_queue_full` in `/internal/metrics`.
   While the page is on, `/internal/readiness` reports `self_signup.pending`, `max_pending`, and
@@ -1433,7 +1439,8 @@ is refused on every route.
 - **Audit.** A claim writes one `signup.claim` event per leased request, and a result one
   `signup.result` event (with the invite id and the result in `reason`); both name the job as the
   system actor (`Patient self sign-up`, `job:signup-poll`) with the call's key id and assertion id,
-  and carry the keyed health-card hash in `resource_id`, as `signup.request` does. An empty claim
+  and name the request by its id in `resource_id` (`signup_request`), never by a card hash; a
+  refusal about an id that names no request carries none. An empty claim
   and a repeated result write nothing. Failed calls are audited as for every internal route. No raw
   health card number, date of birth, email or lease token is ever audited or logged.
 - **Backlog and cleanup.** Reported requests no longer count toward the backlog. The expiry purge
@@ -1448,6 +1455,15 @@ is refused on every route.
   is the next free one at the time of writing and is to be renumbered at merge if another revision
   has taken it. Downgrade is refused while a reported request or an audit event of either new type
   exists.
+- Migration `0032_signup_card_counter` (after `0030_signup_invite_unique` until the payment
+  confirmation revision reserved as 0031 lands) creates `patient_portal_signup_card_attempts`
+  and seeds it from the stored-request audit events of the last 30 days, so the per-card limit is
+  not reset by the upgrade. Its downgrade drops the table, after which the per-card count starts from zero.
+- Migration `0033_blank_signup_card_hashes` sets `resource_type` and `resource_id` to NULL
+  on the earlier `signup.request`, `signup.claim` and `signup.result` events that carried a card
+  hash (`signup_health_card`). It changes audit history and nothing else: every event keeps its
+  type, outcome, reason, time and client hash. Copies already exported with `export-audit` are
+  not changed. Its downgrade changes nothing.
 
 ## Patient Auth API
 

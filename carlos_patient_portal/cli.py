@@ -62,6 +62,7 @@ from carlos_patient_portal.maintenance import (
 )
 from carlos_patient_portal.preflight import PreflightCheck, collect_production_preflight
 from carlos_patient_portal.runtime import auth_policy_from_settings
+from carlos_patient_portal.self_signup import SelfSignupPolicy
 from carlos_patient_portal.token_keys import PortalTokenKeys
 from carlos_patient_portal.unlock_secrets import reencrypt_unlock_secrets
 
@@ -608,6 +609,9 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     before=cutoff,
                     batch_size=args.batch_size,
                     dry_run=args.dry_run,
+                    signup_health_card_window=SelfSignupPolicy.from_settings(
+                        settings
+                    ).health_card_window,
                 )
                 session.commit()
                 action = "dry run completed" if args.dry_run else "cleanup completed"
@@ -628,6 +632,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"booking_choice_times={cleanup_result.booking_choice_times} "
                     f"lapsed_booking_choices={cleanup_result.lapsed_booking_choices} "
                     f"signup_requests={cleanup_result.signup_requests} "
+                    f"signup_card_attempts={cleanup_result.signup_card_attempts} "
                     f"total={cleanup_result.total}"
                 )
                 return
