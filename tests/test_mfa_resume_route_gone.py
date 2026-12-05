@@ -79,7 +79,10 @@ def test_a_pending_code_is_not_resumed_for_an_account_disabled_since_it_was_sent
     with app.state.session_factory() as session, session.begin():
         stored = session.get(PatientPortalAccount, account.id)
         assert stored is not None and stored.status == ACCOUNT_STATUS_ACTIVE
+        # A disabled account carries who disabled it and when (the table's check constraint).
         stored.status = ACCOUNT_STATUS_DISABLED
+        stored.disabled_at = utc_now()
+        stored.disabled_by = "staff-test"
     # The account object the password check holds still says active; the resume reads the stored
     # account, as the code page itself does.
     assert account.status == ACCOUNT_STATUS_ACTIVE
