@@ -628,6 +628,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"booking_choice_times={cleanup_result.booking_choice_times} "
                     f"lapsed_booking_choices={cleanup_result.lapsed_booking_choices} "
                     f"signup_requests={cleanup_result.signup_requests} "
+                    f"invite_proofs={cleanup_result.invite_proofs} "
                     f"total={cleanup_result.total}"
                 )
                 return
