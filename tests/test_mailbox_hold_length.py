@@ -17,7 +17,9 @@
 - every listing records what its own device takes: `hold=Nd` (cut to 90 days), or 7 days without;
 - an upload is refused when it would outlive what the device takes or the clinic's hold;
 - the codec and the database take a copy of up to 90 days, never longer;
-- the migration's downgrade refuses while a copy lives longer than the old 7-day bound.
+- the migration's downgrade refuses while a copy lives longer than the old 7-day bound;
+- (stage 3) the delivery job reads the clinic's hold and each active device's own, and every 404
+  on that read is also a 404 on the upload, so CARLOS's 7-day fallback can never get a copy in.
 """
 
 from uuid import uuid4
@@ -38,10 +40,14 @@ from carlos_patient_portal.mailbox_codec import (
     validate_outer,
 )
 from carlos_patient_portal.mailbox_models import MailboxCopy, MailboxDevice
+from carlos_patient_portal.models import PatientPortalAccount
+from carlos_patient_portal.mycarlos_devices import remove_device
 from carlos_patient_portal.routes import mycarlos_mailbox
 from tests.support import alembic_config_for_tests
+from tests.test_internal_api import internal_app
 from tests.test_mycarlos_mailbox_http import (
     BODY,
+    DEVICE,
     LIST_PATH,
     NOW,
     OUTER,
@@ -287,3 +293,80 @@ def test_the_tables_rebuilt_by_the_migration_keep_every_check_both_ways(mailbox)
             )
             found = {check["name"] for check in inspector.get_check_constraints(table)}
             assert found == expected, (direction, table)
+
+
+# ---------------------------------------------------------------------------------------------
+# What CARLOS reads before it seals a copy (hold design, stage 3)
+
+HOLDS_PATH = "/internal/carlos/patients/6001/mycarlos/device-holds"
+HOLDS_READ = "portal.mycarlos.delivery.holds.read"
+
+
+def read_holds(client, path: str = HOLDS_PATH, permission: str = HOLDS_READ):
+    return client.get(
+        path, headers=job_headers(path, body=b"", permission=permission, method="GET")
+    )
+
+
+def test_the_delivery_job_reads_the_clinics_hold_and_each_devices_own(mailbox):
+    _app, client = mailbox
+    # Exactly the two holds: no names, keys or dates. 7 days before the device has said a hold.
+    expected = {
+        "hold_days": 30,
+        "devices": [{"device_key_id": DEVICE.device_key_id, "max_hold_seconds": 604800}],
+    }
+    first = read_holds(client)
+    assert (first.status_code, first.json()) == (200, expected)
+    for query, seconds in (("hold=10d", 864000), ("hold=90d", 7776000), ("", 604800)):
+        assert listing(client, query).status_code == 200
+        answer = read_holds(client)
+        assert answer.status_code == 200
+        assert answer.json()["devices"] == [
+            {"device_key_id": DEVICE.device_key_id, "max_hold_seconds": seconds}
+        ]
+
+
+def test_the_holds_answer_carries_the_clinics_setting(monkeypatch):
+    monkeypatch.setattr(mycarlos_mailbox, "time", lambda: NOW)
+    _app, client, _proxy = build_http_mailbox(mycarlos_mailbox_hold_days=45)
+    assert read_holds(client).json()["hold_days"] == 45
+
+
+def test_a_removed_device_is_not_listed(mailbox):
+    app, client = mailbox
+    with app.state.session_factory() as session, session.begin():
+        account_id = session.scalars(
+            select(PatientPortalAccount.id).where(PatientPortalAccount.demographic_no == 6001)
+        ).one()
+        assert remove_device(
+            session, account_id=account_id, device_key_id=DEVICE.device_key_id, removed_by="patient"
+        )
+    answer = read_holds(client)
+    assert (answer.status_code, answer.json()) == (200, {"hold_days": 30, "devices": []})
+
+
+def test_every_404_on_the_holds_read_is_also_a_404_on_the_upload(mailbox):
+    """CARLOS seals 7 days on any 404 here, so a 404 here must never let an upload through."""
+    _app, client = mailbox
+    unknown = "/internal/carlos/patients/6002/mycarlos/device-holds"
+    assert read_holds(client, unknown).status_code == 404
+    other_upload = "/internal/carlos/patients/6002/mycarlos/deliveries"
+    body = upload_body(7 * DAY)
+    refused = client.post(other_upload, content=body, headers=job_headers(other_upload, body=body))
+    assert refused.status_code == 404
+
+
+def test_only_the_delivery_jobs_holds_read_may_read_holds(mailbox):
+    _app, client = mailbox
+    # The delivery job claiming another of its permissions: told it lacks the right (403).
+    wrong = read_holds(client, permission="portal.mycarlos.delivery.upload")
+    assert wrong.status_code == 403
+    # No assertion at all: the generic 404.
+    assert client.get(HOLDS_PATH).status_code == 404
+
+
+def test_the_holds_route_is_absent_with_the_mailbox_off():
+    app = internal_app(mycarlos_delivery_enabled=True, mycarlos_mailbox_enabled=False)
+    paths = {route.path for route in app.routes}
+    assert "/internal/carlos/patients/{demographic_no}/mycarlos/device-holds" not in paths
+    assert "/internal/carlos/patients/{demographic_no}/mycarlos/deliveries" not in paths

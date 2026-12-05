@@ -35,7 +35,11 @@ from carlos_patient_portal.device_identity import (
     lock_active_device_account,
     verify_device_assertion,
 )
-from carlos_patient_portal.internal_routes import InternalRouteDependencies, InternalRuntime
+from carlos_patient_portal.internal_routes import (
+    InternalRouteDependencies,
+    InternalRuntime,
+    device_max_holds,
+)
 from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.mailbox import (
     LockedMailbox,
@@ -67,7 +71,11 @@ from carlos_patient_portal.mailbox_models import (
     MailboxCopy,
     MailboxProof,
 )
-from carlos_patient_portal.models import PatientPortalAccount
+from carlos_patient_portal.models import (
+    MYCARLOS_DEVICE_STATUS_ACTIVE,
+    PatientPortalAccount,
+    PatientPortalMyCarlosDevice,
+)
 from carlos_patient_portal.routes.mycarlos import signed_path
 from carlos_patient_portal.runtime import PortalRuntime
 from carlos_patient_portal.staff_identity import staff_request_hash
@@ -75,6 +83,7 @@ from carlos_patient_portal.system_jobs import (
     JOB_DELIVERY_SYNC,
     PERMISSION_DELIVERY_EVENTS_ACK,
     PERMISSION_DELIVERY_EVENTS_READ,
+    PERMISSION_DELIVERY_HOLDS_READ,
     PERMISSION_DELIVERY_UPLOAD,
 )
 
@@ -517,6 +526,67 @@ def register_internal_mailbox_routes(
                 return refusal_response(exc)
 
         return await run_in_threadpool(operation)
+
+    @app.get(
+        "/internal/carlos/patients/{demographic_no}/mycarlos/device-holds",
+        dependencies=[Depends(body_guard(0))],
+    )
+    def device_holds(
+        demographic_no: int,
+        principal: Annotated[
+            JobPrincipal,
+            Depends(
+                deps.job_principal_requiring(JOB_DELIVERY_SYNC, PERMISSION_DELIVERY_HOLDS_READ)
+            ),
+        ],
+    ) -> Response:
+        """How long CARLOS may seal a copy for each of a patient's devices (hold design, stage 3).
+
+        The clinic's hold and, per active device, the longest copy its own last listing said it
+        takes (7 days before it has said one). CARLOS seals for min(the two) and reads this once
+        per new copy. It is advice, never authority: the upload's `hold_exceeded` check still
+        refuses any copy longer than the device takes. A CARLOS from before stage 3 never calls
+        it, and one that meets a portal without it (any 404) seals 7 days, which is why every 404
+        here must also be a 404 on the upload: an unknown account (as the upload's own lookup),
+        a refused job (the same delivery job key) or delivery switched off (neither registered).
+        Only key ids and holds: no names, keys or dates.
+        """
+        try:
+            if not 1 <= demographic_no <= 2147483647:
+                raise MailboxRefusal("delivery_not_found", 404)
+            with runtime.session_factory() as session, session.begin():
+                account_id = session.scalar(
+                    select(PatientPortalAccount.id).where(
+                        PatientPortalAccount.clinic_id == principal.clinic_id,
+                        PatientPortalAccount.demographic_no == demographic_no,
+                    )
+                )
+                if account_id is None:
+                    raise MailboxRefusal("delivery_not_found", 404)
+                devices = list(
+                    session.scalars(
+                        select(PatientPortalMyCarlosDevice)
+                        .where(
+                            PatientPortalMyCarlosDevice.account_id == account_id,
+                            PatientPortalMyCarlosDevice.status == MYCARLOS_DEVICE_STATUS_ACTIVE,
+                        )
+                        .order_by(PatientPortalMyCarlosDevice.id)
+                    )
+                )
+                holds = device_max_holds(session, devices)
+                content = {
+                    "hold_days": limits.hold_days,
+                    "devices": [
+                        {
+                            "device_key_id": device.device_key_id,
+                            "max_hold_seconds": holds[device.id],
+                        }
+                        for device in devices
+                    ],
+                }
+            return response(content)
+        except MailboxRefusal as exc:
+            return refusal_response(exc)
 
     @app.get("/internal/carlos/mycarlos/delivery-events", dependencies=[Depends(body_guard(0))])
     def events(
