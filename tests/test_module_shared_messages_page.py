@@ -91,6 +91,8 @@ def test_a_billing_only_portal_shows_the_payment_and_never_a_booking_prompt() ->
         assert f"/portal/messages/{prompt_id}" not in page.text
     # The unread booking prompt is not counted; the unread payment request is.
     assert tile_count(dashboard.text) == "1 new"
+    # Opened, the payment request is read; the switched-off prompt, still unread, stays uncounted.
+    assert tile_count(patient.get("/portal").text) is None
     # The prompt's own pages are off with their module.
     assert patient.get("/portal/messages").status_code == 404
     assert patient.get(f"/portal/messages/{prompt_id}").status_code == 404
@@ -118,5 +120,7 @@ def test_with_payments_off_the_messages_never_list_an_amount_or_the_payment_inst
         assert INSTRUCTIONS not in page.text
         assert f"/portal/messages/payment/{payment_id}" not in page.text
     assert tile_count(dashboard.text) == "1 new"
+    # Opened, the prompt is read; the switched-off payment request, still unread, stays uncounted.
+    assert tile_count(patient.get("/portal").text) is None
     # The payment's own page is off with its module.
     assert patient.get(f"/portal/messages/payment/{payment_id}").status_code == 404
