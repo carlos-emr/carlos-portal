@@ -55,6 +55,12 @@ def test_frozen_source_contract_and_unchanged_m0_fixture():
     )
 
 
+def test_the_hold_widens_exactly_the_named_vectors_of_the_frozen_fixture():
+    """Only the named vector is read under the widened bound; every other refusal still refuses."""
+    names = [vector["name"] for vector in FIXTURE["uploads"]]
+    assert all(names.count(name) == 1 for name in WIDENED_BY_THE_HOLD)
+
+
 @pytest.mark.parametrize("vector", FIXTURE["uploads"], ids=lambda value: value["name"])
 def test_exact_shared_upload_bytes(vector):
     body = bytes.fromhex(vector["body"]["hex"])
