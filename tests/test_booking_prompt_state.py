@@ -42,12 +42,24 @@ def prompt(status: str, expires_at: datetime) -> PatientPortalBookingPrompt:
     return PatientPortalBookingPrompt(status=status, expires_at=expires_at)
 
 
+def quoted_names(sql: str) -> set[str]:
+    """Every single-quoted name in a SQL fragment: a name with a digit or capital is not skipped."""
+    return set(re.findall(r"'([^']+)'", sql))
+
+
 def stored_statuses() -> set[str]:
     """The statuses the table accepts, read from its own check constraint."""
     for constraint in PatientPortalBookingPrompt.__table__.constraints:
         if constraint.name == "ck_pp_booking_prompts_status":
-            return set(re.findall(r"'([a-z_]+)'", str(constraint.sqltext)))
+            return quoted_names(str(constraint.sqltext))
     raise AssertionError("the status check constraint was not found")
+
+
+def test_the_name_reader_keeps_names_with_digits_and_capital_letters() -> None:
+    # The completeness check below is only as good as this reader: a name it drops would let a new
+    # status past it unnoticed.
+    sql = "status in ('sent', 'no_show', 'no_show2', 'Rescheduled')"
+    assert quoted_names(sql) == {"sent", "no_show", "no_show2", "Rescheduled"}
 
 
 def test_the_two_groups_cover_every_status_the_table_accepts() -> None:
