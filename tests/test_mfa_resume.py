@@ -326,6 +326,8 @@ def test_a_challenge_its_account_can_no_longer_receive_is_not_resumed() -> None:
         stored = session.get(PatientPortalAccount, account.id)
         assert stored is not None
         stored.status = "disabled"
+        stored.disabled_at = utc_now()
+        stored.disabled_by = "FAKE staff"
     assert resume(allow_email=True) is None
     # Resuming is read-only: the challenge is still pending, with its expiry unchanged.
     after, _account = challenge_and_account(app)
