@@ -50,14 +50,24 @@ MESSAGE = build_hl7_v251_patient_registration(
 PROFILE = load_hl7_v251_patient_registration_profile()
 
 
-def refused(profile: dict[str, object]) -> str:
+def refused(profile: dict[str, object], message: str = MESSAGE) -> str:
     with pytest.raises(Hl7ConformanceProfileError) as failure:
-        validate_hl7_v251_patient_registration_profile(MESSAGE, profile=profile)
+        validate_hl7_v251_patient_registration_profile(message, profile=profile)
     text = str(failure.value)
     # What is reported is the shape of a value, never the value (no name, birth date, email, card).
     for value in ("Patient", "Example", "19800102", "fake.patient", "ABCD12345678"):
         assert value not in text
     return text
+
+
+def message_with_patient_identifiers(*identifiers: str) -> str:
+    """MESSAGE with PID-3 replaced by exactly these repetitions (FAKE values only)."""
+    segments = MESSAGE.split("\r")
+    fields = segments[2].split("|")
+    assert fields[0] == "PID"
+    fields[3] = "~".join(identifiers)
+    segments[2] = "|".join(fields)
+    return "\r".join(segments)
 
 
 def with_entries(key: str, *entries: object) -> dict[str, object]:
@@ -234,3 +244,67 @@ def test_a_profile_file_that_is_not_a_json_object_is_refused(monkeypatch) -> Non
     monkeypatch.setattr(Path, "read_text", lambda self, *args, **kwargs: "[1, 2]")
     with pytest.raises(Hl7ConformanceProfileError, match="must be a JSON object"):
         interop.load_hl7_v251_patient_registration_profile()
+
+
+# --------------------------------------------------------------------------------------------
+# The patient identifiers a profile requires
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("identifier_type", "authority"),
+    [
+        ("SS", "CARLOSHCN"),  # the authority is there, the type is not
+        ("MR", "OTHERCLINIC"),  # the type is there, the authority is not
+        ("JHN", "default"),  # both exist, but never together
+    ],
+)
+def test_a_required_identifier_the_message_lacks_is_named_by_type_and_authority_only(
+    identifier_type, authority
+) -> None:
+    profile = with_entries(
+        "required_identifiers",
+        {"field": "PID-3", "identifier_type": identifier_type, "assigning_authority": authority},
+    )
+    text = refused(profile)
+    assert f"PID-3 requires {identifier_type!r} identifier from {authority!r}" in text
+    # The identifier values in the message (the demographic number) are not said.
+    assert "1234" not in text
+
+
+def test_an_authority_written_as_a_header_field_is_resolved_against_the_message_it_checks() -> None:
+    # The shipped profile asks for the MR identifier from "${MSH-4}", the sending facility. A
+    # message whose sending facility is another clinic's does not carry one: the error says which.
+    other_clinic = MESSAGE.replace("|CARLOS|default|", "|CARLOS|otherclinic|", 1)
+    assert other_clinic != MESSAGE
+    text = refused(PROFILE, other_clinic)
+    assert "PID-3 requires 'MR' identifier from 'otherclinic'" in text
+
+
+@pytest.mark.parametrize(
+    "repetitions",
+    [
+        ("1234^^^default^MR", "1235^^^default^MR"),  # two different numbers: which patient?
+        ("1234^^^default^MR", "1234^^^default^MR"),  # the same number twice is still not once
+    ],
+)
+def test_two_identifiers_of_one_type_from_one_authority_are_refused_whichever_they_are(
+    repetitions,
+) -> None:
+    message = message_with_patient_identifiers(*repetitions, "ABCD12345678^^^CARLOSHCN^JHN")
+    text = refused(PROFILE, message)
+    assert "PID-3 has duplicate or conflicting 'MR' identifiers from 'default'" in text
+    # Only the type that repeats is reported, and neither number is in the error.
+    assert "'JHN' identifiers" not in text
+    assert "1235" not in text
+
+
+def test_an_identifier_repetition_without_a_value_is_not_counted_as_one() -> None:
+    # A blank repetition of the right type and authority is no identifier: it neither satisfies the
+    # profile alone nor makes a real one a duplicate.
+    blank = "^^^default^MR"
+    real = ("1234^^^default^MR", "ABCD12345678^^^CARLOSHCN^JHN")
+    only_blank = message_with_patient_identifiers(blank, "ABCD12345678^^^CARLOSHCN^JHN")
+    assert "PID-3 requires 'MR' identifier from 'default'" in refused(PROFILE, only_blank)
+    with_blank = message_with_patient_identifiers(blank, *real)
+    assert validate_hl7_v251_patient_registration_profile(with_blank, profile=PROFILE) == with_blank
