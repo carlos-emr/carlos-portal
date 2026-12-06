@@ -18,14 +18,52 @@ A dangling reference must abort the whole migration (nothing of it committed) an
 be on again afterwards. All data is FAKE.
 """
 
+import sqlite3
+from contextlib import closing
+
 import pytest
+from alembic import command
 from sqlalchemy import inspect
 
 from carlos_patient_portal.routes import mycarlos_mailbox
+from tests.support import alembic_config_for_tests
 from tests.test_mailbox_hold_length import migrate
 from tests.test_mycarlos_mailbox_http import NOW, build_http_mailbox
 
 BEFORE_0037 = "0030_signup_invite_unique"
+
+
+def schema_and_version(path) -> tuple[list[tuple[str, str, str]], list[str]]:
+    with closing(sqlite3.connect(path)) as raw:
+        schema = raw.execute(
+            "select type, name, coalesce(sql, '') from sqlite_master order by type, name"
+        ).fetchall()
+        version = [row[0] for row in raw.execute("select version_num from alembic_version")]
+    return schema, version
+
+
+def test_the_migrate_command_path_rolls_back_every_schema_change_when_refused(tmp_path):
+    # The migrate command (cli.py) hands env.py no connection, so env.py builds its own engine.
+    # A refused run must leave the database exactly as it was: no table, column or index of the
+    # run committed without its version row (a plain pysqlite engine commits DDL as it goes).
+    path = tmp_path / "portal.db"
+    config = alembic_config_for_tests()
+    config.set_main_option("sqlalchemy.url", f"sqlite+pysqlite:///{path}")
+    command.upgrade(config, BEFORE_0037)
+    with closing(sqlite3.connect(path)) as raw:
+        raw.execute("PRAGMA foreign_keys=OFF")
+        raw.execute(
+            "insert into patient_portal_mycarlos_mailbox_blobs (copy_id, sealed) values (?, ?)",
+            (999999, b"\x00" * 49),
+        )
+        raw.commit()
+    before = schema_and_version(path)
+    assert before[1] == [BEFORE_0037]
+
+    with pytest.raises(RuntimeError, match="would reference a missing row"):
+        command.upgrade(config, "head")
+
+    assert schema_and_version(path) == before
 
 
 def test_a_dangling_reference_aborts_the_whole_migration_and_keys_come_back_on(monkeypatch):
