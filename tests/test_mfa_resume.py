@@ -307,6 +307,9 @@ def test_a_challenge_its_account_can_no_longer_receive_is_not_resumed() -> None:
     now = utc_now().astimezone(UTC)
 
     def resume(*, allow_email: bool):
+        # `account` is the row loaded before the account is disabled below, and stays that way on
+        # purpose: resuming only reads its id, and the delivery check re-reads the account by the
+        # challenge's own account_id, so the disabled state is what the last assertion exercises.
         with app.state.session_factory() as session:
             return auth.resume_pending_mfa_challenge(
                 session,
