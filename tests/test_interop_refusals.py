@@ -296,6 +296,7 @@ def test_two_identifiers_of_one_type_from_one_authority_are_refused_whichever_th
     assert "PID-3 has duplicate or conflicting 'MR' identifiers from 'default'" in text
     # Only the type that repeats is reported, and neither number is in the error.
     assert "'JHN' identifiers" not in text
+    assert "1234" not in text
     assert "1235" not in text
 
 
@@ -307,4 +308,5 @@ def test_an_identifier_repetition_without_a_value_is_not_counted_as_one() -> Non
     only_blank = message_with_patient_identifiers(blank, "ABCD12345678^^^CARLOSHCN^JHN")
     assert "PID-3 requires 'MR' identifier from 'default'" in refused(PROFILE, only_blank)
     with_blank = message_with_patient_identifiers(blank, *real)
+    # An accepted message is returned exactly as it was given.
     assert validate_hl7_v251_patient_registration_profile(with_blank, profile=PROFILE) == with_blank
