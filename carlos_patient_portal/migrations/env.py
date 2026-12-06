@@ -18,10 +18,12 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import Connection, engine_from_config, pool
+from sqlalchemy.engine import make_url
 
 from carlos_patient_portal import models
 from carlos_patient_portal.approval_models import ApprovalBase
 from carlos_patient_portal.config import get_migration_database_url
+from carlos_patient_portal.database import create_portal_engine
 from carlos_patient_portal.mailbox_models import MailboxBase
 
 config = context.config
@@ -57,8 +59,8 @@ def sqlite_foreign_keys_off(connection: Connection) -> Iterator[None]:
     if connection.dialect.name != "sqlite" or connection.in_transaction():
         yield
         return
-    # No transaction is open, so the pragma takes effect now: on the portal's own engine the raw
-    # connection is in autocommit (database.py); the plain engine below opens none before DDL.
+    # No transaction is open, so the pragma takes effect now: on the portal's own engine (every
+    # SQLite migration uses it) the raw connection is in autocommit until database.py's BEGIN.
     raw = connection.connection.dbapi_connection
     raw.execute("PRAGMA foreign_keys=OFF")
     try:
@@ -72,9 +74,9 @@ def one_transaction(connection: Connection) -> dict[str, bool]:
 
     Alembic treats SQLite's DDL as non-transactional, so by default `begin_transaction()` below is a
     no-op there and every revision commits on its own: the reference check would then run after
-    everything had committed (and roll nothing back), and its own query would open a transaction
-    that left `PRAGMA foreign_keys=ON` a silent no-op. SQLite does run DDL inside a transaction, so
-    it is told so. PostgreSQL already defaults to this.
+    everything had committed (and roll nothing back), and its own query would open a transaction,
+    so the finally's `PRAGMA foreign_keys=ON` would land inside it, where SQLite ignores it. SQLite
+    does run DDL inside a transaction, so it is told so. PostgreSQL already defaults to this.
     """
     return {"transactional_ddl": True} if connection.dialect.name == "sqlite" else {}
 
@@ -85,12 +87,9 @@ def migrate_checked(connection: Connection) -> None:
     Needs `context.configure(..., **one_transaction(connection))`, or on SQLite there is no one
     transaction to refuse. With foreign keys off nothing else would notice a rebuild that lost a
     referenced row, so every reference is checked before the commit, and any dangling one rolls the
-    migration back. On a
-    connection from the portal's engine (database.py emits a real BEGIN) that is the whole
-    migration, DDL included. The migrate command (cli.py) hands over no connection, so the plain
-    engine built below (engine_from_config, none of database.py's hooks) uses pysqlite's legacy
-    mode, which begins a transaction only at the first INSERT/UPDATE, so there DDL before it is
-    already committed; that was so before this check too, and production refuses SQLite.
+    migration back. The connection must come from the portal's engine (database.py emits a real
+    BEGIN), so that is the whole migration, DDL included: the test harness hands one over, and the
+    migrate command (cli.py) gets one from run_migrations_online() below.
     """
     with context.begin_transaction():
         context.run_migrations()
@@ -130,20 +129,34 @@ def run_migrations_online() -> None:
             migrate_checked(existing_connection)
         return
 
-    configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = get_url()
-    connectable = engine_from_config(
-        configuration,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata, **one_transaction(connection)
+    url = get_url()
+    if make_url(url).drivername.startswith("sqlite"):
+        # The migrate command (cli.py) lands here. A plain engine would use pysqlite's legacy mode,
+        # which opens no transaction before DDL: a refused or failed run would leave its schema
+        # changes committed with no version row for them. The portal's own engine sends a real
+        # BEGIN, so the whole run is the one transaction migrate_checked() rolls back. Not for
+        # PostgreSQL: that engine sets statement and lock timeouts a long migration must not get.
+        connectable = create_portal_engine(url)
+    else:
+        configuration = config.get_section(config.config_ini_section, {})
+        configuration["sqlalchemy.url"] = url
+        connectable = engine_from_config(
+            configuration,
+            prefix="sqlalchemy.",
+            poolclass=pool.NullPool,
         )
-        with sqlite_foreign_keys_off(connection):
-            migrate_checked(connection)
+
+    try:
+        with connectable.connect() as connection:
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                **one_transaction(connection),
+            )
+            with sqlite_foreign_keys_off(connection):
+                migrate_checked(connection)
+    finally:
+        connectable.dispose()
 
 
 if context.is_offline_mode():
