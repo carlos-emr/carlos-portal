@@ -47,13 +47,18 @@ def sqlite_foreign_keys_off(connection: Connection) -> Iterator[None]:
     dropping a table that other rows reference fails, so 0037's rebuild of the mailbox copies table
     failed whenever a copy existed (deferring the keys does not help). The pragma is a no-op inside
     a transaction, so it is switched off on the connection before the migration's transaction and
-    back on after it, whatever happened. A connection the caller already holds in a transaction is
-    left alone: nothing changes for it. PostgreSQL alters in place and never needs this.
+    back on after it, whatever happened. PostgreSQL alters in place and never needs this.
+
+    A connection the caller already holds in a transaction is left exactly as it was, silently:
+    there the pragma could not take effect. Callers that migrate an empty database that way (the
+    begin()-based test helpers) are unaffected, but migrating a populated database through such a
+    connection still fails as before; hand over a connection outside a transaction instead.
     """
     if connection.dialect.name != "sqlite" or connection.in_transaction():
         yield
         return
-    # The raw connection is in autocommit (database.py), so the pragma takes effect now.
+    # No transaction is open, so the pragma takes effect now: on the portal's own engine the raw
+    # connection is in autocommit (database.py); the plain engine below opens none before DDL.
     raw = connection.connection.dbapi_connection
     raw.execute("PRAGMA foreign_keys=OFF")
     try:
@@ -66,7 +71,12 @@ def migrate_checked(connection: Connection) -> None:
     """Run the migrations in one transaction; on SQLite, refuse to commit a dangling reference.
 
     With foreign keys off nothing else would notice a rebuild that lost a referenced row, so every
-    reference is checked before the commit, and any dangling one rolls the whole migration back.
+    reference is checked before the commit, and any dangling one rolls the migration back. On a
+    connection from the portal's engine (database.py emits a real BEGIN) that is the whole
+    migration, DDL included. The migrate command (cli.py) hands over no connection, so the plain
+    engine built below (engine_from_config, none of database.py's hooks) uses pysqlite's legacy
+    mode, which begins a transaction only at the first INSERT/UPDATE, so there DDL before it is
+    already committed; that was so before this check too, and production refuses SQLite.
     """
     with context.begin_transaction():
         context.run_migrations()
