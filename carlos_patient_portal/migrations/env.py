@@ -67,11 +67,25 @@ def sqlite_foreign_keys_off(connection: Connection) -> Iterator[None]:
         raw.execute("PRAGMA foreign_keys=ON")
 
 
+def one_transaction(connection: Connection) -> dict[str, bool]:
+    """The `context.configure` option that makes a SQLite migration one transaction.
+
+    Alembic treats SQLite's DDL as non-transactional, so by default `begin_transaction()` below is a
+    no-op there and every revision commits on its own: the reference check would then run after
+    everything had committed (and roll nothing back), and its own query would open a transaction
+    that left `PRAGMA foreign_keys=ON` a silent no-op. SQLite does run DDL inside a transaction, so
+    it is told so. PostgreSQL already defaults to this.
+    """
+    return {"transactional_ddl": True} if connection.dialect.name == "sqlite" else {}
+
+
 def migrate_checked(connection: Connection) -> None:
     """Run the migrations in one transaction; on SQLite, refuse to commit a dangling reference.
 
-    With foreign keys off nothing else would notice a rebuild that lost a referenced row, so every
-    reference is checked before the commit, and any dangling one rolls the migration back. On a
+    Needs `context.configure(..., **one_transaction(connection))`, or on SQLite there is no one
+    transaction to refuse. With foreign keys off nothing else would notice a rebuild that lost a
+    referenced row, so every reference is checked before the commit, and any dangling one rolls the
+    migration back. On a
     connection from the portal's engine (database.py emits a real BEGIN) that is the whole
     migration, DDL included. The migrate command (cli.py) hands over no connection, so the plain
     engine built below (engine_from_config, none of database.py's hooks) uses pysqlite's legacy
@@ -107,7 +121,11 @@ def run_migrations_online() -> None:
     # closed here because it belongs to the caller.
     existing_connection = config.attributes.get("connection")
     if existing_connection is not None:
-        context.configure(connection=existing_connection, target_metadata=target_metadata)
+        context.configure(
+            connection=existing_connection,
+            target_metadata=target_metadata,
+            **one_transaction(existing_connection),
+        )
         with sqlite_foreign_keys_off(existing_connection):
             migrate_checked(existing_connection)
         return
@@ -121,7 +139,9 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection, target_metadata=target_metadata, **one_transaction(connection)
+        )
         with sqlite_foreign_keys_off(connection):
             migrate_checked(connection)
 
