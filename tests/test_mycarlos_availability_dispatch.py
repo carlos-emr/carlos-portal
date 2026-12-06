@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import anyio
 import pytest
@@ -565,6 +565,33 @@ def test_a_row_that_cannot_form_an_intent_is_closed_not_retried(db) -> None:
     assert run.process_one() == "invalid_row"
     assert run.process_one() == "provider_accepted"
     assert [r.last_decision for r in outbox(db)] == ["invalid_row", "provider_accepted"]
+
+
+def test_a_row_whose_subscription_is_gone_is_closed_not_retried(db) -> None:
+    """The outbox names its subscription by id only (no foreign key), so a row can outlive it:
+    the claim closes it as an invalid row, sends nothing for it, and the next row still goes."""
+    owner, _sid, dest = enrolled(db, "orphan")
+    with db() as session, session.begin():
+        session.add(
+            Outbox(
+                subscription_id=str(uuid4()),
+                epoch=str(uuid4()),
+                sequence=1,
+                expires_at=NOW + 600,
+                status="pending",
+                attempts=0,
+                created_at=NOW,
+            )
+        )
+    new_copy(db, owner, 1)
+    transport = fcm(dest, 200)
+    run = worker(db, Clock(), {PushPlatform.ANDROID_FCM: transport})
+    assert run.process_one() == "invalid_row"
+    assert run.process_one() == "provider_accepted"
+    rows = outbox(db)
+    assert [r.last_decision for r in rows] == ["invalid_row", "provider_accepted"]
+    assert [r.status for r in rows] == ["done", "done"]
+    assert len(transport.requests) == 1
 
 
 def test_closed_rows_are_pruned_after_their_retention_and_open_ones_stay(db) -> None:

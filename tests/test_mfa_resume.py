@@ -291,6 +291,48 @@ def test_another_accounts_challenge_or_method_is_not_resumed() -> None:
     assert resumed.resumed_sent_at == challenge.created_at
 
 
+def test_a_challenge_its_account_can_no_longer_receive_is_not_resumed() -> None:
+    """The challenge itself still matches (same account, method, pending, unexpired), but the
+    delivery it would resume is no longer one the account may use: nothing is resumed, so the
+    caller keeps the cooldown refusal instead of showing a code page for a closed route."""
+    app = migrated_development_app(session_secret="t" * 32)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    _page, token, _code = first_sign_in(client)
+    challenge, account = challenge_and_account(app)
+    assert challenge.delivery_method == "email"
+    session_secret = app.state.settings.session_secret
+    assert session_secret is not None
+    secret = PortalTokenKeys.derive(session_secret.get_secret_value()).mfa
+    now = utc_now().astimezone(UTC)
+
+    def resume(*, allow_email: bool):
+        with app.state.session_factory() as session:
+            return auth.resume_pending_mfa_challenge(
+                session,
+                account,
+                delivery_method="email",
+                challenge_token=token,
+                challenge_token_secret=secret,
+                allow_email=allow_email,
+                now=now,
+            )
+
+    assert resume(allow_email=True) is not None
+    # Email codes switched off since the code was sent: the email challenge is not offered again.
+    assert resume(allow_email=False) is None
+    # The account was disabled since: nothing is resumed, even with email codes allowed.
+    with app.state.session_factory() as session, session.begin():
+        stored = session.get(PatientPortalAccount, account.id)
+        assert stored is not None
+        stored.status = "disabled"
+    assert resume(allow_email=True) is None
+    # Resuming is read-only: the challenge is still pending, with its expiry unchanged.
+    after, _account = challenge_and_account(app)
+    assert after.status == challenge.status
+    assert after.expires_at == challenge.expires_at
+
+
 def test_the_resume_is_audited_as_its_own_outcome_without_secrets() -> None:
     app = migrated_development_app()
     client = TestClient(app)
