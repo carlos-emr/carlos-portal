@@ -1,5 +1,6 @@
 import json
 import sys
+from pathlib import Path
 
 import pytest
 from pydantic_settings import SettingsError
@@ -453,6 +454,14 @@ def test_packaged_runtime_grants_match_explicit_preflight_tables_and_sequences()
     }
 
 
+def footer_audit_directory(tmp_path: Path) -> str:
+    """A private, existing audit directory: the production settings configure SMTP, so the preflight
+    also checks the clinic footer's durable audit storage, and these tests are about the database."""
+    directory = tmp_path / "FAKE-footer-audit"
+    directory.mkdir(mode=0o700)
+    return str(directory)
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -464,6 +473,7 @@ def test_packaged_runtime_grants_match_explicit_preflight_tables_and_sequences()
 def test_real_data_preflight_fails_closed_when_the_engine_cannot_be_configured(
     monkeypatch: pytest.MonkeyPatch,
     failure: Exception,
+    tmp_path: Path,
 ) -> None:
     """Settings validation passed, but SQLAlchemy refused the engine. The preflight must stop
     with one failed check before any database check, and name only the error's type: the error's
@@ -479,13 +489,16 @@ def test_real_data_preflight_fails_closed_when_the_engine_cannot_be_configured(
         lambda *_args, **_kwargs: pytest.fail("no database check may run without an engine"),
     )
 
-    checks = collect_production_preflight(production_settings())
+    checks = collect_production_preflight(
+        production_settings(email_footer_audit_directory=footer_audit_directory(tmp_path))
+    )
 
     assert [(check.name, check.status) for check in checks] == [
         ("environment", "pass"),
+        ("email_footer_audit", "pass"),
         ("database_configuration", "fail"),
     ]
-    detail = checks[1].detail
+    detail = checks[2].detail
     assert detail == f"database engine could not be configured ({type(failure).__name__})"
     assert "FAKE-Secret-9" not in detail and "postgresql://" not in detail
 
@@ -493,6 +506,7 @@ def test_real_data_preflight_fails_closed_when_the_engine_cannot_be_configured(
 def test_real_data_preflight_fails_closed_in_json_when_the_database_driver_is_missing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
     """An image built without psycopg: SQLAlchemy's own import of the driver fails while the real
     engine is built. The CLI still prints its JSON verdict and exits 1, rather than a traceback,
@@ -501,7 +515,10 @@ def test_real_data_preflight_fails_closed_in_json_when_the_database_driver_is_mi
     url = make_url(production_settings().database_url).set(
         username="portal_fake_user", password=fake_password
     )
-    settings = production_settings(database_url=url.render_as_string(hide_password=False))
+    settings = production_settings(
+        database_url=url.render_as_string(hide_password=False),
+        email_footer_audit_directory=footer_audit_directory(tmp_path),
+    )
     assert settings.database_url.startswith("postgresql+psycopg://")
     assert fake_password in settings.database_url
     for name in [name for name in sys.modules if name == "psycopg" or name.startswith("psycopg.")]:
@@ -520,9 +537,10 @@ def test_real_data_preflight_fails_closed_in_json_when_the_database_driver_is_mi
     assert payload["status"] == "failed"
     assert [(check["name"], check["status"]) for check in payload["checks"]] == [
         ("environment", "pass"),
+        ("email_footer_audit", "pass"),
         ("database_configuration", "fail"),
     ]
-    assert payload["checks"][1]["detail"] == (
+    assert payload["checks"][2]["detail"] == (
         "database engine could not be configured (ModuleNotFoundError)"
     )
 
