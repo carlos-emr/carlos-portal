@@ -119,6 +119,68 @@
   color-scheme: light;
 }
 
+/* High contrast, chosen in Preferences (data-theme="high-contrast"): a mode of its own, drawn like
+   myCarlos's high-contrast theme (src/styles.css there) and not a sharper dark. Black ground, white
+   text and white borders everywhere, yellow for what is acted on (buttons, the brand), cyan for the
+   focus ring and for plain links (underlined), and pale red and green for errors and successes on
+   black. Every text colour is at least 7:1 on every surface it can sit on, and every border, the
+   focus ring and the accent at least 3:1 (tests/test_accessibility_basics.py computes them from this
+   file). It comes after the device's dark block, with the same specificity, so it wins every tie
+   whatever the device prefers. */
+:root[data-theme="high-contrast"] {
+  color-scheme: dark;
+  --carlos-blue: #ffff00;
+  --carlos-blue-hover: #ffff7a;
+  --brand-text: #ffff00;
+  --brand-bg: #ffff00;
+  --on-accent: #000000;
+  --surface: #000000;
+  --surface-subtle: #000000;
+  --surface-muted: #202020;
+  --surface-topbar: #000000;
+  --line: #ffffff;
+  --border-soft: #ffffff;
+  --border-card: #ffffff;
+  --border-control: #ffffff;
+  --muted: #ffffff;
+  --page: #000000;
+  --text-strong: #ffffff;
+  --text: #ffffff;
+  --text-soft: #ffffff;
+  --focus-ring: #00ffff;
+  --warn-text: #ffffff;
+  --warn-bg: #000000;
+  --warn-border: #ffff00;
+  --error-text: #ff9b9b;
+  --error-bg: #000000;
+  --error-border: #ff9b9b;
+  --success-text: #aaffaa;
+  --success-bg: #000000;
+  --success-border: #aaffaa;
+}
+
+:root[data-theme="high-contrast"] .brand-logo {
+  padding: 2px;
+  background: #ffffff;
+  border-radius: 4px;
+}
+
+/* Plain links are cyan (the focus ring's colour) and underlined, as in myCarlos; links drawn as
+   buttons and tabs keep their own colours (black on yellow). */
+:root[data-theme="high-contrast"]
+  a:any-link:not(
+    .primary-action,
+    .secondary-action,
+    .skip-link,
+    .module-tile,
+    .module-link,
+    .text-tab,
+    .message-row
+  ) {
+  color: var(--focus-ring);
+  text-decoration: underline;
+}
+
 [hidden] {
   display: none !important;
 }
@@ -550,9 +612,18 @@ h2 {
   cursor: not-allowed;
 }
 
-/* Preferences: Appearance is three choices, and High contrast a plain checkbox row. */
-.segmented-control-three {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+/* Preferences: Appearance is four choices (System, Light, Dark, High contrast), two by two: the
+   form is a narrow column, and "High contrast" needs room at larger text sizes. */
+.segmented-control-four {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* One pixel of the border colour between the options, so the second row has its divider too (the
+     left border the other controls use would stand at the start of that row). */
+  gap: 1px;
+  background: var(--border-control);
+}
+
+.segmented-control-four .segmented-option + .segmented-option {
+  border-left: 0;
 }
 
 .preference-group {
@@ -626,6 +697,19 @@ h2 {
   color: var(--text);
   font-size: 0.8125rem;
   line-height: 1.4;
+}
+
+/* The idle warning's buttons side by side: Stay signed in, then Logout to its right. They wrap onto
+   two lines only when the screen is too narrow for both (large text on a small phone). */
+.portal-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.portal-modal-actions form {
+  margin: 0;
 }
 
 .form-error {
@@ -1629,25 +1713,16 @@ main[tabindex="-1"]:focus,
   }
 }
 
-/* The same, when the person switched High contrast on in Preferences (data-contrast="more"), on any
-   device setting (a test keeps this and the media block above identical). */
-:root[data-contrast="more"] {
-  --muted: var(--text-strong);
-  --text-soft: var(--text-strong);
-  --text: var(--text-strong);
-  --line: var(--border-control);
-  --border-soft: var(--border-control);
-  --border-card: var(--border-control);
-}
-
-/* `:where()` adds no specificity, so each selector below weighs what the media block's does and a
-   control's own focus rules treat the two the same. */
-:where([data-contrast="more"]) a:focus-visible,
-:where([data-contrast="more"]) button:focus-visible,
-:where([data-contrast="more"]) input:focus-visible,
-:where([data-contrast="more"]) select:focus-visible,
-:where([data-contrast="more"]) textarea:focus-visible,
-:where([data-contrast="more"]) [tabindex]:focus-visible {
+/* The same thick focus ring when the person chose High contrast in Preferences, on any device
+   setting (its colours are the theme block's tokens, above). `:where()` adds no specificity, so
+   each selector below weighs what the media block's does and a control's own focus rules treat the
+   two the same. */
+:where([data-theme="high-contrast"]) a:focus-visible,
+:where([data-theme="high-contrast"]) button:focus-visible,
+:where([data-theme="high-contrast"]) input:focus-visible,
+:where([data-theme="high-contrast"]) select:focus-visible,
+:where([data-theme="high-contrast"]) textarea:focus-visible,
+:where([data-theme="high-contrast"]) [tabindex]:focus-visible {
   outline: 4px solid var(--focus-ring);
   outline-offset: 2px;
 }

@@ -49,14 +49,17 @@ from carlos_patient_portal.account_settings import (
     verify_current_password,
 )
 from carlos_patient_portal.appearance import (
-    CONTRAST_MORE,
-    CONTRAST_STANDARD,
     Appearance,
     normalize_theme,
     set_appearance_cookies,
 )
 from carlos_patient_portal.audit import record_audit_event
-from carlos_patient_portal.auth import AuthenticatedPortalSession
+from carlos_patient_portal.auth import (
+    AuthenticatedPortalSession,
+    PortalSessionInvalidError,
+    idle_remaining_seconds,
+    keep_session_alive,
+)
 from carlos_patient_portal.booking_choices import (
     CHOICE_REFUSED_NOT_AVAILABLE,
     CHOICE_REFUSED_PROMPT_CLOSED,
@@ -100,6 +103,10 @@ from carlos_patient_portal.notifications import (
     send_email_change_requested_notice,
 )
 from carlos_patient_portal.outbound_messages import sender_locale_kwargs
+from carlos_patient_portal.payment_requests import (
+    PaymentRequestNotFoundError,
+    open_payment_request,
+)
 from carlos_patient_portal.presenters import (
     normalize_email_password_dashboard_provider,
     normalize_email_password_dashboard_search,
@@ -448,12 +455,8 @@ def register_portal_routes(
                 phone_number=first_form_value(form_values, "phone_number"),
                 max_failed_password_attempts=settings.auth_max_failed_password_attempts,
                 email_change_token_secret=runtime.token_keys.email_change,
-                email_change_token_ttl=timedelta(
-                    seconds=settings.email_change_token_ttl_seconds
-                ),
-                phone_change_code_ttl=timedelta(
-                    seconds=settings.phone_change_code_ttl_seconds
-                ),
+                email_change_token_ttl=timedelta(seconds=settings.email_change_token_ttl_seconds),
+                phone_change_code_ttl=timedelta(seconds=settings.phone_change_code_ttl_seconds),
             )
         except AccountSettingsStepUpError:
             return await render_async_account_change_error(
@@ -582,9 +585,7 @@ def register_portal_routes(
             template_name="auth_result.jinja",
             result_heading=text["contact_change_success_heading"],
             result_message=text[
-                "contact_change_success"
-                if notices_delivered
-                else "contact_change_notice_failed"
+                "contact_change_success" if notices_delivered else "contact_change_notice_failed"
             ],
         )
         clear_portal_session_cookie(response, settings=settings)
@@ -730,9 +731,7 @@ def register_portal_routes(
                 session,
                 authenticated_session.account,
                 token_secret=runtime.token_keys.email_change,
-                resend_cooldown=timedelta(
-                    seconds=settings.phone_change_resend_cooldown_seconds
-                ),
+                resend_cooldown=timedelta(seconds=settings.phone_change_resend_cooldown_seconds),
             )
             if runtime.sms_sender is None:
                 raise PortalSmsDeliveryError("phone confirmation delivery is not configured")
@@ -979,9 +978,7 @@ def register_portal_routes(
         # a message in the patient's name. This is the route's write; the assembler stays
         # read-only.
         try:
-            prompt = open_booking_prompt(
-                session, prompt_id, account=authenticated_session.account
-            )
+            prompt = open_booking_prompt(session, prompt_id, account=authenticated_session.account)
         except BookingPromptNotFoundError:
             return render_portal_page(
                 request,
@@ -998,6 +995,40 @@ def register_portal_routes(
             authenticated_session=authenticated_session,
             active_module="messages",
             selected_message=prompt,
+        )
+
+    @app.get("/portal/messages/payment/{payment_request_id}")
+    def portal_payment_request(
+        request: Request,
+        payment_request_id: Annotated[int, PathParam(gt=0, le=MAX_DATABASE_ID)],
+        session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
+    ) -> Response:
+        authenticated_session = get_portal_cookie_session_or_redirect(request, session)
+        if isinstance(authenticated_session, RedirectResponse):
+            return authenticated_session
+        # Opening records the first read, as for a booking prompt (a GET is safe for the same
+        # reason: the session cookie is SameSite=Strict). The patient can read a request and
+        # nothing else: there is no pay button and no post, because the portal takes no payment.
+        try:
+            payment_request = open_payment_request(
+                session, payment_request_id, account=authenticated_session.account
+            )
+        except PaymentRequestNotFoundError:
+            return render_portal_page(
+                request,
+                session,
+                authenticated_session=authenticated_session,
+                active_module="messages",
+                message_not_found=True,
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        session.commit()
+        return render_portal_page(
+            request,
+            session,
+            authenticated_session=authenticated_session,
+            active_module="messages",
+            selected_payment_request=payment_request,
         )
 
     def render_booking_refusal(
@@ -1170,12 +1201,17 @@ def register_portal_routes(
         request: Request,
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
     ) -> Response:
-        """Remember the appearance this browser chose (System, Light or Dark, and High contrast).
+        """Remember the appearance this browser chose (System, Light, Dark or High contrast).
 
-        Nothing is stored for the account: the choice is two cookies (see appearance.py), so it
+        Nothing is stored for the account: the choice is one cookie (see appearance.py), so it
         needs no migration and also applies on the sign-in page. A value that is not on the
         allow-list is the default rather than an error: a hand-edited form can only ever get the
         default look.
+
+        Two callers share this route and its CSRF check. The page's script posts each choice as it
+        is made and asks for JSON (`Accept: application/json`), so it gets a small answer and the
+        page does not reload. Without script the Save button posts the form and gets the redirect
+        back to Preferences with the "saved" notice.
         """
         form_values = await get_portal_account_form_values(
             request,
@@ -1184,14 +1220,12 @@ def register_portal_routes(
         authenticated_session = await authenticate_browser_session(request, session)
         if isinstance(authenticated_session, RedirectResponse):
             return authenticated_session
-        appearance = Appearance(
-            theme=normalize_theme(first_form_value(form_values, "theme")),
-            contrast=(
-                CONTRAST_MORE
-                if first_form_value(form_values, "contrast") == CONTRAST_MORE
-                else CONTRAST_STANDARD
-            ),
-        )
+        appearance = Appearance(theme=normalize_theme(first_form_value(form_values, "theme")))
+        if "application/json" in request.headers.get("accept", ""):
+            answer = JSONResponse({"theme": appearance.theme})
+            answer.headers["Cache-Control"] = "no-store"
+            set_appearance_cookies(answer, appearance, secure=not settings.is_development)
+            return answer
         response = RedirectResponse(
             # URLPath.path cannot contain the scheme or authority from the request.
             # nosemgrep: python.fastapi.web.tainted-redirect-fastapi.tainted-redirect-fastapi
@@ -1231,3 +1265,53 @@ def register_portal_routes(
         )
         clear_portal_session_cookie(response, settings=settings)
         return response
+
+    @app.post("/portal/session/keepalive")
+    async def portal_session_keepalive(
+        request: Request,
+        session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
+    ) -> Response:
+        """The signed-in page's keep-alive (#149): any activity on the page restarts the idle clock.
+
+        Same CSRF rule as the other signed-in POSTs. Answers how many seconds are left, as a
+        number (never a time), so that the page counts down on its own clock. Only the idle clock
+        moves: the session's absolute lifetime never does, and the answer is the smaller of the
+        two. A session that is gone, revoked, locked or past its idle limit gets 401 with the
+        sign-in address and a cleared cookie, as the other JSON posts do.
+        """
+        await get_portal_account_form_values(
+            request,
+            csrf_error_detail="the session could not be extended",
+        )
+        session_token = request.cookies.get(PORTAL_SESSION_COOKIE_NAME)
+        refused = JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": AUTHENTICATION_REQUIRED_DETAIL},
+            headers={
+                "Location": request.url_for("index").path,
+                "Cache-Control": "no-store",
+            },
+        )
+        if session_token is None:
+            clear_portal_session_cookie(refused, settings=settings)
+            return refused
+        try:
+            authenticated = await run_in_threadpool(
+                keep_session_alive,
+                session,
+                session_token=session_token,
+                session_token_secret=runtime.token_keys.session,
+                idle_timeout=runtime.auth_policy.session_idle_timeout,
+            )
+        except (PortalSessionInvalidError, ValueError):
+            clear_portal_session_cookie(refused, settings=settings)
+            return refused
+        return JSONResponse(
+            content={
+                "remaining_seconds": idle_remaining_seconds(
+                    authenticated,
+                    idle_timeout=runtime.auth_policy.session_idle_timeout,
+                )
+            },
+            headers={"Cache-Control": "no-store"},
+        )

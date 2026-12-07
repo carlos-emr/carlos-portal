@@ -136,7 +136,19 @@ def production_preflight(argv: Sequence[str] | None = None) -> None:
     except (SettingsError, ValidationError) as exc:
         checks = _configuration_failure_checks(exc)
     else:
-        checks = collect_production_preflight(settings)
+        try:
+            checks = collect_production_preflight(settings)
+        # Deployment tooling reads one JSON verdict and the exit code. A failure no check expected
+        # still fails closed that way, naming only the error type: exception text can carry the
+        # database URL or other configuration values, so it is never printed (no traceback either).
+        except Exception as exc:
+            checks = [
+                PreflightCheck(
+                    "preflight",
+                    "fail",
+                    f"preflight could not complete ({type(exc).__name__})",
+                )
+            ]
     passed = all(check.passed for check in checks)
     print(
         json.dumps(

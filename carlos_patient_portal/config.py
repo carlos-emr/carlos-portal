@@ -346,6 +346,13 @@ class Settings(BaseSettings):
     clinic_contact_url: str | None = Field(default=None, max_length=2048)
     # A booking prompt disappears from the patient's messages after this long.
     booking_prompt_ttl_days: int = Field(default=90, ge=1, le=366)
+    # A payment request disappears from the patient's messages after this long unpaid; a paid one
+    # stays as a record of payment.
+    payment_request_ttl_days: int = Field(default=90, ge=1, le=366)
+    # How the clinic wants to be paid (for example an Interac e-Transfer address, or "at the front
+    # desk"), shown with every payment request as plain text. The clinic's own words: no markup,
+    # escaped where shown. Unset, a request tells the patient to contact the clinic.
+    payment_instructions: str | None = Field(default=None, max_length=500)
     # Where an offered appointment time can be, as comma-separated `code=Label` pairs such as
     # "main=Main Street Office,east=East Office". CARLOS sends a code with a time; the patient sees
     # the label. Unset, CARLOS cannot send a location with an offered time.
@@ -585,6 +592,9 @@ class Settings(BaseSettings):
     # CARLOS's claim (carlos-portal#16) leases a request for this long. A poller that stops before
     # reporting its result releases the request to the next claim once the lease has run out.
     self_signup_claim_lease_seconds: int = Field(default=5 * 60, ge=30, le=60 * 60)
+    # How long after an invite was last sent the sign-up job may ask for a new code for it (the
+    # portal's clock). The CARLOS design suggests 30 minutes.
+    self_signup_invite_resend_cooldown_seconds: int = Field(default=30 * 60, ge=60, le=24 * 60 * 60)
     # Every answered request takes at least this long, so a stored request and one refused by a
     # rate limit cannot be told apart by timing. 0 turns the floor off (tests only).
     self_signup_response_floor_ms: int = Field(default=250, ge=0, le=5_000)
@@ -1256,6 +1266,42 @@ class Settings(BaseSettings):
                         "assertion public key; every job needs its own key pair"
                     )
 
+    def validate_no_development_settings_outside_development(self) -> None:
+        """Refuse a development-only setting outside development, so a mistake fails loudly.
+
+        Outside development these switches are inert (the development gates all hang on
+        `is_development`), which is why a production file that carried one used to start normally
+        with no sign of the mistake. Production preflight and every process start now refuse it,
+        naming the variable (never its value):
+
+        * `PATIENT_PORTAL_ENABLE_DEV_ADMIN=true` and any `PATIENT_PORTAL_DEV_ADMIN_TOKEN`
+          (the development admin API);
+        * `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX=true` written explicitly, where that setting
+          exists (the development mail outbox; its default of true is harmless and not refused,
+          and `false` is the documented way to turn it off, so only an explicit true is).
+
+        `PATIENT_PORTAL_ENABLE_DEV_ADMIN=false`, as the production example file has it, stays valid.
+        """
+        if self.is_development:
+            return
+        present = []
+        if self.enable_dev_admin:
+            present.append("PATIENT_PORTAL_ENABLE_DEV_ADMIN")
+        if self.dev_admin_token is not None:
+            present.append("PATIENT_PORTAL_DEV_ADMIN_TOKEN")
+        mail_outbox = "development_mail_outbox"
+        if (
+            mail_outbox in type(self).model_fields
+            and mail_outbox in self.model_fields_set
+            and getattr(self, mail_outbox)
+        ):
+            present.append("PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX")
+        if present:
+            raise ValueError(
+                "development-only settings must not be set outside development: "
+                + ", ".join(present)
+            )
+
     def validate_admin_and_mfa_policy(self) -> None:
         if self.is_dev_admin_enabled and self.dev_admin_token is None:
             raise ValueError(
@@ -1618,6 +1664,7 @@ class Settings(BaseSettings):
         self.validate_required_production_services()
         self.validate_internal_api_rotation_policy()
         self.validate_job_assertion_keyring_policy()
+        self.validate_no_development_settings_outside_development()
         self.validate_admin_and_mfa_policy()
         self.validate_smtp_policy()
         self.validate_sms_policy()
@@ -1672,6 +1719,7 @@ class OutboxSettings(Settings):
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_SECRET or "
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_KEYRING must be set outside development"
             )
+        self.validate_no_development_settings_outside_development()
         self.validate_smtp_policy()
         self.validate_database_transport_policy()
         self.validate_clinic_policy()

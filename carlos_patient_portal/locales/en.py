@@ -90,6 +90,21 @@ TEXT: dict[str, str] = {
     "booking_prompt_suggested_by_clinic": "Your clinic suggested this appointment.",
     "booking_prompt_title_annual_exam": "Book your annual exam",
     "booking_prompt_title_follow_up": "Book a follow-up appointment",
+    "payment_request_amount": "Amount due",
+    "payment_request_contact": "Please contact {clinic_name} to arrange payment.",
+    "payment_request_due": "Due {due}",
+    "payment_request_how_to_pay": "How to pay",
+    "payment_request_includes_tax": "Includes {tax} in tax",
+    "payment_request_no_online": (
+        "You cannot pay on this site. The clinic marks this request paid once it has recorded "
+        "your payment."
+    ),
+    "payment_request_status_open": "Payment requested",
+    "payment_request_status_paid": "Payment received. Thank you.",
+    "payment_request_form_or_note_title": "A payment is requested for a form or note",
+    "payment_request_missed_appointment_title": ("A payment is requested for a missed appointment"),
+    "payment_request_other_title": "A payment is requested by your clinic",
+    "payment_request_uninsured_service_title": "A payment is requested for an uninsured service",
     "booking_prompt_title_lab_review": "Book an appointment to review your lab results",
     "booking_prompt_urgency_as_soon_as_possible": "Please book as soon as possible.",
     "booking_prompt_urgency_routine": "Please book at a time that suits you.",
@@ -293,12 +308,21 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Verify",
     "mfa_verification_failed": "Two-step verification could not be completed.",
     "modal_close": "OK",
+    "idle_warning_title": "Your session is about to end",
+    "idle_warning_body": (
+        "For your privacy you will be signed out in {seconds} seconds unless you stay signed in."
+    ),
+    "idle_stay_signed_in": "Stay signed in",
+    "signed_out_idle_notice": "You were signed out because the page was idle.",
     "module_navigation": "Portal modules",
     "mfa_method": "Method",
     "new_password": "New password",
     "new_password_confirmation": "Confirm new password",
     "next": "Next",
-    "no_email_passwords": "No document passwords",
+    "no_email_passwords": (
+        "No document passwords yet. Passwords for encrypted documents your clinic sends outside "
+        "myCarlos (for example, a PDF by email) appear here when your clinic provides them."
+    ),
     "no_matching_email_passwords": "No matching document passwords",
     "open_reset_page": "Open reset page",
     "password_label": "Password",
@@ -336,6 +360,9 @@ TEXT: dict[str, str] = {
     "appearance_high_contrast_help": "Stronger text and borders, and a thicker focus outline.",
     "preferences_save": "Save preferences",
     "preferences_saved": "Preferences saved.",
+    "preferences_save_failed": (
+        "Your choice could not be saved, so the page went back to the one before."
+    ),
     "preferences_language": "Language",
     "password_updated": "Password updated",
     "patient_dashboard": "Patient dashboard",
@@ -549,7 +576,6 @@ MYCARLOS_TEXT: dict[str, str] = {
     "mycarlos_not_seen": "Not yet seen",
     "mycarlos_mfa_required": "Verify your sign-in before linking or removing a device.",
     "mycarlos_verify": "Verify sign-in",
-    "mycarlos_verify_to_create": "Verify sign-in to create a code",
     "mycarlos_portal_address": "Portal address",
     "mycarlos_qr_label": "Scan in myCarlos",
     "mycarlos_qr_alt": "QR code for linking myCarlos to this portal.",

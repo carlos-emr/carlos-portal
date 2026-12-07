@@ -1,9 +1,12 @@
+import re
 from pathlib import Path
 
 import yaml
 
 from carlos_patient_portal import cli, models
+from carlos_patient_portal.body_limit import internal_body_limit
 from carlos_patient_portal.config import DEFAULT_SOURCE_CODE_URL, OutboxSettings, Settings
+from carlos_patient_portal.mailbox_codec import MAX_SEALED, MAX_UPLOAD
 from carlos_patient_portal.preflight import TABLES_WITHOUT_SEQUENCES
 
 PACKAGE_ROOT = Path(__file__).parents[1] / "carlos_patient_portal"
@@ -422,7 +425,9 @@ def test_reference_proxy_omits_raw_request_target_and_limits_expensive_routes() 
         "/api/mycarlos/link",
     ):
         assert route in configuration
-    assert configuration.count("limit_req zone=") == 12
+    # 12 for the sign-in, reset, activation, MFA, sign-up and link routes (each also under
+    # /patient/), plus the two device-mailbox locations (/api/mycarlos/ and /patient/api/mycarlos/).
+    assert configuration.count("limit_req zone=") == 14
     # The sign-up page is limited on submission only, so reloading the form costs nothing.
     signup_key_map = configuration.split("map $request_method $portal_signup_limit_key {", 1)[1]
     signup_key_map = signup_key_map.split("}", 1)[0]
@@ -488,6 +493,77 @@ def test_reference_proxy_restricts_every_internal_prefix_not_just_the_carlos_one
     patient_internal_block = patient_internal_block.split("}", 1)[0]
     assert "return 404;" in patient_internal_block
     assert "proxy_pass" not in patient_internal_block
+
+
+def test_reference_proxy_takes_a_sealed_delivery_up_to_the_mailbox_limit_there_only() -> None:
+    """Left at the server-wide 8m, nginx refused (413) a sealed copy over 8 MiB (the mailbox: 20).
+
+    CARLOS shows a 413 as a failed send (`invalid_delivery`) for a document the software says is
+    fine. Only the delivery upload route gets the larger limit, so every other route keeps the 8m.
+    """
+    configuration = (PACKAGE_ROOT / "deploy" / "nginx.conf").read_text()
+    mib = 1024 * 1024
+
+    # The server-wide limit is unchanged.
+    assert configuration.count("client_max_body_size 8m;") == 1
+    # The one larger limit is nested in the CARLOS location (a separate regex location would
+    # never be considered inside the `^~` prefix), and is the mailbox limit with headroom.
+    internal_block = configuration.split("location ^~ /internal/carlos/ {", 1)[1]
+    internal_block = internal_block.split("\n  }", 1)[0]
+    upload_header = "location ~ ^/internal/carlos/patients/[^/]+/mycarlos/deliveries$ {"
+    assert configuration.count(upload_header) == 1
+    assert upload_header in internal_block
+    upload_block = internal_block.split(upload_header, 1)[1].split("\n    }", 1)[0]
+    assert "client_max_body_size 21m;" in upload_block
+    assert "proxy_pass http://carlos_patient_portal;" in upload_block
+    assert configuration.count("client_max_body_size 21m;") == 1
+    assert 21 * mib > MAX_UPLOAD
+    assert 21 * mib - MAX_UPLOAD >= mib - 4096 - 16  # headroom of about 1 MiB over the real limit
+    assert MAX_SEALED == 20 * mib
+
+    # The regex covers the application's own delivery route and nothing else under the prefix.
+    pattern = re.compile(upload_header.removeprefix("location ~ ").removesuffix(" {"))
+    for path in ("/internal/carlos/patients/123/mycarlos/deliveries",):
+        assert pattern.fullmatch(path)
+        assert internal_body_limit(path) == MAX_UPLOAD
+    for path in (
+        "/internal/carlos/patients/123/mycarlos/devices",
+        "/internal/carlos/patients/123/mycarlos/deliveries/extra",
+        "/internal/carlos/mycarlos/clinic-keys",
+    ):
+        assert not pattern.fullmatch(path)
+
+
+def test_reference_proxy_rate_limits_the_device_mailbox_routes_too() -> None:
+    """Sign-in, reset, activation, MFA, sign-up and linking had `limit_req`; devices had none."""
+    configuration = (PACKAGE_ROOT / "deploy" / "nginx.conf").read_text()
+
+    zone = "limit_req_zone $binary_remote_addr zone=portal_mycarlos_device:10m rate=120r/m;"
+    assert configuration.count(zone) == 1
+    # http-context, so before the server block.
+    assert configuration.index(zone) < configuration.index("server {")
+    for header, proxy in (
+        ("location ^~ /api/mycarlos/ {", "proxy_pass http://carlos_patient_portal;"),
+        (
+            "location ^~ /patient/api/mycarlos/ {",
+            "proxy_pass http://carlos_patient_portal/api/mycarlos/;",
+        ),
+    ):
+        block = configuration.split(header, 1)[1].split("\n  }", 1)[0]
+        assert "limit_req zone=portal_mycarlos_device burst=60 nodelay;" in block
+        assert proxy in block
+    # A refused request is 429, which the myCarlos client reads as "slow down" (it honours
+    # Retry-After and waits); nginx's default 503 would read as "the portal is down". The
+    # server-level setting reaches every location, so none of the new ones may override it.
+    first_location = configuration.index("  location ")
+    assert configuration.count("limit_req_status 429;") == 1
+    assert configuration.index("limit_req_status 429;") < first_location
+    assert "limit_req_status 503" not in configuration
+    # The exact-match link routes keep their own, stricter zone (an exact match beats a prefix).
+    for header in ("location = /api/mycarlos/link {", "location = /patient/api/mycarlos/link {"):
+        block = configuration.split(header, 1)[1].split("\n  }", 1)[0]
+        assert "limit_req zone=portal_mycarlos_link burst=2 nodelay;" in block
+        assert "portal_mycarlos_device" not in block
 
 
 def test_reference_proxy_replaces_untrusted_forwarded_for_in_every_proxy_block() -> None:

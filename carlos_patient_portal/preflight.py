@@ -46,6 +46,7 @@ EXPECTED_TABLE_PRIVILEGES = {
     "patient_portal_email_change_requests": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_invites": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mfa_challenges": ORDINARY_TABLE_PRIVILEGES,
+    "patient_portal_payment_requests": frozenset({"select", "insert", "update"}),
     "patient_portal_mycarlos_approval_clinics": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_approval_codes": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_approval_requests": ORDINARY_TABLE_PRIVILEGES,
@@ -1131,7 +1132,10 @@ def collect_production_preflight(settings: Settings) -> list[PreflightCheck]:
             lock_timeout_ms=settings.database_lock_timeout_ms,
             sqlite_busy_timeout_ms=settings.sqlite_busy_timeout_ms,
         )
-    except (SQLAlchemyError, ValueError) as exc:
+    # ImportError: SQLAlchemy imports the driver (psycopg) while building the engine. A missing or
+    # broken driver must give the same fail-closed JSON as any other configuration failure, not a
+    # traceback that a deploy script cannot read.
+    except (SQLAlchemyError, ValueError, ImportError) as exc:
         checks.append(
             PreflightCheck(
                 "database_configuration",
