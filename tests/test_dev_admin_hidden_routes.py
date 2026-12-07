@@ -58,7 +58,7 @@ def assert_plain_not_found(response, *, secrets: tuple[str, ...] = ()) -> None:
 
 
 @pytest.mark.parametrize(("method", "path", "body"), DEV_ADMIN_ROUTES)
-def test_no_dev_admin_route_exists_in_a_staging_portal(method, path, body) -> None:
+def test_a_staging_portal_answers_not_found_to_every_dev_admin_route(method, path, body) -> None:
     app = main.create_app(staging_settings())
     client = TestClient(app, base_url="https://portal.example.test")
 
@@ -69,7 +69,7 @@ def test_no_dev_admin_route_exists_in_a_staging_portal(method, path, body) -> No
 
 
 @pytest.mark.parametrize(("method", "path", "body"), DEV_ADMIN_ROUTES)
-def test_no_dev_admin_route_exists_in_development_without_the_flag(method, path, body) -> None:
+def test_development_without_the_flag_answers_not_found_to_every_dev_admin_route(method, path, body) -> None:
     app = main.create_app(
         development_settings(
             database_url="sqlite+pysqlite:///:memory:",
