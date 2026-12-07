@@ -473,77 +473,87 @@ def test_linked_devices_are_cards_on_the_link_page_and_account_only_points_to_th
     assert "Manage your linked devices on the Link myCarlos page." in account_page
 
 
-def test_linked_devices_with_none_show_a_card_with_the_create_a_code_action():
+def _devices_section(page_text):
+    """The Linked devices section of the Link myCarlos page, from its heading to its end."""
+    start = page_text.index('id="mycarlos-devices-heading"')
+    return page_text[start : page_text.index("</section>", start)]
+
+
+def test_linked_devices_with_none_show_a_card_with_no_second_create_a_code_action():
     app, client, sms, _account = make_portal()
     sign_in(client, sms)
     link_page = client.get("/portal/mycarlos").text
     assert "mycarlos-devices-empty" in link_page
     assert "No linked devices yet" in link_page
-    assert 'href="#mycarlos-link-action"' in link_page
-    # The card's action points at the page's Create a code button.
+    # The page's one Create a code button is the one under the code, above the devices section.
     assert re.search(
         r'<button[^>]*id="mycarlos-link-action"[^>]*>Create a code</button>', link_page
     )
+    assert link_page.count("Create a code</button>") == 1
+    assert link_page.index('id="mycarlos-link-action"') < link_page.index(
+        'id="mycarlos-devices-heading"'
+    )
+    # The card keeps its title and text and has no action of its own: no link, no button, nothing
+    # that points at the one above.
+    section = _devices_section(link_page)
+    assert "No linked devices yet" in section
+    assert MYCARLOS_TEXT_CATALOG["en"]["mycarlos_devices_empty_body"] in section
+    assert "<a " not in section and "<button" not in section
+    assert "primary-action" not in section
+    assert 'href="#mycarlos-link-action"' not in link_page
     # Only the empty-state card: no device cards.
     assert 'class="mycarlos-device-card"' not in link_page
 
 
-def test_linked_devices_empty_card_points_to_verify_when_a_step_up_is_needed():
+def test_linked_devices_empty_card_has_no_verify_action_either_when_a_step_up_is_needed():
     app, client, sms, _account = make_portal(require_mfa=False)
     sign_in(client, sms, mfa=False)
     link_page = client.get("/portal/mycarlos").text
-    # Without the MFA proof the page offers Verify, not Create a code; the empty card's link
-    # must still land on a real element, and that element is the Verify button.
+    # Without the MFA proof the page offers Verify, not Create a code, once, under the code area.
     assert "mycarlos-devices-empty" in link_page
-    assert 'href="#mycarlos-link-action"' in link_page
     assert link_page.count('id="mycarlos-link-action"') == 1
     verify = re.search(r'<button[^>]*id="mycarlos-link-action"[^>]*>([^<]+)</button>', link_page)
     assert verify is not None and verify.group(1) == MYCARLOS_TEXT_CATALOG["en"]["mycarlos_verify"]
     assert 'action="/portal/mycarlos/code"' not in link_page
-    # The label says what the link leads to: the Verify step, not "Create a code".
-    card_link = re.search(
-        r'<a class="primary-action" href="#mycarlos-link-action">([^<]+)</a>', link_page
-    )
-    assert card_link is not None
-    assert card_link.group(1) == MYCARLOS_TEXT_CATALOG["en"]["mycarlos_verify_to_create"]
-    assert card_link.group(1) == "Verify sign-in to create a code"
+    section = _devices_section(link_page)
+    assert "<a " not in section and "<button" not in section
+    assert 'href="#mycarlos-link-action"' not in link_page
 
 
-def _action_anchor_has_a_target(page_text):
-    """The empty card's link goes to #mycarlos-link-action: if on the page, one element is it."""
-    if 'href="#mycarlos-link-action"' not in page_text:
-        return True
-    return page_text.count('id="mycarlos-link-action"') == 1
-
-
-def test_the_empty_card_link_always_has_exactly_one_target_or_is_not_there():
-    # Normal state (Create a code), MFA state (Verify), a code just issued (another code), and the
-    # removal confirmation, which shows no list at all: never a link to nothing, never two targets.
+def test_no_state_of_the_link_page_offers_create_a_code_in_the_devices_section():
+    # Normal state, a code just issued (Create another code), a list of devices, the removal
+    # confirmation (no list at all) and the verify state: the action exists once where there is one,
+    # and the Linked devices section never carries a second.
     app, client, sms, account_id = make_portal()
     sign_in(client, sms)
     normal = client.get("/portal/mycarlos").text
-    assert 'href="#mycarlos-link-action"' in normal and _action_anchor_has_a_target(normal)
+    assert normal.count('id="mycarlos-link-action"') == 1
     csrf = form_token(client)
     issued = client.post("/portal/mycarlos/code", data={"csrf_token": csrf}).text
-    assert 'href="#mycarlos-link-action"' in issued and _action_anchor_has_a_target(issued)
     assert MYCARLOS_TEXT_CATALOG["en"]["mycarlos_another"] in issued
+    assert issued.count('id="mycarlos-link-action"') == 1
+    assert issued.count(MYCARLOS_TEXT_CATALOG["en"]["mycarlos_another"]) == 1
+    assert 'href="#mycarlos-link-action"' not in issued
     key = stored_device(app, account_id, "FAKE confirm card", "FAKE confirm phone")
+    with_device = client.get("/portal/mycarlos").text
+    section = _devices_section(with_device)
+    # A list of devices carries each card's own Remove link and nothing that creates a code.
+    assert "Create a code" not in section and "Create another code" not in section
+    assert "primary-action" not in section
     confirmation = client.get(f"/portal/account/mycarlos/devices/{key}/remove").text
-    # No devices section, so no card and no link: nothing can point at a missing button.
     assert "mycarlos-devices-heading" not in confirmation
     assert 'href="#mycarlos-link-action"' not in confirmation
     app2, client2, sms2, _account2 = make_portal(require_mfa=False)
     sign_in(client2, sms2, mfa=False)
     needs_verify = client2.get("/portal/mycarlos").text
-    assert 'href="#mycarlos-link-action"' in needs_verify
-    assert _action_anchor_has_a_target(needs_verify)
+    assert needs_verify.count('id="mycarlos-link-action"') == 1
+    assert 'href="#mycarlos-link-action"' not in needs_verify
 
 
 @pytest.mark.parametrize("locale", sorted(MYCARLOS_TEXT_CATALOG))
-def test_the_verify_to_create_label_exists_in_every_language_and_differs_from_create(locale):
-    text = MYCARLOS_TEXT_CATALOG[locale]
-    assert text["mycarlos_verify_to_create"].strip()
-    assert text["mycarlos_verify_to_create"] != text["mycarlos_create"]
+def test_the_verify_to_create_label_is_gone_from_every_language(locale):
+    # The empty card's second action was the only user of this label.
+    assert "mycarlos_verify_to_create" not in MYCARLOS_TEXT_CATALOG[locale]
 
 
 def test_removing_a_device_comes_back_to_the_link_page_with_the_result_announced():

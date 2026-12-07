@@ -565,3 +565,92 @@ const showRelativeTimes = () => {
   }
 };
 showRelativeTimes();
+
+// Preferences > Appearance: a choice applies the moment it is made, with no Save click. The page's
+// data-theme changes at once (the same attribute the server puts on <html> for the first paint, so
+// the two never disagree) and the choice is posted in the background with the form's own CSRF
+// token. If it is not saved, the page goes back to the stored choice and says so, so it never
+// shows a look that will not be there next time. Without script the form's own Save button (inside
+// <noscript>) posts it as before.
+const APPEARANCE_CHOSEN_THEMES = ["light", "dark", "high-contrast"];
+const APPEARANCE_COLOR_SCHEMES = { light: "light", dark: "dark", "high-contrast": "dark" };
+const applyAppearance = (theme) => {
+  const root = document.documentElement;
+  if (!root) {
+    return;
+  }
+  if (APPEARANCE_CHOSEN_THEMES.includes(theme)) {
+    root.setAttribute("data-theme", theme);
+  } else {
+    root.removeAttribute("data-theme");
+  }
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) {
+    meta.setAttribute("content", APPEARANCE_COLOR_SCHEMES[theme] || "light dark");
+  }
+};
+const setupAppearanceForm = () => {
+  if (typeof document.querySelector !== "function") {
+    return;
+  }
+  const form = document.querySelector("form[data-appearance-form]");
+  if (!(form instanceof HTMLFormElement) || typeof fetch !== "function") {
+    return;
+  }
+  const checkedTheme = () => {
+    const checked = form.querySelector('input[name="theme"]:checked');
+    return checked instanceof HTMLInputElement ? checked.value : "system";
+  };
+  // What the server holds. Saves go one after another, so quick clicks end on the last choice.
+  let storedTheme = checkedTheme();
+  let saving = Promise.resolve();
+  let latest = 0;
+  form.addEventListener("change", (event) => {
+    const radio = event.target;
+    if (!(radio instanceof HTMLInputElement) || radio.name !== "theme") {
+      return;
+    }
+    const theme = radio.value;
+    const mine = ++latest;
+    applyAppearance(theme);
+    const tokenField = form.querySelector('input[name="csrf_token"]');
+    const body = new URLSearchParams({
+      theme,
+      csrf_token: tokenField instanceof HTMLInputElement ? tokenField.value : "",
+    });
+    saving = saving.then(() =>
+      fetch(form.action, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body,
+      })
+        .then((response) => {
+          // A redirect (the session ended: sign-in page) or a page that is not JSON is no save.
+          const type = response.headers ? response.headers.get("Content-Type") || "" : "";
+          if (!response.ok || response.redirected || !type.includes("json")) {
+            throw new Error("not saved");
+          }
+          storedTheme = theme;
+          announce(form.dataset.savedText || "");
+        })
+        .catch(() => {
+          if (mine !== latest) {
+            // A later click is still to be saved; it sets the look, so a failed earlier save
+            // must not put the old one back over it.
+            return;
+          }
+          applyAppearance(storedTheme);
+          const previous = form.querySelector(`input[name="theme"][value="${storedTheme}"]`);
+          if (previous instanceof HTMLInputElement) {
+            previous.checked = true;
+          }
+          announce(form.dataset.failedText || "");
+        }),
+    );
+  });
+};
+setupAppearanceForm();

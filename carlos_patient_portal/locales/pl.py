@@ -99,6 +99,23 @@ TEXT: dict[str, str] = {
     "booking_prompt_suggested_by_clinic": "Przychodnia proponuje tę wizytę.",
     "booking_prompt_title_annual_exam": "Proszę umówić coroczne badanie",
     "booking_prompt_title_follow_up": "Proszę umówić wizytę kontrolną",
+    "payment_request_amount": "Kwota do zapłaty",
+    "payment_request_contact": "Skontaktuj się z {clinic_name}, aby uzgodnić płatność.",
+    "payment_request_due": "Termin: {due}",
+    "payment_request_how_to_pay": "Jak zapłacić",
+    "payment_request_includes_tax": "W tym podatek: {tax}",
+    "payment_request_no_online": (
+        "Nie można zapłacić na tej stronie. Klinika oznaczy ten wniosek jako opłacony, gdy "
+        "zarejestruje Twoją płatność."
+    ),
+    "payment_request_status_open": "Prośba o płatność",
+    "payment_request_status_paid": "Płatność otrzymana. Dziękujemy.",
+    "payment_request_form_or_note_title": "Prośba o płatność za formularz lub zaświadczenie",
+    "payment_request_missed_appointment_title": "Prośba o płatność za nieodbytą wizytę",
+    "payment_request_other_title": "Twoja klinika prosi o płatność",
+    "payment_request_uninsured_service_title": (
+        "Prośba o płatność za usługę nieobjętą ubezpieczeniem"
+    ),
     "booking_prompt_title_lab_review": (
         "Proszę umówić wizytę w celu omówienia wyników badań laboratoryjnych"
     ),
@@ -337,12 +354,23 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Proszę zweryfikować",
     "mfa_verification_failed": "Nie udało się ukończyć weryfikacji dwuetapowej.",
     "modal_close": "OK",
+    "idle_warning_title": "Twoja sesja zaraz się zakończy",
+    "idle_warning_body": (
+        "Dla Twojej prywatności zostaniesz wylogowany za {seconds} s, "
+        "chyba że pozostaniesz zalogowany."
+    ),
+    "idle_stay_signed_in": "Pozostań zalogowany",
+    "signed_out_idle_notice": "Wylogowano Cię, ponieważ strona była nieaktywna.",
     "module_navigation": "Moduły portalu",
     "mfa_method": "Metoda",
     "new_password": "Nowe hasło",
     "new_password_confirmation": "Proszę potwierdzić nowe hasło",
     "next": "Następna",
-    "no_email_passwords": "Brak haseł dokumentów",
+    "no_email_passwords": (
+        "Brak haseł dokumentów. Hasła do zaszyfrowanych dokumentów, które Twoja klinika wysyła "
+        "poza myCarlos (na przykład plik PDF e-mailem), pojawiają się tutaj, gdy klinika je "
+        "udostępni."
+    ),
     "no_matching_email_passwords": "Brak pasujących haseł dokumentów",
     "of": "z",
     "open_reset_page": "Proszę otworzyć stronę resetowania",
@@ -386,6 +414,7 @@ TEXT: dict[str, str] = {
     "appearance_high_contrast_help": "Wyraźniejszy tekst i obramowania oraz grubszy obrys fokusu.",
     "preferences_save": "Zapisz preferencje",
     "preferences_saved": "Preferencje zapisane.",
+    "preferences_save_failed": "Nie udało się zapisać wyboru, więc strona wróciła do poprzedniego.",
     "preferences_language": "Język",
     "password_updated": "Hasło zaktualizowane",
     "patient_dashboard": "Panel pacjenta",
@@ -633,7 +662,6 @@ MYCARLOS_TEXT: dict[str, str] = {
         "Proszę potwierdzić logowanie przed połączeniem lub usunięciem urządzenia."
     ),
     "mycarlos_verify": "Proszę potwierdzić logowanie",
-    "mycarlos_verify_to_create": "Proszę potwierdzić logowanie, aby utworzyć kod",
     "mycarlos_portal_address": "Adres portalu",
     "mycarlos_qr_label": "Proszę zeskanować w myCarlos",
     "mycarlos_qr_alt": "Kod QR do połączenia myCarlos z tym portalem.",
