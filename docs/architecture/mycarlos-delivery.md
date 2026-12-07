@@ -512,6 +512,7 @@ vector the same way.
 | `GET /api/mycarlos/deliveries` | Device | List this device's waiting copies (outer records). Also the check-in. |
 | `GET /api/mycarlos/deliveries/{delivery_id}` | Device | Download one copy (`application/octet-stream`) |
 | `POST /api/mycarlos/deliveries/{delivery_id}/receipt` | Device | Body `{"receipt": "<compact receipt>"}`. Deletes the copy. |
+| `POST /api/mycarlos/device/remove` | Device | The app's Unlink: removes this device (see "Removing a device"). No body. |
 | `/internal/carlos/...` | CARLOS, staff or job assertion (the existing contract) | Upload copies, list a patient's devices and fetch delivery events. Their exact shape is M2–M4 detail; the stored fields are fixed above. |
 
 ### Upload checks
@@ -533,13 +534,19 @@ portal's own tables:
 
 ### Removing a device
 
-**Who:** the patient, under Linked devices, or staff, through CARLOS.
+**Who:** the patient, under Linked devices; the patient from the app (Unlink), which signs
+`POST /api/mycarlos/device/remove` with the device's own key, no body and no query; or staff,
+through CARLOS. An Unlink is recorded as removed by the patient (audit reason
+`removed_from_app`). It answers `{"status": "removed"}`, or `device_removed` (403) when the
+device was already removed.
 
 **What happens:** removing a device removes that one link (keys are per link). The portal then:
 - marks the device removed;
 - hard-deletes all of that link's waiting copies at once;
 - records an event for CARLOS's delivery-sync job. CARLOS then shows those copies as "removed"
-  and stops sending to that device.
+  and stops sending to that device. The event is written in the same transaction whether or not
+  the mailbox routes are on; only an account with no recipient ID, which CARLOS never had, gets
+  none.
 
 **Afterwards:**
 - Every request signed with that link's key, including a late pickup or receipt, gets

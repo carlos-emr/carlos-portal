@@ -2190,7 +2190,6 @@ def register_internal_mycarlos_routes(
     app: FastAPI,
     deps: InternalRouteDependencies,
     *,
-    mailbox_enabled: bool = False,
     hold_days: int = 30,
 ) -> None:
     """Send to myCarlos (carlos-portal#41): clinic keys from CARLOS, and a patient's devices.
@@ -2307,7 +2306,6 @@ def register_internal_mycarlos_routes(
             account_id=account_id,
             device_key_id=device_key_id,
             removed_by=MYCARLOS_REMOVED_BY_STAFF,
-            mailbox_enabled=mailbox_enabled,
         )
         if removal is None:
             raise HTTPException(status_code=404, detail="device not found")
@@ -2354,7 +2352,6 @@ def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> N
         register_internal_mycarlos_routes(
             app,
             deps,
-            mailbox_enabled=runtime.settings.mycarlos_mailbox_enabled,
             hold_days=runtime.settings.mycarlos_mailbox_hold_days,
         )
         if runtime.settings.mycarlos_mailbox_enabled:

@@ -65,14 +65,24 @@ from tests.test_mycarlos_availability_store import migrated  # noqa: F401
 PENDING_COOKIE = web_support.MFA_PENDING_COOKIE_NAME
 
 
-def full_cooldown_retry_after(refused) -> str:
-    """The refusal's Retry-After, right after the one send: the whole 60 s cooldown.
+@pytest.fixture
+def frozen_sign_in_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Holds the sign-in's clock at one instant, so the send and the refusal share it.
 
-    It is counted from the clock at the refusal, so a slow runner can be a second past the send
-    (59 on a 41-minute CI run); anything else is a real change.
+    The cooldown is counted from the clock at the refusal; on a real clock a slow runner can be a
+    second past the send (59 on a 41-minute CI run). Frozen, the refusal is exactly at the send.
+    """
+    instant = utc_now()
+    monkeypatch.setattr(auth, "utc_now", lambda: instant)
+
+
+def full_cooldown_retry_after(refused) -> str:
+    """The refusal's Retry-After, at the instant of the one send: the whole 60 s cooldown.
+
+    Callers use `frozen_sign_in_clock`.
     """
     seconds = refused.headers["retry-after"]
-    assert seconds in {"59", "60"}
+    assert seconds == "60"
     return seconds
 
 
@@ -203,6 +213,7 @@ def test_resuming_resets_no_limit_and_does_not_extend_the_challenge() -> None:
         assert len(list(session.scalars(select(PatientPortalMfaChallenge)))) == 1
 
 
+@pytest.mark.usefixtures("frozen_sign_in_clock")
 def test_without_the_cookie_the_refusal_and_retry_after_are_unchanged() -> None:
     sender = RecordingPortalEmailSender()
     app = migrated_development_app(email_sender=sender)
@@ -221,6 +232,7 @@ def test_without_the_cookie_the_refusal_and_retry_after_are_unchanged() -> None:
 
 
 @pytest.mark.parametrize("stale", ["expired", "cancelled", "unknown_token"])
+@pytest.mark.usefixtures("frozen_sign_in_clock")
 def test_a_stale_cookie_keeps_the_refusal_and_is_cleared(stale: str) -> None:
     sender = RecordingPortalEmailSender()
     app = migrated_development_app(email_sender=sender)
@@ -322,6 +334,7 @@ def test_the_resume_is_audited_as_its_own_outcome_without_secrets() -> None:
         assert secret not in row
 
 
+@pytest.mark.usefixtures("frozen_sign_in_clock")
 def test_a_json_client_is_never_resumed_and_ignores_the_cookie() -> None:
     sender = RecordingPortalEmailSender()
     app = migrated_development_app(email_sender=sender)
