@@ -289,7 +289,6 @@ def test_removed_device_has_one_control_then_copy_event_and_no_late_receipt(mail
                 device_key_id=VALUE.outer["device_key_id"],
                 removed_by="patient",
                 now=datetime.fromtimestamp(NOW, tz=UTC),
-                mailbox_enabled=True,
             )
             assert result[1] is expected
     with mailbox_factory() as session:
