@@ -205,6 +205,7 @@ ROUTE_MODULES: Mapping[str, str] = {
     "internal_routes:internal_list_mycarlos_devices": _MYCARLOS,
     "internal_routes:internal_remove_mycarlos_device": _MYCARLOS,
     "routes.mycarlos:link_mycarlos_device": _MYCARLOS,
+    "routes.mycarlos:remove_mycarlos_device": _MYCARLOS,
     "routes.mycarlos:recover_mycarlos_link": _MYCARLOS,
     "routes.mycarlos:refresh_mycarlos_clinic_keys": _MYCARLOS,
     "routes.mycarlos_portal:linking_page": _MYCARLOS,
