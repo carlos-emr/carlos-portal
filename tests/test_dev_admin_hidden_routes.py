@@ -69,7 +69,7 @@ def test_a_staging_portal_answers_not_found_to_every_dev_admin_route(method, pat
 
 
 @pytest.mark.parametrize(("method", "path", "body"), DEV_ADMIN_ROUTES)
-def test_development_without_the_flag_answers_not_found_to_every_dev_admin_route(method, path, body) -> None:
+def test_without_the_flag_every_dev_admin_route_answers_not_found(method, path, body) -> None:
     app = main.create_app(
         development_settings(
             database_url="sqlite+pysqlite:///:memory:",
