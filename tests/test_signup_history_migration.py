@@ -95,7 +95,10 @@ def lineage_engine(request, tmp_path):
 
 
 def migrate(engine, target_revision, direction="upgrade"):
-    with engine.begin() as connection:
+    # SQLite rebuilds the referenced devices table (0037) only with foreign keys off, which env.py
+    # can arrange only on a connection that is not already in a transaction.
+    opened = engine.connect() if engine.dialect.name == "sqlite" else engine.begin()
+    with opened as connection:
         config = alembic_config_for_tests()
         config.attributes["connection"] = connection
         getattr(command, direction)(config, target_revision)
