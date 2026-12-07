@@ -221,8 +221,8 @@ def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mail
                 )
             )
     if mailbox:
-        # The rows are written by today's mailbox code, which reads the hold length (0037). On an
-        # older revision the column is there only while seeding, so the history stays that revision's.
+        # Today's mailbox code writes these rows, and it reads the hold length (0037). On an older
+        # revision the column is lent for the seeding only, so the history stays that revision's.
         lent = lend_hold_length(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
         with factory() as session, session.begin():
