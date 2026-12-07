@@ -101,6 +101,21 @@ def migrate(engine, target_revision, direction="upgrade"):
         getattr(command, direction)(config, target_revision)
 
 
+MAILBOX_DEVICES = "patient_portal_mycarlos_mailbox_devices"
+HOLD = "max_hold_seconds"
+
+
+def lend_hold_length(engine):
+    """Add the hold column to a schema older than it; true when it was added."""
+    if HOLD in {column["name"] for column in sa.inspect(engine).get_columns(MAILBOX_DEVICES)}:
+        return False
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"ALTER TABLE {MAILBOX_DEVICES} ADD COLUMN {HOLD} INTEGER NOT NULL DEFAULT 604800"
+        )
+    return True
+
+
 def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mailbox=False):
     with Session(engine) as session, session.begin():
         account = PatientPortalAccount(
@@ -203,6 +218,9 @@ def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mail
                 )
             )
     if mailbox:
+        # The rows are written by today's mailbox code, which reads the hold length (0037). On an
+        # older revision the column is there only while seeding, so the history stays that revision's.
+        lent = lend_hold_length(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
         with factory() as session, session.begin():
             admit_upload(session, target(session), VALUE, now=NOW, limits=LIMITS)
@@ -222,6 +240,9 @@ def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mail
         upload = parse_upload(ref.frame(ref.canonical_json(outer), VALUE.sealed))
         with factory() as session, session.begin():
             admit_upload(session, target(session), upload, now=NOW, limits=LIMITS)
+        if lent:
+            with engine.begin() as connection:
+                connection.exec_driver_sql(f"ALTER TABLE {MAILBOX_DEVICES} DROP COLUMN {HOLD}")
 
 
 def snapshot(engine, *, versions=False):
