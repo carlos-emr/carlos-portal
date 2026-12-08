@@ -368,6 +368,20 @@ def test_every_404_on_the_holds_read_is_also_a_404_on_the_upload(mailbox):
     assert refused.status_code == 404
 
 
+def test_another_clinics_patient_is_not_found_on_the_holds_read(mailbox):
+    """The same demographic number under another clinic is another patient: the job's clinic is
+    the route's only tenant boundary."""
+    app, client = mailbox
+    assert read_holds(client).status_code == 200
+    with app.state.session_factory() as session, session.begin():
+        account = session.scalars(
+            select(PatientPortalAccount).where(PatientPortalAccount.demographic_no == 6001)
+        ).one()
+        account.clinic_id = "clinic-b"
+    answer = read_holds(client)
+    assert (answer.status_code, answer.json()) == (404, {"detail": "portal account not found"})
+
+
 def test_a_refused_job_assertion_is_a_404_on_both_the_holds_read_and_the_upload(mailbox):
     """The second cause: the same delivery job's assertion, refused (here replayed), on both."""
     app, client = mailbox
