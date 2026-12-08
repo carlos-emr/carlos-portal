@@ -202,20 +202,23 @@ async function checkAccessiblePreferences(page) {
   const system = scheme.getByRole('radio', { name: 'System', exact: true });
   await page.keyboard.press('Tab');
   assert(await focused(system) && await system.isChecked(), 'Tab did not reach the selected System radio');
+  // High contrast is the last choice of the same group, so the arrow keys alone reach it.
+  for (const label of ['Light', 'Dark', 'High contrast']) {
+    await page.keyboard.press('ArrowRight');
+    const radio = scheme.getByRole('radio', { name: label, exact: true });
+    assert(await focused(radio) && await radio.isChecked(), `the arrow key did not select ${label}`);
+  }
+  // Each choice is saved at once. One more arrow wraps to System, and waiting for that save keeps
+  // the next journey on the seeded appearance.
+  const restored = page.waitForResponse((response) => response.request().method() === 'POST'
+    && (response.request().postData() || '').includes('theme=system') && response.ok());
   await page.keyboard.press('ArrowRight');
-  const light = scheme.getByRole('radio', { name: 'Light', exact: true });
-  assert(await focused(light) && await light.isChecked(), 'the arrow key did not select Light');
-
-  const contrast = page.getByRole('checkbox', { name: 'High contrast', exact: true });
+  await restored;
+  assert(await system.isChecked(), 'the arrow key did not wrap back to System');
   await page.keyboard.press('Tab');
-  assert(await focused(contrast) && !(await contrast.isChecked()), 'Tab did not reach High contrast');
-  await page.keyboard.press('Space');
-  assert(await contrast.isChecked(), 'Space did not select High contrast');
-  await page.keyboard.press('Tab');
-  assert(await focused(page.getByRole('button', { name: 'Save preferences', exact: true })),
-    'Tab did not reach Save preferences after High contrast');
+  assert(await page.evaluate(() => document.activeElement.closest('.language-switch') !== null),
+    'Tab did not go from the colour scheme to the language choice');
 
-  // Leaving these choices unsaved keeps the next journey on the seeded appearance.
   await assertAccessiblePage(page, 'Preferences page');
   await assertLargeWorkspaceFits(page, 'Preferences');
 
