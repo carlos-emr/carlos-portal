@@ -68,6 +68,7 @@ from carlos_patient_portal.models import (
     PatientPortalOutboundDelivery,
     utc_now,
 )
+from carlos_patient_portal.modules import PortalModule
 from carlos_patient_portal.outbound_messages import booking_prompt_update_email_message
 from carlos_patient_portal.system_jobs import JOB_BOOKING_SYNC
 from tests.support import (
@@ -597,6 +598,22 @@ def test_patient_sees_the_offered_times_in_the_clinic_time_zone() -> None:
     }
     # No inline script or style: the page keeps the strict CSP.
     assert "<script>" not in opened.text and "style=" not in opened.text
+
+
+def test_with_self_booking_off_an_offer_shows_no_times_and_says_to_contact_the_clinic() -> None:
+    app, patient, prompt_id = patient_with_offer()
+    app.state.module_switch_reader = lambda: {
+        module: module != PortalModule.SELF_BOOKING for module in PortalModule
+    }
+
+    opened = open_message(patient, prompt_id)
+
+    # The choice and decline routes are off with the module, so nothing on the page posts to them.
+    assert 'type="radio" name="slot"' not in opened.text
+    assert f"/portal/messages/{prompt_id}/choice" not in opened.text
+    assert f"/portal/messages/{prompt_id}/decline" not in opened.text
+    assert ">None of these work</button>" not in opened.text
+    assert "Appointments cannot be booked in this portal." in opened.text
 
 
 def test_a_time_sent_in_utc_is_shown_in_clinic_time() -> None:

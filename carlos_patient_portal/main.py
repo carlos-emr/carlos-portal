@@ -1029,6 +1029,8 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 error=message_error,
                 messages_on=messages_on,
                 payment_requests_on=payment_requests_on,
+                # The choice and decline routes are this module's: off, no times are offered.
+                self_booking_on=switches[PortalModule.SELF_BOOKING],
             )
         new_message_count = 0
         if active_module == "dashboard":
