@@ -79,6 +79,9 @@ LIMITS = {
     "request_words_max_bytes": 512,
     "request_provider_max_chars": 120,
     "reservation_idle_seconds": 3600,
+    # Objects and arrays nest at most this deep (no v1 object goes deeper than 4), so a parser never
+    # recurses without bound on hostile input.
+    "json_depth_max": 8,
 }
 
 # What a deployment may turn on. Phase 1 fits database blobs; phase 2 (video) needs object storage.
@@ -211,17 +214,20 @@ def _refuse_number(_text):
     raise ValueError("float, NaN or Infinity")
 
 
-def _i_json_problem(value):
+def _i_json_problem(value, depth=1):
     """The I-JSON rules a parsed object must meet: strings without lone surrogates (they have no
-    UTF-8 form), integers only and within 0..2^53-1, no float anywhere."""
+    UTF-8 form), integers only and within 0..2^53-1, no float anywhere, and objects and arrays
+    nested at most `json_depth_max` deep (the outermost object is depth 1)."""
+    if isinstance(value, (dict, list)) and depth > LIMITS["json_depth_max"]:
+        return "not_json"
     if isinstance(value, dict):
         for key, item in value.items():
-            problem = _i_json_problem(key) or _i_json_problem(item)
+            problem = _i_json_problem(key, depth) or _i_json_problem(item, depth + 1)
             if problem:
                 return problem
     elif isinstance(value, list):
         for item in value:
-            problem = _i_json_problem(item)
+            problem = _i_json_problem(item, depth + 1)
             if problem:
                 return problem
     elif isinstance(value, str):
@@ -265,6 +271,8 @@ def check_payload_bytes(raw):
         )
     except (ValueError, UnicodeDecodeError, RecursionError):
         return None, "not_json"
+    # The depth limit is checked before anything else recurses over the value, so nesting that
+    # json.loads accepted can never surface later as an uncaught RecursionError.
     problem = _i_json_problem(value)
     if problem:
         return None, problem
@@ -688,6 +696,13 @@ def is_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_SAFE_INT
 
 
+def over_ceiling(obj, limit):
+    """Each signed object's ceiling counts its canonical payload bytes, checked before the field
+    rules: the field limits alone do not bound the whole (a line feed in a text field is two
+    bytes once escaped), and a parser never works through an oversized object field by field."""
+    return len(canonical(obj)) > LIMITS[limit]
+
+
 def version_ok(obj):
     """`v` is exactly the integer 1: not true, not 1.0, not "1", not null."""
     return "v" in obj and is_int(obj["v"]) and obj["v"] == VERSION
@@ -768,6 +783,8 @@ def check_outer(obj, working=PHASES["phase1"], now=None, unsolicited=False):
         return "unsupported_version"
     if set(obj) != OUTER_FIELDS:
         return "unknown_or_missing_field"
+    if over_ceiling(obj, "outer_max_bytes"):
+        return "object_too_large"
     if obj["typ"] != "mycarlos-send-outer" or obj["kind"] not in ("message", "documents"):
         return "bad_type"
     if not uuid4(obj["message_id"]):
@@ -798,6 +815,9 @@ def check_outer(obj, working=PHASES["phase1"], now=None, unsolicited=False):
     if not min_sealed_envelope_size() <= obj["envelope_size"] <= LIMITS["envelope_sealed_max"]:
         return "envelope_size"
     items = obj["attachments"]
+    # is_int first: Python's True == 1 would otherwise let a boolean through the comparisons.
+    if not is_int(obj["attachment_count"]):
+        return "bad_number"
     if not isinstance(items, list) or len(items) != obj["attachment_count"]:
         return "attachment_count"
     if len(items) > LIMITS["attachments_max"]:
@@ -811,6 +831,8 @@ def check_outer(obj, working=PHASES["phase1"], now=None, unsolicited=False):
     for position, item in enumerate(items):
         if not isinstance(item, dict) or set(item) != VISIBLE_ATTACHMENT_FIELDS:
             return "unknown_or_missing_field"
+        if not is_int(item["index"]):
+            return "bad_number"
         if item["index"] != position:
             return "attachment_order"
         if not uuid4(item["attachment_id"]):
@@ -852,6 +874,9 @@ def check_envelope(obj, working=PHASES["phase1"], unsolicited=False):
     for field in ("message_id", "conversation_id"):
         if not uuid4(obj[field]):
             return "bad_id"
+    # v1 has no replies (in_reply_to is null), so every message starts its own conversation.
+    if obj["conversation_id"] != obj["message_id"]:
+        return "bad_conversation"
     for field in ("clinic_id", "recipient_id", "device_key_id"):
         if not id_text(obj[field]):
             return "bad_id"
@@ -908,6 +933,8 @@ def check_envelope(obj, working=PHASES["phase1"], unsolicited=False):
             return "bad_hash"
         if item["chunk_size"] != LIMITS["chunk_plain_max"]:
             return "bad_chunk_size"
+        if not is_int(item["chunk_count"]):
+            return "bad_chunk_count"
         if item["chunk_count"] != -(-item["size"] // item["chunk_size"]):
             return "bad_chunk_count"
         prov = item["provenance"]
@@ -973,6 +1000,8 @@ def check_ack(obj):
         return "unsupported_version"
     if set(obj) != ACK_FIELDS:
         return "unknown_or_missing_field"
+    if over_ceiling(obj, "ack_max_bytes"):
+        return "object_too_large"
     if obj["typ"] != "mycarlos-send-ack" or obj["state"] not in ACK_STATES:
         return "bad_type"
     needs_reason = obj["state"] in ("refused", "recall_refused")
@@ -1004,6 +1033,8 @@ def check_recall(obj):
         return "unsupported_version"
     if set(obj) != RECALL_FIELDS:
         return "unknown_or_missing_field"
+    if over_ceiling(obj, "recall_max_bytes"):
+        return "object_too_large"
     if obj["typ"] != "mycarlos-send-recall":
         return "bad_type"
     if not uuid4(obj["message_id"]):
@@ -1044,6 +1075,8 @@ def check_inbox_key(obj, now, *, link_clinic_id=CLINIC_ID, known=None):
         return "unsupported_version"
     if set(obj) != INBOX_KEY_FIELDS:
         return "unknown_or_missing_field"
+    if over_ceiling(obj, "inbox_key_statement_max_bytes"):
+        return "object_too_large"
     if obj["typ"] != "mycarlos-send-inbox-key" or obj["status"] not in ("active", "revoked"):
         return "bad_type"
     for field in ("clinic_id", "kid", "signer_kid"):
@@ -1097,6 +1130,8 @@ def check_request(
         return "unsupported_version"
     if set(obj) != REQUEST_FIELDS:
         return "unknown_or_missing_field"
+    if over_ceiling(obj, "request_max_bytes"):
+        return "object_too_large"
     if obj["typ"] != "mycarlos-send-request":
         return "bad_type"
     if not isinstance(obj["request_ref"], str) or not OPAQUE_REF.match(obj["request_ref"]):
@@ -1167,7 +1202,18 @@ def portal_admit(
     no such request, another account's request, a request already used, one withdrawn, one that
     ran out, one reserved by another send. It says nothing about which, so a closed window never
     shows whether the request ever existed. `request_limit` is only answered for a live request of
-    this device's own recipient, which the device already knows."""
+    this device's own recipient, which the device already knows.
+
+    A MODEL of one request row, enough to prove there are never two completed sends for one window.
+    It leaves out what the contract states elsewhere, and an implementation must still do it:
+    - ids, reservations and tombstones are per (device, message_id), not per message_id ("Ids are
+      scoped to the device"; `reserved_by` here stands for that pair);
+    - the device assertion and the ids against the device, including 403 recipient_mismatch, are
+      checked BEFORE this lookup ("The portal checks", Routes);
+    - the same message_id with a different outer record is 409 send_conflict, before this lookup
+      (the idempotency table); only a byte-for-byte retry reaches same_record;
+    - a cancelled id is a tombstone for good: `cancelled_messages` carries every id the portal
+      cancelled, for any reason (rules 3 and 5)."""
     if outer["message_id"] in cancelled_messages:
         # A message the portal cancelled (a lost window at complete or part, or the app's own
         # cancel) is a tombstone: its id is never recreated, so a create retried for it is
@@ -1239,7 +1285,11 @@ def portal_withdraw(row, now):
 def portal_step(row, step, now):
     """One operation on a request row, for the sequence cases: ("create", message_id),
     ("part", message_id), ("complete", message_id), ("withdraw",) or ("cancel", message_id).
-    Returns (answer, new_row). `part` refreshes the reservation like any stored part."""
+    Returns (answer, new_row). `part` refreshes the reservation like any stored part.
+
+    The request row only: a `cancel` after complete is 409 use_recall and leaves the row as it is
+    (the message row's own lock and state decide that answer, see the idempotency table), and a
+    cancelled message becomes a tombstone (see portal_admit)."""
     kind = step[0]
     if kind == "create":
         outer = {
@@ -1965,6 +2015,13 @@ def build():
     outer_case("exactly as built", lambda o: None)
     outer_case("with a clock inside its lifetime", lambda o: None, now=CREATED_AT + 60)
     outer_case("an unknown field", lambda o: o.update(extra=1))
+    # Booleans are not integers, though Python compares True == 1.
+    outer_case("an attachment index of true", lambda o: o["attachments"][1].update(index=True))
+    outer_case("an attachment_count of true", lambda o: o.update(attachment_count=True))
+    outer_case(
+        "over the 16 KiB ceiling as a whole",
+        lambda o: o.update(sealed_key_kid="k" * (16 * KIB)),
+    )
     outer_case("a missing field", lambda o: o.pop("sealed_key"))
     outer_case("no request_ref while unsolicited_send is off", lambda o: o.update(request_ref=None))
     outer_case(
@@ -2080,6 +2137,14 @@ def build():
         )
 
     envelope_case("exactly as built", lambda e: None)
+    envelope_case(
+        "a conversation_id that is not the message_id (v1 has no replies)",
+        lambda e: e.update(conversation_id=OTHER_MESSAGE_ID),
+    )
+    envelope_case(
+        "a chunk_count of true",
+        lambda e: e["attachments"][0].update(chunk_count=True),
+    )
     envelope_case(
         "no request_ref while unsolicited_send is off", lambda e: e.update(request_ref=None)
     )
@@ -2224,6 +2289,10 @@ def build():
         ("a lone surrogate in a string", b'{"ref":"\\ud800","v":1}'),
         ("a lone surrogate in a key", b'{"\\udc00":"x","v":1}'),
         ("an escaped pair that is a valid character", b'{"ref":"\\ud83d\\ude00","v":1}'),
+        # The outermost object is depth 1: eight arrays inside it make nine.
+        ("nesting nine deep", b'{"v":1,"x":' + b"[" * 8 + b"]" * 8 + b"}"),
+        ("nesting 900 deep (json.loads accepts it)", b"[" * 900 + b"]" * 900),
+        ("nesting 5,000 deep (beyond the parser's own recursion)", b"[" * 5_000 + b"]" * 5_000),
     ]:
         payload = b64u(raw)
         value, reason = check_compact_payload(payload)
@@ -2277,6 +2346,10 @@ def build():
         ("a ref with spaces", ack_object("filed", ref="a b" + "c" * 19, head=head.hex())),
         ("a ref that is not 22 characters", ack_object("filed", ref="short", head=head.hex())),
         ("a clinic_id that is a number", {**ack_object("filed", head=head.hex()), "clinic_id": 5}),
+        (
+            "over the 4 KiB ceiling as a whole",
+            {**ack_object("filed", head=head.hex()), "clinic_id": "c" * (4 * KIB)},
+        ),
         ("version true", {**ack_object("filed", head=head.hex()), "v": True}),
     ]:
         ack_cases.append({"name": name, "object": value, "expect": check_ack(value) or "accept"})
@@ -2290,6 +2363,7 @@ def build():
         ("a chain_head that is not hex", {**recall, "chain_head": "zz" * 32}),
         ("version 1.0", {**recall, "v": 1.0}),
         ("a clinic_id missing", {k: v for k, v in recall.items() if k != "clinic_id"}),
+        ("over the 1 KiB ceiling as a whole", {**recall, "clinic_id": "c" * KIB}),
     ]:
         recall_cases.append(
             {"name": name, "object": value, "expect": check_recall(value) or "accept"}
@@ -2378,6 +2452,7 @@ def build():
     inbox_case("a public key of 31 bytes", {**statement, "public_key": b64u(b"x" * 31)})
     inbox_case("a serial of zero", {**statement, "serial": 0})
     inbox_case("version 2", {**statement, "v": 2})
+    inbox_case("over the 2 KiB ceiling as a whole", {**statement, "signer_kid": "s" * (2 * KIB)})
 
     # --- upload request cases (what the app checks of a request once its signature has verified).
     request = request_object()
@@ -2399,6 +2474,11 @@ def build():
     request_case("an unknown field", {**request, "urgent": True})
     request_case("version 2", {**request, "v": 2})
     request_case("version true", {**request, "v": True})
+    # Each field inside its own limit, the whole over 2 KiB: a line feed is two bytes once escaped.
+    request_case(
+        "fields within their limits, over the 2 KiB ceiling as a whole",
+        request_object(need="F" + "\n" * 511, why="F" + "\n" * 511, provider="\U0001f600" * 120),
+    )
     request_case("a request_ref of 21 characters", request_object(request_ref=REQUEST_REF[:-1]))
     request_case("another clinic's request", request_object(clinic_id="other-clinic"))
     request_case("another recipient's request", request_object(recipient_id="other-recipient"))

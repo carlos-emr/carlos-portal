@@ -101,7 +101,9 @@ you to send ..."), picks the files, checks them and sends. **That one send uses 
 clinic needs something more, staff make another request.
 
 **The request** is a clinic-signed object (ES256, domain `"mycarlos-send/1 request-signature"`), canonical
-JSON, at most 2 KiB: `v`, `typ: "mycarlos-send-request"`, `request_ref` (**22 characters of `A-Za-z0-9_-`: a
+JSON, **at most 2 KiB as a whole** (the field limits below do not guarantee that on their own, since a line
+feed is two bytes once escaped: CARLOS checks the whole before it signs, and the app refuses a larger one,
+`object_too_large`): `v`, `typ: "mycarlos-send-request"`, `request_ref` (**22 characters of `A-Za-z0-9_-`: a
 random 128-bit handle**, made by CARLOS, never derived from a chart or patient id), `clinic_id`,
 `recipient_id` (the link's binding), `provider` (the requesting provider's display name: 1 to 120 characters
 under the name text rules), `need` and `why` (**plain words, 1 to 512 bytes each**, under the body text rules;
@@ -214,7 +216,7 @@ already pins (the same trust anchor as delivery manifests and acknowledgements):
 `revoked`). Statements are short-lived and re-signed by key-publish, so **expiry is the real
 revocation channel** for a device that has not seen a revocation.
 
-- The capabilities carry the statement (compact signed form, at most 2 KiB), and the portal may also
+- The capabilities carry the statement (compact signed form; its canonical payload at most 2 KiB), and the portal may also
   carry earlier statements. The app **verifies the signature first**, then the rules above, and
   **seals only to an `active` key that is inside its validity** and whose `clinic_id` is the link's.
 - **No rollback.** The app persists, per link, a **high-water mark**: the highest `serial` it has ever
@@ -256,8 +258,10 @@ revocation channel** for a device that has not seen a revocation.
 - A new major version is a new `typ` and route set (`mycarlos-send/2`), served side by side.
 - **Canonical form is RFC 8785 (JCS) over I-JSON (RFC 7493):** keys sorted, no spaces, UTF-8, only
   strings, **integers in 0..2^53-1** and `null`. A float (`1.0`, `1e3`), `NaN`, `Infinity`, an integer
-  above 2^53-1 or below 0, and a **lone surrogate** (an escape such as `\ud800` with no partner) are
-  refused at parse (`not_json` or `bad_number`, never an uncaught exception). Escaping is only `"`, `\`
+  above 2^53-1 or below 0, a **lone surrogate** (an escape such as `\ud800` with no partner) and objects
+  or arrays **nested more than 8 deep** (the outermost object is depth 1; no v1 object goes deeper than
+  4) are refused at parse (`not_json` or `bad_number`, never an uncaught exception, however deep the
+  input). Escaping is only `"`, `\`
   and the controls below U+0020 (short forms `\b \t \n \f \r`, else lower-case `\u00xx`). **Implementers:
   use a real RFC 8785 serialiser.** In Java that is not Gson, whose HTML-safe escaping (`<`, `>`, `&`, `'`
   as `\u003c` ...) is NOT canonical and breaks every signature.
@@ -368,7 +372,7 @@ signed form and must match `^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$` (so it cannot esca
 | Field | Meaning |
 |---|---|
 | `v`, `typ` | `1`, `"mycarlos-send-envelope"` |
-| `message_id`, `conversation_id` | UUIDs (see above) |
+| `message_id`, `conversation_id` | UUIDs (see above). v1 has no replies, so **`conversation_id` must equal `message_id`** (`bad_conversation`) |
 | `in_reply_to` | `null` (reserved) |
 | `request_ref` | the upload request this message answers: 22 characters of `A-Za-z0-9_-`. **Required.** `null` is refused (`request_required`) unless the clinic's capabilities say `unsolicited_send`, which defaults to false and which nothing in this version turns on. Must equal the outer record's (`pair_request_ref`) |
 | `clinic_id`, `recipient_id`, `device_key_id` | the link's own; both the portal and CARLOS check them. Each is 1 to 128 characters of `A-Za-z0-9_.:-` (every id field in this contract is type-checked the same way) |
@@ -633,7 +637,9 @@ pending queue). It is a **request**, said as one.
 
 Hard ceilings the parser enforces whatever a deployment enables: 10 attachments, 8,192 bytes of text,
 4 MiB chunks, 128 chunks per attachment, 7 days, a 256 KiB sealed envelope, a 16 KiB manifest, a 16 KiB
-outer record, a 4 KiB acknowledgement, a 1 KiB recall and a 2 KiB inbox key statement. Quota defaults the
+outer record, a 4 KiB acknowledgement, a 1 KiB recall, a 2 KiB inbox key statement and a 2 KiB upload
+request. **Each object ceiling counts the object's canonical payload bytes** and is checked right after the
+field set, before the field rules (`object_too_large`): the field limits alone do not bound the whole. Quota defaults the
 portal should enforce (proposed): waiting bytes per device 2 GiB, per account 4 GiB, per clinic 50 GiB;
 waiting messages per device 20, per account 50, per clinic 5,000; upload 64 chunks a minute per device;
 breaching one is 429 `quota_exceeded` with `Retry-After`. **Phase 2 is not available on database blobs**

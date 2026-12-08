@@ -390,6 +390,38 @@ def test_canonical_bytes_are_i_json_and_the_text_unassigned_rule_is_stated():
         assert by_name[name]["expect"] == "not_base64url", name
 
 
+def test_hostile_shapes_are_refused_by_name_and_never_raise():
+    def expect(key):
+        return {case["name"]: case["expect"] for case in FIXTURE[key]}
+
+    compact = expect("compact_cases")
+    for name in (
+        "nesting nine deep",
+        "nesting 900 deep (json.loads accepts it)",
+        "nesting 5,000 deep (beyond the parser's own recursion)",
+    ):
+        assert compact[name] == "not_json", name
+    assert FIXTURE["limits"]["json_depth_max"] == 8 and "nested more than 8 deep" in DOC
+    # A boolean is never an integer, though Python compares True == 1.
+    outer = expect("outer_cases")
+    assert outer["an attachment index of true"] == "bad_number"
+    assert outer["an attachment_count of true"] == "bad_number"
+    assert expect("envelope_cases")["a chunk_count of true"] == "bad_chunk_count"
+    conversation = "a conversation_id that is not the message_id (v1 has no replies)"
+    assert expect("envelope_cases")[conversation] == "bad_conversation"
+    # Every signed object's ceiling is enforced on its canonical bytes.
+    over = {
+        "outer_cases": "over the 16 KiB ceiling as a whole",
+        "ack_cases": "over the 4 KiB ceiling as a whole",
+        "recall_cases": "over the 1 KiB ceiling as a whole",
+        "inbox_key_cases": "over the 2 KiB ceiling as a whole",
+        "request_cases": "fields within their limits, over the 2 KiB ceiling as a whole",
+    }
+    for key, name in over.items():
+        assert expect(key)[name] == "object_too_large", (key, name)
+    assert "`object_too_large`" in DOC
+
+
 # --- the request-only window (upload requests) ---------------------------------------------------
 
 
