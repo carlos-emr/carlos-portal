@@ -435,8 +435,9 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     script = ScriptDirectory.from_config(config)
     (head,) = script.get_heads()
     # 0028 (payment requests) follows 0027 on the one line, then 0029 and 0030 (the sign-up
-    # invite) and 0036 (spent invite proofs); this test is about 0027 itself.
-    assert head == "0036_wipe_spent_invite_proofs"
+    # invite), 0036 (spent invite proofs), then 0031 (payment request confirm); this test is about
+    # 0027 itself.
+    assert head == "0031_payment_request_confirm"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None
     assert revision.down_revision == "0026_mycarlos_push_handles"
