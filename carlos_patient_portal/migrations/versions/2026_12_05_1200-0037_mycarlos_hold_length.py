@@ -22,10 +22,11 @@ again. Nothing is rewritten; no copy changes.
 
 Downgrade refuses while any copy lives longer than 7 days (the old bound would reject it), then
 drops the column. Numbered 0037 after the open 0031-0036 (#188, #198, the module switches, #197's
-invite-proof wipe); the down revision is a placeholder, re-pointed to the line's head at merge.
+invite-proof wipe); it follows 0031 (#188's payment request confirm), which merges first and itself
+follows 0036, so the line keeps one head.
 
 Revision ID: 0037_mycarlos_hold_length
-Revises: 0036_wipe_spent_invite_proofs
+Revises: 0031_payment_request_confirm
 Create Date: 2026-12-05 12:00:00+00:00
 """
 
@@ -36,7 +37,7 @@ from alembic import op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
     "revision": "0037_mycarlos_hold_length",
-    "down_revision": "0036_wipe_spent_invite_proofs",
+    "down_revision": "0031_payment_request_confirm",
     "branch_labels": None,
     "depends_on": None,
 }
