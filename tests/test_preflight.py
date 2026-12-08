@@ -456,7 +456,7 @@ def test_packaged_runtime_grants_match_explicit_preflight_tables_and_sequences()
 
 def footer_audit_directory(tmp_path: Path) -> str:
     """A private, existing audit directory: the production settings configure SMTP, so the preflight
-    also checks the clinic footer's durable audit storage, and these tests are about the database."""
+    also checks the clinic footer's durable audit storage; these tests are about the database."""
     directory = tmp_path / "FAKE-footer-audit"
     directory.mkdir(mode=0o700)
     return str(directory)
