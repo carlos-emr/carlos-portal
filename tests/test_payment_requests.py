@@ -887,7 +887,7 @@ def test_payment_requests_are_the_one_line_head_after_the_mfa_outcome() -> None:
 
     # Whichever of this and the sign-up invite pair (0029, 0030) merges second renumbers; this
     # pin makes that a visible test change rather than a silent second head. 0036 (spent invite
-    # proofs) and 0037 (the mailbox hold length) follow them.
+    # proofs) follows them, then 0031 (the confirm) and 0037 (the mailbox hold length).
     assert head == "0037_mycarlos_hold_length"
     assert revision is not None
     assert revision.down_revision == "0027_mfa_resumed_outcome"
