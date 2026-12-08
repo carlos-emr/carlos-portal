@@ -25,8 +25,8 @@ Who calls the portal and how each caller proves who it is are in the
   warns before the limit and blanks itself when time is up.
 - The session and CSRF cookies are `HttpOnly` and `SameSite=Strict`, and `Secure` outside
   development. The language and appearance cookies carry no credential and are `SameSite=Lax`, so
-  they are also sent when the patient arrives from a link. Every form carries a CSRF token. The keys for session, CSRF, MFA and reset tokens
-  are derived from `PATIENT_PORTAL_SESSION_SECRET`, one per purpose (`token_keys.py`).
+  they are also sent when the patient arrives from a link. Every form carries a CSRF token. The
+  keys for session, CSRF, MFA and reset tokens are derived from `PATIENT_PORTAL_SESSION_SECRET`, one per purpose (`token_keys.py`).
 - Changing the password, the MFA method or a contact address needs the current password. A
   password change ends every session and gives the browser that made it a fresh one. A new email
   or phone must prove it can receive before it is used, and the old address is told. A completed

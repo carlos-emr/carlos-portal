@@ -587,9 +587,9 @@ The routes:
 **Who revoked it** is kept on the tombstone:
 - `device`: given up or replaced with the device key;
 - `waiting_key`: given up by the key itself;
-- `device_removed`: the patient removed the device;
+- `device_removed`: the patient removed the device, on the portal or with the app's Unlink;
 - `staff`: removed through CARLOS;
-- `unlink`: reserved for a device unlink route, which does not exist yet.
+- `unlink`: allowed by the schema but never written (the Unlink route records `device_removed`).
 
 ### Device requests
 

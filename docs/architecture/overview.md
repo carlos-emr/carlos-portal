@@ -14,8 +14,8 @@ is recorded in [the runtime decision](patient-portal-runtime.md).
 ## Processes
 
 One package, `carlos_patient_portal`, provides six processes: the web process, the
-[outbox worker](../glossary.md#outbox-worker), migrations, maintenance, [preflight](../glossary.md#preflight)
-and the deployment probe. Each kind of credential has its own example environment file under
+[outbox worker](../glossary.md#outbox-worker), migrations, maintenance,
+[preflight](../glossary.md#preflight) and the deployment probe. Each kind of credential has its own example environment file under
 `deploy/` (web, outbox, migration, database admin and maintenance; preflight uses the web file),
 so no process holds a secret it has no use for. What each runs and when is in
 [Operations](../operations.md#portal-processes-and-when-each-runs); the settings each reads are
@@ -76,7 +76,8 @@ Each flow is CARLOS calling the portal; the portal never calls CARLOS.
   before the chart is updated (`account_settings.py`).
 - **myCarlos devices.** Linking with a one-time code, device keys, approval, the device's
   check-ins, and removal by the patient, by staff or from the app's own Unlink (built; myCarlos
-  does not call it yet), after which the clinic is told (`mycarlos_links.py`, `mycarlos_devices.py`, `approvals.py`).
+  does not call it yet), after which the clinic is told (`mycarlos_links.py`,
+  `mycarlos_devices.py`, `approvals.py`).
 
 ## Portal modules
 
