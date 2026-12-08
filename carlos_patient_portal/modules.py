@@ -184,6 +184,9 @@ ROUTE_MODULES: Mapping[str, str] = {
     "internal_routes:internal_set_account_access": ALWAYS_ON,
     "internal_routes:internal_list_contact_reviews": ALWAYS_ON,
     "internal_routes:internal_review_contact_update": ALWAYS_ON,
+    # The staff read of the email footer audit: it covers mail sent for every module, so turning
+    # one module off must not hide the record of what was already sent.
+    "footer_audit_routes:list_email_footer_attempts": ALWAYS_ON,
     "internal_routes:internal_create_unlock_secret": _PASSWORDS,
     "internal_routes:internal_publish_unlock_secret": _PASSWORDS,
     "internal_routes:internal_revoke_unlock_secret": _PASSWORDS,
