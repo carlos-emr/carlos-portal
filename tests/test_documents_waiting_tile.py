@@ -25,6 +25,7 @@ from itertools import count
 import pytest
 from fastapi.testclient import TestClient
 
+import carlos_patient_portal.main as main_module
 from carlos_patient_portal.i18n import (
     LOCALE_COOKIE_NAME,
     SUPPORTED_LOCALES,
@@ -33,6 +34,7 @@ from carlos_patient_portal.i18n import (
 )
 from carlos_patient_portal.mailbox_models import MailboxCopy
 from carlos_patient_portal.models import PatientPortalAccount, PatientPortalMyCarlosDevice
+from carlos_patient_portal.modules import PortalModule, all_modules_on
 from carlos_patient_portal.mycarlos_waiting import (
     count_waiting_for_account,
     has_active_device,
@@ -271,6 +273,43 @@ def test_with_delivery_or_the_mailbox_off_the_greyed_future_tile_stays(overrides
     assert "tile-documents-title" not in page
     assert "Documents may be available in a future release." in page
     assert "<span>Future</span>" in page
+
+
+@pytest.mark.parametrize("features_on", [True, False])
+def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on, monkeypatch) -> None:
+    """The clinic's Documents tile switch: off shows neither the live tile nor the greyed "Future"
+    one (which would promise what the clinic turned off), whatever the deployment's flags, and
+    reads no device or count at all (not read and then hidden)."""
+    flags = {"mycarlos_delivery_enabled": features_on, "mycarlos_mailbox_enabled": features_on}
+    app = migrated_development_app(**flags)
+    client, account_id = signed_in(app)
+    if features_on:
+        add_copy(app, add_device(app, account_id))
+    switches = {**all_modules_on(), PortalModule.DOCUMENTS_TILE: False}
+    app.state.module_switch_reader = lambda: switches
+    reads: list[str] = []
+    # The device spy answers "has a device", so the route would go on to read the count.
+    monkeypatch.setattr(
+        main_module, "has_active_device", lambda *_a, **_k: reads.append("device") or True
+    )
+    monkeypatch.setattr(
+        main_module, "count_waiting_for_account", lambda *_a, **_k: reads.append("count") or 0
+    )
+
+    page = client.get("/portal")
+
+    assert reads == []
+    assert page.status_code == 200
+    assert "tile-documents-title" not in page.text
+    assert "Documents may be available in a future release." not in page.text
+    # The rest of the dashboard is untouched.
+    assert "tile-messages-title" in page.text
+    # Positive control: with the switch on, the same spies DO see both reads, so the empty list
+    # above is not a pass by patching names the route no longer calls.
+    if features_on:
+        app.state.module_switch_reader = all_modules_on
+        assert client.get("/portal").status_code == 200
+        assert reads == ["device", "count"]
 
 
 def test_the_count_is_only_read_for_the_dashboard() -> None:
