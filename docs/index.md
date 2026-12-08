@@ -13,6 +13,8 @@ Start here. Read in this order:
 
 Reference:
 
+- [Architecture overview](architecture/overview.md): the processes, who calls the portal, what it
+  sends, and what changed since the runtime decision.
 - [Route map](architecture/route-map.md): every route, the module it belongs to and its handler.
 - [The CARLOS internal API](carlos-internal-api.md): the routes CARLOS and its jobs call.
 - [Invites, activation, sign-up and the patient API](patient-api.md).
