@@ -12,6 +12,20 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Patient sign-in, MFA, password reset and sessions, plus the staff lock and access switches.
+
+Owns the login state machine: password check, MFA challenge (email or SMS code, resend cooldown,
+attempt budget), password-reset tokens, bearer sessions with an absolute lifetime and an idle
+timeout, and logout. Tokens and codes are random, and only their keyed hashes are stored, so a
+database read discloses no usable credential. A failed sign-in for an unknown user verifies a
+dummy Argon2 hash, so timing does not tell real usernames apart. Too many failures lock the
+account: an automated lock expires after its term, while a staff lock holds until staff unlock it
+and the patient completes a fresh password reset. Locking, disabling or resetting revokes the
+account's sessions, pending MFA challenges and reset tokens. The CARLOS-facing unlock and
+enable/disable actions (`unlock_patient_account`, `set_patient_account_access`) live here too, so
+every rule about who may sign in sits in one module. Password hashing itself is `credentials`.
+"""
+
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta

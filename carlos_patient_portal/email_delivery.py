@@ -12,6 +12,17 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Sending the portal's emails over SMTP.
+
+`PortalEmailSender` names one method per message kind (sign-in code, password reset, contact-change
+notice, booking-prompt notices, email-change confirmation and alarm). `SmtpPortalEmailSender` sends
+them, and `build_portal_email_sender` returns None when no SMTP host is configured. The text comes
+from `outbound_messages`; this module only moves it. STARTTLS uses the default SSL context, with
+certificate and hostname checks, and `config` requires STARTTLS outside development. Every failure
+raises the same generic `PortalEmailDeliveryError`, so no SMTP detail, address or header can reach
+a patient-visible message. Queuing and retries are the outbox worker's job.
+"""
+
 import smtplib
 import ssl
 from email.message import EmailMessage
