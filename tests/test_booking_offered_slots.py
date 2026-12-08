@@ -644,7 +644,7 @@ def test_with_self_booking_off_an_open_offer_with_nothing_left_keeps_its_closed_
 
     page = open_message(patient, prompt_id)
 
-    # Still open, but its only time was taken: the closed state and its notice, as with self-booking on.
+    # Still open, but its only time was taken: the closed state and its notice, as with it on.
     assert "That time was just taken. Please contact the clinic." in page.text
     assert "To book, contact Example Clinic." in page.text
     assert 'name="slot"' not in page.text
