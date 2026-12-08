@@ -261,7 +261,7 @@ def test_the_downgrade_refuses_while_a_copy_lives_longer_than_7_days(mailbox):
     assert listing(client, "hold=90d").status_code == 200
     assert upload(client, upload_body(30 * DAY)).status_code == 201
     with pytest.raises(RuntimeError, match="7-day copy bound"):
-        migrate(app, "downgrade", "0036_wipe_spent_invite_proofs")
+        migrate(app, "downgrade", "0031_payment_request_confirm")
     with app.state.session_factory() as session:
         assert session.scalars(select(MailboxCopy.status)).all() == ["waiting"]
     # Its own session: one SQLite connection cannot hold two transactions at once.
@@ -272,7 +272,7 @@ def test_a_downgrade_and_upgrade_start_every_device_again_at_7_days(mailbox):
     app, client = mailbox
     assert listing(client, "hold=90d").status_code == 200
     assert upload(client, upload_body(7 * DAY)).status_code == 201
-    migrate(app, "downgrade", "0036_wipe_spent_invite_proofs")
+    migrate(app, "downgrade", "0031_payment_request_confirm")
     migrate(app, "upgrade", "head")
     # The column is new again: what the device takes is unknown until it lists, so 7 days.
     assert recorded_hold(app) == FALLBACK_HOLD_SECONDS
@@ -287,7 +287,7 @@ def test_the_tables_rebuilt_by_the_migration_keep_every_check_both_ways(mailbox)
     """SQLite rebuilds a table to change a CHECK (batch mode): none of the others may be lost."""
     app, _client = mailbox
     for direction, revision in (
-        ("downgrade", "0036_wipe_spent_invite_proofs"),
+        ("downgrade", "0031_payment_request_confirm"),
         ("upgrade", "head"),
     ):
         migrate(app, direction, revision)
