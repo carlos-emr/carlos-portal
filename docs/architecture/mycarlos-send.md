@@ -107,7 +107,16 @@ staff keep them to what is needed, since they are shown on the patient's screen 
 `created_at`, `expires_at` (**at most 30 days** after `created_at`; the default is 7), `max_files` (1 to 10),
 `max_bytes` (1 byte up to the phase's message limit) and `kid` (the clinic signing key). It is **sealed to the
 device's own key** before it reaches the portal, which holds only these fields: `request_ref`, the account,
-`created_at`, `expires_at`, `max_files`, `max_bytes` and the state below. The app verifies the signature
+`created_at`, `expires_at`, `max_files`, `max_bytes` and the state below.
+
+**Every accepted device gets the request.** A patient may have several accepted devices, each its own link
+with its own keys. As for a delivery (mycarlos-delivery.md), CARLOS seals **one copy of the same signed
+request to each of the patient's accepted devices**; every copy carries the same `request_ref`, and the
+portal keeps **one window** for that `request_ref`, shared by all of them. The first `create` from any of the
+devices reserves it, and the reservation belongs to that (device, `message_id`), never to the `message_id`
+alone; another device's `create` then gets the closed-window 404 (rule 6), and its app shows the
+request as closed. A device accepted after the request was made does not get it; staff make a new request
+if that device is to answer. The app verifies the signature
 against the link's pinned clinic keys and then the rules above (`check_request` in the reference), and **does
 not show a request that fails**; so a dishonest portal cannot put words in the clinic's mouth.
 
@@ -302,7 +311,7 @@ revocation channel** for a device that has not seen a revocation.
 | result (CARLOS) | lease expired before the answer | 409 `lease_expired` | claimable again |
 | CARLOS filing | a `request_ref` CARLOS did not issue, or issued for another recipient | n/a | a signed `refused`, reason `no_such_request`; nothing is filed |
 | CARLOS filing | a request already answered by another message, or withdrawn | n/a | a signed `refused`, reason `request_closed`; nothing is filed |
-| request create (CARLOS staff) | first request for a `request_ref` | 201 | stored; the sealed request is delivered to the patient's device |
+| request create (CARLOS staff) | first request for a `request_ref` | 201 | stored; one sealed copy is delivered to each of the patient's accepted devices |
 | request create (CARLOS staff) | same body again | 200 | nothing written |
 | request create (CARLOS staff) | a different body for the same `request_ref` | 409 `request_conflict` | nothing changed |
 | request withdraw | an open or reserved request | 200 | `withdrawn` |
@@ -475,7 +484,7 @@ with the bounded reader.
 | `POST /api/mycarlos/sends/{message_id}/cancel` | cancel, **only before complete** | 200; 409 `use_recall` |
 | `POST /api/mycarlos/sends/{message_id}/recall` | the device-signed recall (compact) | 200 `recall_requested`; 409 |
 | `GET /api/mycarlos/sends` | list states (`?after&limit`, at most 50) | 200 |
-| `GET /api/mycarlos/upload-requests` | the device's own upload requests: each sealed signed request, its state and expiry (`?after&limit`, at most 50) | 200; 404 when not enabled |
+| `GET /api/mycarlos/upload-requests` | the device's own upload requests: the copy of each signed request sealed to this device, its state and expiry (`?after&limit`, at most 50) | 200; 404 when not enabled |
 
 **Capabilities:** `versions` (`["mycarlos-send/1"]`), `enabled`, `phase`, `max_attachment_bytes`,
 `max_message_bytes`, `max_attachments`, `chunk_size`, `media_types`, `inbox_key_statement` (compact
@@ -489,7 +498,7 @@ CARLOS right `_portal.upload_request` can obtain)**, the payment-request and boo
 
 | Method and path | Purpose | Answers |
 |---|---|---|
-| `POST /internal/carlos/patients/{demographic_no}/upload-requests` | create a request: the opaque fields and the sealed signed request; idempotent on `request_ref` | 201, 200 (same again), 409 `request_conflict`, 404, 422 |
+| `POST /internal/carlos/patients/{demographic_no}/upload-requests` | create a request: the opaque fields and one sealed copy of the signed request per accepted device (each with its `device_key_id`); idempotent on `request_ref` | 201, 200 (same again), 409 `request_conflict`, 404, 422 |
 | `GET /internal/carlos/patients/{demographic_no}/upload-requests` | the patient's latest requests with their portal state | 200 |
 | `POST /internal/carlos/upload-requests/{request_ref}/withdraw` | withdraw an open or reserved request | 200, 409 `already_submitted`, 404 |
 

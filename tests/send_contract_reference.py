@@ -1640,7 +1640,7 @@ IDEMPOTENCY = [
         "request create (CARLOS staff)",
         "first request for a request_ref",
         201,
-        "stored; the sealed request is delivered to the patient's device",
+        "stored; one sealed copy is delivered to each of the patient's accepted devices",
     ],
     ["request create (CARLOS staff)", "same body again", 200, "nothing written"],
     [
@@ -2826,8 +2826,9 @@ def build():
         "request": {
             "signed_by": "a clinic signing key (ES256) that the link already pins",
             "sealed_to": (
-                "the device's own encryption key, so the portal never reads the words; the portal "
-                "holds only portal_fields"
+                "each accepted device's own encryption key, one copy per device, so the portal "
+                "never reads the words; the portal holds only portal_fields, and one window per "
+                "request_ref shared by every copy"
             ),
             "canonical": encoded(request_bytes),
             "signing_input": encoded(request_input),
