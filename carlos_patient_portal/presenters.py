@@ -427,9 +427,11 @@ def assemble_booking_offer(
             wait_remaining_ms=None if overdue else max(1, int(remaining.total_seconds() * 1000)),
             overdue_notice=overdue_notice,
         )
-    if not self_booking_on:
-        return BookingOfferViewModel(state=BOOKING_VIEW_CONTACT)
     open_for_choice = prompt.status in (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)
+    # Only a prompt still open for a choice changes with self-booking off; a declined or closed
+    # offer keeps its own state below, which already offers nothing to post.
+    if not self_booking_on and open_for_choice:
+        return BookingOfferViewModel(state=BOOKING_VIEW_CONTACT)
     # The last pick was taken, or its time started before CARLOS answered.
     closed_unanswered = (
         choice.state
