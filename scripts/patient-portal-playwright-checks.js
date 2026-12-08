@@ -288,6 +288,14 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
       const navBox = nav.getBoundingClientRect();
       const linkBox = documentPasswords?.getBoundingClientRect();
       const themeLabels = [...document.querySelectorAll('.segmented-control-four .segmented-option')];
+      // A label hidden by CSS stays in the DOM with a zero-sized box at one left edge: it would pass
+      // the count, column and clipping checks, so each must be counted as rendered first.
+      const hiddenThemeLabels = themeLabels
+        .filter((label) => {
+          const box = label.getBoundingClientRect();
+          return box.width < 1 || box.height < 1 || !label.checkVisibility({ visibilityProperty: true });
+        })
+        .map((label) => label.textContent.trim());
       const clipped = themeLabels
         .filter((label) => label.scrollWidth > label.clientWidth + 1)
         .map((label) => label.textContent.trim());
@@ -309,6 +317,7 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
         navBounds: { left: navBox.left, right: navBox.right },
         linkBounds: linkBox && { left: linkBox.left, right: linkBox.right },
         themeLabelCount: themeLabels.length,
+        hiddenThemeLabels,
         themeColumns,
         clipped,
         outside,
@@ -326,6 +335,8 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
     );
     assert(layout.themeLabelCount === themeChoices,
       `${surface} shows ${layout.themeLabelCount} theme choices, expected ${themeChoices}`);
+    assert(layout.hiddenThemeLabels.length === 0,
+      `${surface} hides theme choices: ${layout.hiddenThemeLabels.join(', ')}`);
     assert(themeChoices === 0 || layout.themeColumns === 1,
       `${surface} theme choices did not stack at 320px with 200% text (${layout.themeColumns} columns)`);
     assert(layout.clipped.length === 0, `${surface} theme choices clip ${layout.clipped.join(', ')}`);
