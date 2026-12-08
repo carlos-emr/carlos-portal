@@ -114,7 +114,7 @@ MIN_AUDIT_RETENTION_DAYS = 30
 # allowlist entry can match an IPv6 literal in either form. The only pattern that would match is the
 # literal "[", which would accept every IPv6 host and is therefore not an option. Keeping the entry
 # implied IPv6 probes were supported when they always received 400. An IPv6-only probe must target a
-# hostname (or the canonical public host) rather than an address literal; see README.
+# hostname (or the canonical public host) rather than an address literal; see docs/configuration.md.
 DEFAULT_PROBE_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 DEFAULT_CLINIC_ID = "default"
 DEFAULT_CLINIC_NAME = "Your clinic"

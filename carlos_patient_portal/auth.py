@@ -801,7 +801,7 @@ def start_login(
     # rather than service-wide, and the per-client login limiter plus the Argon2 concurrency
     # semaphore in credentials.py cap how fast a single source can drive it — but a distributed
     # source aimed at one known username can still cause it. Revisit alongside the shared edge
-    # limit the README requires before pilot traffic.
+    # limit docs/configuration.md requires in front of every production deployment.
     account = session.scalar(
         select(PatientPortalAccount)
         .where(
