@@ -312,7 +312,7 @@ def register_internal_payment_request_routes(
     @app.post(
         "/internal/carlos/payment-requests/{request_id}/confirm",
         response_model=InternalPaymentRequestResponse,
-        responses=COMMON_INTERNAL_RESPONSES,
+        responses=INTERNAL_CONFLICT_RESPONSES,
     )
     def internal_confirm_payment_request(
         request_id: Annotated[int, Path(gt=0, le=MAX_DATABASE_ID)],
@@ -333,6 +333,12 @@ def register_internal_payment_request_routes(
             )
         except PaymentRequestNotFoundError as exc:
             raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
+        except PaymentRequestStateConflictError as exc:
+            # Another confirmed request already holds this invoice (only two creates racing for
+            # one invoice reference can leave two): showing this one too would be refused.
+            raise HTTPException(
+                status_code=409, detail=PAYMENT_REQUEST_STATE_CONFLICT_DETAIL
+            ) from exc
         return payment_request_payload(request)
 
     @app.post(
@@ -409,7 +415,7 @@ def register_internal_payment_request_routes(
     @app.post(
         "/internal/carlos/patients/{demographic_no}/payment-confirmations",
         response_model=InternalConfirmReceipt,
-        responses=COMMON_INTERNAL_RESPONSES,
+        responses=INTERNAL_CONFLICT_RESPONSES,
     )
     def internal_report_confirmed_operation(
         demographic_no: Annotated[int, Path(gt=0, le=MAX_DEMOGRAPHIC_NO)],
@@ -441,6 +447,13 @@ def register_internal_payment_request_routes(
             )
             session.commit()
             raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
+        except PaymentRequestStateConflictError as exc:
+            # As for the staff confirm: the request matched, but another confirmed request holds
+            # its invoice. A 409 refuses this one request; CARLOS's confirm pass takes a 5xx as the
+            # whole portal failing and stops there, so one such request would hold up the others.
+            raise HTTPException(
+                status_code=409, detail=PAYMENT_REQUEST_STATE_CONFLICT_DETAIL
+            ) from exc
         return {
             "request_id": request.id,
             "demographic_no": request.demographic_no,

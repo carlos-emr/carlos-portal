@@ -303,6 +303,57 @@ def test_the_job_confirm_needs_its_own_permission_and_matching_references() -> N
     assert stored_requests(app)[0].confirmed_at is None
 
 
+def test_a_confirm_for_an_invoice_another_confirmed_request_holds_is_a_conflict() -> None:
+    # Only two creates racing for one invoice reference can leave two unconfirmed requests for it;
+    # the second is planted here. Once one is confirmed, confirming the other would show the patient
+    # a second request for the invoice, which the partial unique index refuses: both routes answer
+    # 409, not 500, and the second request stays unseen, unconfirmed and unaudited.
+    app = payment_app()
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    references = CONTRACT["request"]
+    first_id = client.post(
+        PATH, headers=headers(), json=request_body(confirm_required=True, **references)
+    ).json()["id"]
+    with app.state.session_factory() as session:
+        first = session.get(PatientPortalPaymentRequest, first_id)
+        second = PatientPortalPaymentRequest(
+            clinic_id=first.clinic_id,
+            demographic_no=first.demographic_no,
+            account_id=first.account_id,
+            operation_id="FAKE-confirm-operation-2",
+            invoice_ref=first.invoice_ref,
+            category=first.category,
+            payment_method=first.payment_method,
+            currency=first.currency,
+            amount_cents=first.amount_cents,
+            tax_cents=first.tax_cents,
+            status=first.status,
+            created_by=first.created_by,
+            created_by_id=first.created_by_id,
+            created_at=first.created_at,
+            due_on=first.due_on,
+            expires_at=first.expires_at,
+            confirmed_at=None,
+        )
+        session.add(second)
+        session.commit()
+        second_id = second.id
+    assert client.post(confirm_path(first_id), headers=headers()).status_code == 200
+
+    staff = client.post(confirm_path(second_id), headers=headers())
+    job = job_confirm(client, {**references, "operation_id": "FAKE-confirm-operation-2"})
+
+    for answer in (staff, job):
+        assert answer.status_code == 409
+        assert answer.json()["detail"] == "payment request is in a state this cannot apply to"
+    with app.state.session_factory() as session:
+        assert session.get(PatientPortalPaymentRequest, second_id).confirmed_at is None
+    confirms = audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM)
+    assert [event.resource_id for event in confirms] == [str(first_id)]
+    assert len(stored_requests(app)) == 2
+
+
 def test_the_service_refuses_a_confirm_window_not_shorter_than_the_ttl() -> None:
     app = payment_app()
     client = TestClient(app)
