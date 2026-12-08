@@ -447,7 +447,19 @@ def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_
     created = utc_now() - timedelta(days=1)
     try:
         with engine.begin() as connection:
-            # Foreign keys are off on this plain SQLite engine, so no account row is needed.
+            # The migration checks every reference before it commits, so the request's account
+            # must exist even though this plain SQLite engine has foreign keys off.
+            connection.execute(
+                text(
+                    "insert into patient_portal_accounts (id, clinic_id, demographic_no, "
+                    "username, email, preferred_mfa_method, password_hash, status, "
+                    "failed_login_count, force_password_reset, created_at, updated_at, "
+                    "password_updated_at) values (1, 'clinic-a', 1234, 'patient.user', "
+                    "'patient@example.test', 'email', 'stored-hash', 'active', 0, false, "
+                    ":created, :created, :created)"
+                ),
+                {"created": created},
+            )
             connection.execute(
                 text(
                     "insert into patient_portal_payment_requests (clinic_id, demographic_no, "

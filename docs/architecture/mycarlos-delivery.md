@@ -27,7 +27,8 @@ clinic key, then seals one copy to each of the patient's accepted devices. The p
 each sealed copy. It can't open them. The patient's myCarlos picks up its copy, checks it, files
 it in the vault as "From <clinic> · Verified", and only then sends a receipt signed by the device.
 The portal hard-deletes the copy and passes the receipt on to CARLOS. Copies nobody picks up are
-deleted after 7 days, and CARLOS shows staff "not picked up".
+deleted at the end of the clinic's hold (7 to 90 days, 30 by default; 7 days for a device that
+has not said it takes longer), and CARLOS shows staff "not picked up".
 
 Anything email can send today can be sent this way. CARLOS already renders every attachment
 (eDocs, eForms, forms, labs and HRM reports) to PDF for email. A send with several documents
@@ -112,7 +113,7 @@ The manifest has exactly these claims, no more and no fewer:
 | `provider_name` | The provider the document is from |
 | `patient` | `{"name", "birth_date"}` as on the chart (birth date `YYYY-MM-DD`). Used to file the document under the right person (decision M). |
 | `document` | `{"title", "type", "service_date", "media_type", "size", "sha256"}`. `media_type` is `application/pdf` in v1. `type` is a short hint such as `lab_report`, `imaging_report`, `letter` or `other`; receivers treat an unknown value as `other`. `size` and `sha256` cover the exact PDF bytes. |
-| `created_at`, `expires_at` | `expires_at` is at most 7 days after `created_at` (decision C) |
+| `created_at`, `expires_at` | `expires_at` is at most the hold for that device after `created_at`: the clinic's hold, cut to what the device takes (decision C, revised by the hold-length design); never more than 90 days |
 | `kid` | The clinic key that signed it |
 
 The PDF keeps its own PAdES signature (carlos#4691), so it stays verifiable after it leaves the
@@ -206,7 +207,11 @@ The portal never receives or stores a title, a name or any document content.
 - **Size:** a sealed copy is at most **20 MiB** (20,971,520 bytes). CARLOS's email limit
   (`SMTPEmailSender.MAX_PREPARED_MESSAGE_BYTES`) is 50 MiB, and the smaller limit applies. CARLOS
   refuses to build a larger copy, and staff send that document another way.
-- **Lifetime:** at most 7 days from `created_at` to `expires_at`.
+- **Lifetime:** from `created_at` to `expires_at`, at most the clinic's hold
+  (`PATIENT_PORTAL_MYCARLOS_MAILBOX_HOLD_DAYS`, 7 to 90, default 30; the floor drops to 1 once
+  CARLOS seals each copy for its device's hold, since today's CARLOS sends 7-day copies), and at
+  most what the device
+  takes: what its last listing said in `hold=`, or 7 days if it said nothing. Never over 90 days.
 - **Quotas:** per-clinic and per-patient quotas and rates are milestone M4 detail.
 
 **Not in v1:** transparency-log inclusion proofs
@@ -319,18 +324,41 @@ The portal cannot see what a copy holds, so the kind of a copy is written on its
   matching `name/version` (`[a-z0-9-]+/[0-9]+`), else `invalid_delivery`; it stores and echoes
   it unchanged and never interprets it.
 - A pickup (`GET /api/mycarlos/deliveries`) declares the kinds the device implements, `accept`,
-  as a repeated query parameter (`?accept=reading-aid/1`); every myCarlos build names
-  `reading-aid/1`. The portal serves a copy with a `kind` only to a pickup that accepts that kind,
-  and serves a copy without a `kind` to every pickup. This is a format-version guard, so that a
-  later `reading-aid/2` reaches only devices that implement it; it is not an old-device rule, and
-  CARLOS stages an aid for every link. The portal stores and echoes `accept` values, so it bounds
-  them: at most 8 per pickup, each a valid kind as above, no duplicates, else `invalid_request`.
+  as one query parameter holding a comma list (`?accept=reading-aid/1`, or
+  `?accept=reading-aid/1,reading-aid/2`); every myCarlos build names `reading-aid/1`. The portal
+  bounds the list: at most 16 kinds, each a valid kind (`[a-z][a-z0-9-]{0,63}/[1-9][0-9]{0,8}`),
+  none repeated, and the parameter itself given once; otherwise the listing is refused as
+  `invalid_cursor`. A well-formed kind the portal does not know is accepted and ignored, so a
+  newer app asking for more still gets what is here.
+- **Planned, not enforced yet:** the portal is to serve a copy with a `kind` only to a pickup that
+  accepts that kind, and a copy without a `kind` to every pickup. This is a format-version guard,
+  so that a later `reading-aid/2` reaches only devices that implement it; it is not an
+  old-device rule, and CARLOS stages an aid for every link. Today the listing is the same whatever
+  `accept` says. Once serving filters on it, a client must never drop `accept` when it retries a
+  refused listing: the plain retry would be served originals only, and with the cursor moving on
+  past them the kinded copies would be missed for good.
   A listing may also show a copy's `size`, and a device may refuse a reading aid above its 1 MiB
   limit as `too_large` from the listing, before any download.
-- A copy with a `kind` the portal has never seen is still stored and served to pickups that name
-  it; the portal does not interpret kinds.
+- A copy with a `kind` the portal has never seen is still stored and served (once serving filters,
+  to pickups that name it); the portal does not interpret kinds.
+- A pickup may also say the longest hold the device takes, `hold=90d`: a myCarlos build that
+  accepts a copy living up to 90 days (the clinic chooses its hold, 7 to 90 days for now). A device that
+  does not send it takes 7 days. The portal accepts any well-formed value (`1d` to `999d`, no
+  leading zero); only a malformed one is refused, as `invalid_cursor`. A value the portal does
+  not know yet is accepted on purpose, as an unknown kind is: a refused listing makes myCarlos ask
+  again without its other options, `accept` included, which would cut the device off from kinded
+  copies. Every listing records it on its own device (`max_hold_seconds`): the days said, cut to
+  90 and never rounded up, or 7 days without `hold`, so a phone that goes back to an older build
+  is lowered at its next listing. The internal device list gives CARLOS each device's
+  `max_hold_seconds` and the clinic's `hold_days`, and an upload longer than either is refused as
+  `hold_exceeded`.
+  Lowering touches no copy already stored: one accepted while the device said 90 days stays
+  waiting until its own `expires_at`, within the bound it was stored under. The older build
+  refuses it at pickup, so it is never filed, and CARLOS shows it as not picked up only once it
+  expires. A repeat upload cannot lengthen a stored copy: a later `expires_at` is a different
+  body, refused as `delivery_conflict`.
 
-The vectors `portal.serve` fix the serve rule.
+The vectors `portal.serve` fix the planned serve rule.
 
 ### The aid's manifest
 
@@ -494,7 +522,10 @@ An upload is refused as `invalid_delivery` unless all of these hold:
 - the delivery ID is a UUID, and the opaque IDs use the allowed characters;
 - `size` equals the bytes received, more than 48 and at most 20 MiB;
 - `ciphertext_sha256` matches the bytes received;
-- `created_at < expires_at ≤ created_at + 7 days`.
+- `created_at < expires_at ≤ created_at + 90 days`. Within that, a copy longer than the clinic's
+  hold or than what the device's last listing said it takes (7 days if it said nothing) is
+  refused as `hold_exceeded` instead, checked against the device below. A repeat of a stored copy
+  is answered as stored, whatever the device has said since.
 
 The device must also be an active device of the patient in the route, checked against the
 portal's own tables:
@@ -784,6 +815,7 @@ The portal logs the code in its audit trail, never content. On the wire:
 | Code | HTTP | Meaning |
 |---|---|---|
 | `invalid_delivery` | 400 | Upload refused: the outer record or bytes are wrong |
+| `hold_exceeded` | 400 | Upload refused: the copy lives longer than the clinic's hold or than its device takes. A CARLOS from before the hold reads this unknown code as `portal_failure`, still terminal; from stage 3 CARLOS records it by name |
 | `delivery_not_found` | 404 with code | No such copy for this device: wrong ID, another device's, expired, or deleted |
 | `invalid_receipt` | 400 | The receipt is malformed, isn't the device's, or names another patient |
 | `receipt_mismatch` | 409 | The receipt doesn't match the route or the stored copy |
