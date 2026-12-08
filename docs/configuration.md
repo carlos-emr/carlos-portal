@@ -410,3 +410,214 @@ Minimum pilot alerts:
 The clinic/deployment operator owns SMTP/SMS delivery, database and backup alerts, restore drills,
 and incident response. CARLOS maintainers own application regression alerts and migration
 compatibility. Runbooks must identify both contacts before pilot traffic is enabled.
+
+## Every setting
+
+This is every setting the portal reads, taken from the settings models in
+`carlos_patient_portal/config.py` (pydantic, prefix `PATIENT_PORTAL_`, also read from a `.env`
+file in the working directory). Names are not case-sensitive. A value that fails its type or
+range stops the process at start-up, without echoing the rejected value. The sections above
+explain the settings that need more than a line.
+
+Which process reads what:
+
+- **The web process** reads all of them (`Settings`).
+- **The outbox worker** (`OutboxSettings`) reads the same settings but refuses to start if it is
+  given a credential it has no use for: `MAINTENANCE_DATABASE_URL`, `IDENTITY_PROOF_SECRET`,
+  `AUDIT_HASH_SECRET`, `UNLOCK_SECRET_ENCRYPTION_SECRET`, `UNLOCK_SECRET_ENCRYPTION_KEYRING`,
+  `INTERNAL_HEALTH_TOKEN`, `INTERNAL_API_TOKEN`, `INTERNAL_API_TOKEN_PREVIOUS`, `DEV_ADMIN_TOKEN`,
+  `SMS_WEBHOOK_URL` and `SMS_WEBHOOK_TOKEN`. Give it its own environment file
+  (`deploy/outbox.env.example`).
+- **Migrations** (`alembic upgrade head`, `MigrationDatabaseSettings`) read only `ENVIRONMENT` and
+  `DATABASE_URL`, so a migration job never needs the secrets (`deploy/migration.env.example`).
+
+Outside development, start-up also refuses: a missing `SESSION_SECRET`, `IDENTITY_PROOF_SECRET`,
+`AUDIT_HASH_SECRET`, `INTERNAL_HEALTH_TOKEN` or `INTERNAL_API_TOKEN`; no unlock-secret or outbox key;
+any secret shorter than 32 characters; two secrets with the same value; `REQUIRE_MFA=false` in
+production; and the development-only `ENABLE_DEV_ADMIN=true` or any `DEV_ADMIN_TOKEN`.
+
+"Range" is the inclusive minimum and maximum the model accepts. A default of "unset" means the
+feature or credential is absent until it is given.
+
+### Service and clinic
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_CLINIC_BOOKING_PHONE` | `str \| None` | unset |  | Shown with a booking prompt so the patient knows how to book. Without it the prompt says to contact the clinic. |
+| `PATIENT_PORTAL_CLINIC_CONTACT_EMAIL` | `str \| None` | unset |  | Help page contact email (optional). |
+| `PATIENT_PORTAL_CLINIC_CONTACT_HOURS` | `str \| None` | unset |  | Help page opening hours, in the clinic's own words (optional). |
+| `PATIENT_PORTAL_CLINIC_CONTACT_PHONE` | `str \| None` | unset |  | Optional contact details for the Help page. All blank by default, and Help then only says "Contact the clinic". Any that are set are shown in place of that line, in every language (the clinic writes the hours itself); the labels are translated. |
+| `PATIENT_PORTAL_CLINIC_CONTACT_URL` | `str \| None` | unset |  | Help page website link (optional). |
+| `PATIENT_PORTAL_CLINIC_ID` | `str` | `default` |  | The clinic this portal serves; letters, digits, `.`, `_`, `-`. Development has a placeholder; set it everywhere else. |
+| `PATIENT_PORTAL_CLINIC_NAME` | `str` | `Your clinic` |  | The clinic's name as patients see it. |
+| `PATIENT_PORTAL_CLINIC_TIMEZONE` | `str` | `America/Toronto` |  | IANA time zone for times shown to patients (offered appointments, messages). |
+| `PATIENT_PORTAL_ENVIRONMENT` | `Literal['development', 'staging', 'test', 'production']` | `production` |  | `development`, `staging`, `test` or `production`. Production is the default, so a deployment fails closed unless its secrets are set; development relaxes the secret, HTTPS and SMTP rules and allows the development-only settings. |
+| `PATIENT_PORTAL_PROBE_ALLOWED_HOSTS` | `str \| None` | unset |  | Container/Kubernetes/load-balancer probes reach the service by pod IP or service name, not by the canonical public host. Without these aliases a correctly configured instance answers 400 "Invalid host header" to its own liveness/readiness probes and is marked dead. |
+| `PATIENT_PORTAL_PROBE_ALLOWED_HOSTS_EXCLUSIVE` | `bool` | `false` |  | Setting the aliases above adds to the loopback defaults rather than replacing them, so an operator adding a pod IP does not silently lose 127.0.0.1. This is the opt-out for a deployment that must not answer to loopback at all. |
+| `PATIENT_PORTAL_PUBLIC_BASE_URL` | `str \| None` | unset |  | The portal's public URL, used in the links it sends and for the allowed host. Required, and HTTPS, outside development when an SMTP host is set. |
+| `PATIENT_PORTAL_SERVICE_NAME` | `str` | `CARLOS Patient Portal` |  | The service's display name. |
+| `PATIENT_PORTAL_SOURCE_CODE_URL` | `str` | `https://github.com/carlos-emr/carlos-portal` |  | Linked from every page footer as the "Source code" offer AGPL-3.0 section 13 requires. Never optional: the offer must be present on every page, so a blank value fails startup. |
+
+### Database
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_DATABASE_CONNECT_TIMEOUT_SECONDS` | `int` | `5` | 1–60 | Database connect timeout. |
+| `PATIENT_PORTAL_DATABASE_LOCK_TIMEOUT_MS` | `int` | `5000` | 100–60000 | PostgreSQL lock wait timeout for the runtime role's sessions. |
+| `PATIENT_PORTAL_DATABASE_MAINTENANCE_ROLE` | `str` | `portal_audit_maintenance` |  | PostgreSQL role that may prune audit rows (used by the offline maintenance command). |
+| `PATIENT_PORTAL_DATABASE_MAX_OVERFLOW` | `int` | `5` | 0–100 | Extra connections a process may open above the pool. |
+| `PATIENT_PORTAL_DATABASE_POOL_SIZE` | `int` | `5` | 1–100 | Connections kept in the pool per process. |
+| `PATIENT_PORTAL_DATABASE_POOL_TIMEOUT_SECONDS` | `int` | `5` | 1–60 | How long a request waits for a pooled connection. |
+| `PATIENT_PORTAL_DATABASE_SCHEMA_OWNER_ROLE` | `str` | `portal_schema_owner` |  | PostgreSQL role that owns the schema (migrations run as it). Must differ from the maintenance role. |
+| `PATIENT_PORTAL_DATABASE_STATEMENT_TIMEOUT_MS` | `int` | `15000` | 100–120000 | PostgreSQL statement timeout for the runtime role's sessions. |
+| `PATIENT_PORTAL_DATABASE_URL` | `str` | `postgresql+psycopg://localhost:5432/carlos_portal` |  | SQLAlchemy URL for the runtime role. PostgreSQL in production; SQLite only for development. |
+| `PATIENT_PORTAL_MAINTENANCE_DATABASE_URL` | `str \| None` | unset |  | Used only by the offline pruning command. Keeping DELETE credentials out of the web and outbox processes lets the runtime role remain append-only for audit events. |
+| `PATIENT_PORTAL_SQLITE_BUSY_TIMEOUT_MS` | `int` | `5000` | 100–60000 | SQLite busy timeout (development). |
+
+### Secrets, tokens and caller keys
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_AUDIT_HASH_SECRET` | `SecretStr \| None` | unset |  | Keys the hashed values in audit events and throttles. Required outside development; changing it resets the counts. |
+| `PATIENT_PORTAL_DEV_ADMIN_TOKEN` | `SecretStr \| None` | unset |  | Bearer token for the development invite API (32+ characters). |
+| `PATIENT_PORTAL_ENABLE_DEV_ADMIN` | `bool` | `false` |  | Development invite API. Development only; needs `PATIENT_PORTAL_DEV_ADMIN_TOKEN`. |
+| `PATIENT_PORTAL_IDENTITY_PROOF_SECRET` | `SecretStr \| None` | unset |  | Keys the stored invite identity proofs. Required outside development; changing it invalidates outstanding invites. |
+| `PATIENT_PORTAL_INTERNAL_API_TOKEN` | `SecretStr \| None` | unset |  | Service token CARLOS presents on the internal API. Required outside development. |
+| `PATIENT_PORTAL_INTERNAL_API_TOKEN_PREVIOUS` | `SecretStr \| None` | unset |  | Accepted alongside the active token so CARLOS and the portal can be cut over one at a time. Without it, rotating the shared service token means restarting both systems in lockstep, which in practice means the token never gets rotated. |
+| `PATIENT_PORTAL_INTERNAL_HEALTH_TOKEN` | `SecretStr \| None` | unset |  | Bearer token for `/internal/health/db`. Required outside development. |
+| `PATIENT_PORTAL_INTERNAL_JOB_ASSERTION_PUBLIC_KEYRING` | `str \| None` | unset |  | Public keys for CARLOS jobs, the internal callers with no person behind them (see system_jobs.py). Unset, or a job left out, means that job's calls are refused. |
+| `PATIENT_PORTAL_INTERNAL_STAFF_ASSERTION_PUBLIC_KEY` | `str \| None` | unset |  | The singular key keeps local development fixtures compatible. Staging/production require the keyed JSON ring so callers can rotate signing keys without a lockstep restart. |
+| `PATIENT_PORTAL_INTERNAL_STAFF_ASSERTION_PUBLIC_KEYRING` | `str \| None` | unset |  | JSON keyring of CARLOS's staff assertion public keys, keyed by key id. Required outside development (the single key is for development fixtures). Not both. |
+| `PATIENT_PORTAL_OUTBOX_ACTIVE_KEY_ID` | `str` | `primary` |  | Which keyring key encrypts new outbox rows. |
+| `PATIENT_PORTAL_OUTBOX_ENCRYPTION_KEYRING` | `SecretStr \| None` | unset |  | unlock_secrets.py already solves rotation with a keyring plus a rotation CLI; the outbox shipped with a single secret and a hard key-id check, so rotating PATIENT_PORTAL_OUTBOX_ENCRYPTION_SECRET made every already-queued row permanently undecryptable. The asymmetry between the two modules was itself the trap. |
+| `PATIENT_PORTAL_OUTBOX_ENCRYPTION_SECRET` | `SecretStr \| None` | unset |  | Single key for the email/SMS outbox. Use the keyring below to rotate. One of the two is required outside development. |
+| `PATIENT_PORTAL_SESSION_SECRET` | `SecretStr \| None` | unset |  | Root of the purpose-bound keys for CSRF, session, MFA and reset tokens (token_keys.py). Required outside development, 32+ characters, distinct from every other secret; development without it uses a per-process key, so nothing survives a restart. |
+| `PATIENT_PORTAL_SMS_WEBHOOK_TOKEN` | `SecretStr \| None` | unset |  | Bearer token for the SMS webhook (32+ characters). |
+| `PATIENT_PORTAL_UNLOCK_SECRET_ACTIVE_KEY_ID` | `str` | `primary` |  | Which keyring key encrypts new unlock secrets. |
+| `PATIENT_PORTAL_UNLOCK_SECRET_ENCRYPTION_KEYRING` | `SecretStr \| None` | unset |  | JSON keyring `{key id: secret}` for unlock secrets; rotate with the CLI. |
+| `PATIENT_PORTAL_UNLOCK_SECRET_ENCRYPTION_SECRET` | `SecretStr \| None` | unset |  | Single key for stored unlock secrets. Use the keyring to rotate. One of the two is required outside development. |
+
+### Sign-in, sessions and passwords
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_AUTH_LOCKOUT_DURATION_SECONDS` | `int` | `900` | 0–86400 | An automated lockout is time-boxed. Before this existed, reaching the failure budget set locked_at with nothing in the system able to clear it except clinic staff, so anyone who knew a username could permanently deny a patient access to their own chart with ten wrong passwords, and repeat it after every manual unlock. Staff-initiated locks are never time-boxed regardless of this value -- see auth.automation_lock_has_expired. 0 restores the previous indefinite behaviour for deployments that would rather gate recovery on staff. |
+| `PATIENT_PORTAL_AUTH_MAX_FAILED_PASSWORD_ATTEMPTS` | `int` | `10` | 1–1000 | Wrong passwords before an automated lockout. |
+| `PATIENT_PORTAL_AUTH_RATE_LIMIT_MAX_REQUESTS` | `int` | `10` | 1–100 | Sign-in and recovery requests per client per window. |
+| `PATIENT_PORTAL_AUTH_RATE_LIMIT_WINDOW_SECONDS` | `int` | `60` | 1–3600 | Window of the per-client limit on sign-in and recovery routes. |
+| `PATIENT_PORTAL_EMAIL_CHANGE_TOKEN_TTL_SECONDS` | `int` | `86400` | 300–604800 | Longer than a reset link: the patient has to reach a mailbox they may only check daily, and nothing is granted by the link beyond confirming the address can receive mail. |
+| `PATIENT_PORTAL_MFA_CODE_TTL_SECONDS` | `int` | `600` | 60–3600 | How long a sign-in code is valid. |
+| `PATIENT_PORTAL_MFA_EMAIL_RESEND_COOLDOWN_SECONDS` | `int` | `60` | 30–3600 | Wait before another emailed code. |
+| `PATIENT_PORTAL_MFA_MAX_FAILED_ATTEMPTS` | `int` | `10` | 1–100 | Wrong codes before the challenge is spent. |
+| `PATIENT_PORTAL_MFA_SMS_RESEND_COOLDOWN_SECONDS` | `int` | `300` | 60–3600 | Wait before another texted code. |
+| `PATIENT_PORTAL_PASSWORD_HASH_MAX_CONCURRENCY` | `int` | `4` | 1–64 | Argon2id cost and how many hashes may run at once. Peak hashing memory is roughly max_concurrency * memory_kib (4 * 64 MiB = 256 MiB by default), which a small clinic VM and a larger deployment should not both be stuck with. Raising concurrency also raises how many Starlette threadpool workers can be parked on the semaphore holding a database session, so keep it well under database_pool_size + database_max_overflow. |
+| `PATIENT_PORTAL_PASSWORD_HASH_MEMORY_KIB` | `int` | `65536` | 16384–1048576 | Argon2id memory per hash. |
+| `PATIENT_PORTAL_PASSWORD_HASH_PARALLELISM` | `int` | `4` | 1–16 | Argon2id lanes. |
+| `PATIENT_PORTAL_PASSWORD_HASH_TIME_COST` | `int` | `3` | 2–16 | Argon2id time cost. |
+| `PATIENT_PORTAL_PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS` | `int` | `60` | 30–3600 | Wait between reset requests for one account. |
+| `PATIENT_PORTAL_PASSWORD_RESET_TOKEN_TTL_SECONDS` | `int` | `3600` | 300–86400 | How long a reset link is valid. |
+| `PATIENT_PORTAL_PHONE_CHANGE_CODE_TTL_SECONDS` | `int` | `600` | 60–3600 | How long a phone-confirmation code is valid. |
+| `PATIENT_PORTAL_PHONE_CHANGE_MAX_FAILED_ATTEMPTS` | `int` | `10` | 1–100 | Wrong phone-confirmation codes allowed. |
+| `PATIENT_PORTAL_PHONE_CHANGE_RESEND_COOLDOWN_SECONDS` | `int` | `60` | 30–3600 | Wait before another phone-confirmation code. |
+| `PATIENT_PORTAL_REQUIRE_MFA` | `bool` | `true` |  | Second factor at sign-in. Cannot be turned off in production. |
+| `PATIENT_PORTAL_SESSION_IDLE_TIMEOUT_SECONDS` | `int` | `600` | 60–86400 | Idle sign-out (the page warns 60 s before). Not longer than the session lifetime. |
+| `PATIENT_PORTAL_SESSION_TTL_SECONDS` | `int` | `3600` | 300–2592000 | A session's absolute lifetime. |
+
+### Invites and activation
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_ACTIVATION_FAILURE_WINDOW_SECONDS` | `int` | `3600` | 60–86400 | Window for counting failed activations. |
+| `PATIENT_PORTAL_ACTIVATION_MAX_FAILURES_PER_CLIENT` | `int` | `50` | 1–1000 | Failed activations allowed per client address in the window. |
+| `PATIENT_PORTAL_ACTIVATION_MAX_FAILURES_PER_INVITE` | `int` | `10` | 1–100 | Failed activations allowed per invite in the window. |
+
+### Self sign-up
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_SELF_SIGNUP_CLAIM_LEASE_SECONDS` | `int` | `300` | 30–3600 | CARLOS's claim (carlos-portal#16) leases a request for this long. A poller that stops before reporting its result releases the request to the next claim once the lease has run out. |
+| `PATIENT_PORTAL_SELF_SIGNUP_CLIENT_WINDOW_SECONDS` | `int` | `3600` | 60–86400 | Window for the per-client sign-up limit. |
+| `PATIENT_PORTAL_SELF_SIGNUP_ENABLED` | `bool` | `false` |  | Self sign-up (carlos-portal#15): a public page where a patient asks for an account with their health card number, date of birth and email address. Off by default; while off the page is not registered at all, so it answers 404 like any unknown path and stores nothing. |
+| `PATIENT_PORTAL_SELF_SIGNUP_HEALTH_CARD_WINDOW_SECONDS` | `int` | `86400` | 3600–2592000 | Window for the per-health-card limit. |
+| `PATIENT_PORTAL_SELF_SIGNUP_INVITE_RESEND_COOLDOWN_SECONDS` | `int` | `1800` | 60–86400 | How long after an invite was last sent the sign-up job may ask for a new code for it (the portal's clock). The CARLOS design suggests 30 minutes. |
+| `PATIENT_PORTAL_SELF_SIGNUP_MAX_REQUESTS_PER_CLIENT` | `int` | `5` | 1–1000 | Database limits, counted from audit events so every web worker shares them. A request over either limit is answered with the same page as any other and nothing is stored. |
+| `PATIENT_PORTAL_SELF_SIGNUP_MAX_REQUESTS_PER_HEALTH_CARD` | `int` | `3` | 1–100 | Sign-up requests allowed per health card number in its window. |
+| `PATIENT_PORTAL_SELF_SIGNUP_QUEUE_MAX_PENDING` | `int` | `1000` | 10–1000000 | Unexpired requests waiting for CARLOS. A full backlog answers one global 503 for everyone, as a full password-reset queue does, so a stopped CARLOS poller cannot grow it without limit. |
+| `PATIENT_PORTAL_SELF_SIGNUP_QUEUE_RETRY_AFTER_SECONDS` | `int` | `300` | 1–3600 | `Retry-After` on the 503 a full sign-up backlog answers. |
+| `PATIENT_PORTAL_SELF_SIGNUP_REQUEST_TTL_SECONDS` | `int` | `86400` | 3600–604800 | A stored request waits this long for CARLOS to collect it, and is then deleted unread. |
+| `PATIENT_PORTAL_SELF_SIGNUP_RESPONSE_FLOOR_MS` | `int` | `250` | 0–5000 | Every answered request takes at least this long, so a stored request and one refused by a rate limit cannot be told apart by timing. 0 turns the floor off (tests only). |
+
+### Email, SMS and the outbox
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_OUTBOX_LEASE_SECONDS` | `int` | `300` | 30–3600 | How long the outbox worker holds a row it is sending. |
+| `PATIENT_PORTAL_OUTBOX_MAX_ATTEMPTS` | `int` | `14` | 1–100 | 8 attempts is 2+4+8+16+32+64+128+256 = 510 seconds, so the 15-minute backoff cap in _finish_delivery was unreachable and a commonplace ~10-minute SMTP outage terminally failed everything queued - revoking the reset token each patient was waiting on. 14 attempts reach the cap at attempt 10 and spend up to ~92 minutes (~69 expected under full jitter), which outlasts an ordinary relay outage and lets the cap do the job it was written for. |
+| `PATIENT_PORTAL_OUTBOX_POLL_SECONDS` | `int` | `5` | 1–60 | How often the outbox worker looks for work. |
+| `PATIENT_PORTAL_PASSWORD_RESET_QUEUE_MAX_PENDING` | `int` | `1000` | 10–1000000 | A public reset request becomes durable work before its identity is resolved. Bound that work across every web worker so a botnet cannot grow the live queue until PostgreSQL or the worker is exhausted. The endpoint returns one account-neutral 503 when this limit is reached. |
+| `PATIENT_PORTAL_PASSWORD_RESET_QUEUE_RETRY_AFTER_SECONDS` | `int` | `60` | 1–3600 | `Retry-After` on the 503 a full reset queue answers. |
+| `PATIENT_PORTAL_SMS_SENDER_ID` | `str` | `CARLOS` |  | SMS sender id shown to patients. |
+| `PATIENT_PORTAL_SMS_TIMEOUT_SECONDS` | `int` | `10` | 1–60 | SMS webhook timeout. |
+| `PATIENT_PORTAL_SMS_WEBHOOK_URL` | `str \| None` | unset |  | The SMS provider webhook. Unset, SMS is off. |
+| `PATIENT_PORTAL_SMTP_FROM_ADDRESS` | `str \| None` | unset |  | Sender address for portal mail. |
+| `PATIENT_PORTAL_SMTP_HOST` | `str \| None` | unset |  | SMTP relay. Unset in development, mail goes to the development outbox file. |
+| `PATIENT_PORTAL_SMTP_PASSWORD` | `SecretStr \| None` | unset |  | SMTP password; set together with the user, or neither. |
+| `PATIENT_PORTAL_SMTP_PORT` | `int` | `25` | 1–65535 | SMTP port. |
+| `PATIENT_PORTAL_SMTP_STARTTLS` | `bool` | `false` |  | Use STARTTLS. Must be on outside development when an SMTP host is set. |
+| `PATIENT_PORTAL_SMTP_TIMEOUT_SECONDS` | `int` | `10` | 1–60 | SMTP timeout. |
+| `PATIENT_PORTAL_SMTP_USERNAME` | `str \| None` | unset |  | SMTP user; set together with the password, or neither. |
+
+### Booking and payments
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_BOOKING_CHOICE_WAIT_MINUTES` | `int` | `15` | 1–1440 | After this long without an answer from CARLOS, a patient waiting on a chosen time is told the clinic will confirm it, and to call if it is urgent, rather than left on "confirming". |
+| `PATIENT_PORTAL_BOOKING_LOCATIONS` | `str \| None` | unset |  | Where an offered appointment time can be, as comma-separated `code=Label` pairs such as "main=Main Street Office,east=East Office". CARLOS sends a code with a time; the patient sees the label. Unset, CARLOS cannot send a location with an offered time. |
+| `PATIENT_PORTAL_BOOKING_PROMPT_TTL_DAYS` | `int` | `90` | 1–366 | A booking prompt disappears from the patient's messages after this long. |
+| `PATIENT_PORTAL_PAYMENT_INSTRUCTIONS` | `str \| None` | unset |  | How the clinic wants to be paid (for example an Interac e-Transfer address, or "at the front desk"), shown with every payment request as plain text. The clinic's own words: no markup, escaped where shown. Unset, a request tells the patient to contact the clinic. |
+| `PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES` | `int` | `180` | 60–1440 | How long a request CARLOS asked to confirm waits, unseen by the patient, for CARLOS's confirm that it saved the request. Never confirmed, it expires silently. The default covers two of CARLOS's hourly reconciliation runs after a failed immediate confirm. |
+| `PATIENT_PORTAL_PAYMENT_REQUEST_TTL_DAYS` | `int` | `90` | 1–366 | A payment request disappears from the patient's messages after this long unpaid; a paid one stays as a record of payment. |
+
+### myCarlos
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_MYCARLOS_APNS_BUNDLE_ID` | `str \| None` | unset |  | myCarlos's iOS bundle id, sent as the `apns-topic`. |
+| `PATIENT_PORTAL_MYCARLOS_APNS_ENABLED` | `bool` | `false` |  | iPhone push (carlos-portal, piece 7). The portal signs Apple's provider token with the team's `.p8` key, which it holds on its own disk (0600, outside the repository; see docs/apns-key-operations.md). Off by default. Needs a delivery, mailbox and availability switch on, a real encryption keyring (the device tokens are encrypted at rest) and the notice-token key below. A bad key file stops the portal at start-up. |
+| `PATIENT_PORTAL_MYCARLOS_APNS_KEY_ID` | `str \| None` | unset |  | Key id of the `.p8` APNs signing key. |
+| `PATIENT_PORTAL_MYCARLOS_APNS_KEY_PATH` | `Path \| None` | unset |  | Path to the `.p8` key on the portal's disk (mode 0600, outside the repository). See [APNs key operations](apns-key-operations.md). |
+| `PATIENT_PORTAL_MYCARLOS_APNS_TEAM_ID` | `str \| None` | unset |  | Apple developer team id for iPhone push. |
+| `PATIENT_PORTAL_MYCARLOS_APPROVAL_CONTRACT_V2_ENABLED` | `bool` | `false` |  | Device approval contract v2 (myCarlos #144): staff requests may wait 24 hours. Off, the portal lists and takes only v1. Turn it on only once this clinic's CARLOS takes v2: an app signs v2 when the portal lists it, and an older CARLOS can't approve a v2 request. |
+| `PATIENT_PORTAL_MYCARLOS_APPROVAL_ENABLED` | `bool` | `false` |  | Device approval (M3). Needs delivery and the mailbox on. |
+| `PATIENT_PORTAL_MYCARLOS_AVAILABILITY_ENABLED` | `bool` | `false` |  | myCarlos document-availability notifications (carlos-portal#78, myCarlos#192). Off by default. With PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED it registers the device enrollment and revocation routes (P1, P4); with _MAILBOX_ENABLED too, each new mailbox copy queues a "documents ready" intent (P2). Nothing sends unless the runtime also carries provider credentials and notice keys (mycarlos_availability_dispatch.AvailabilityDispatch), which no setting provides yet. |
+| `PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED` | `bool` | `false` |  | Send to myCarlos (carlos-portal#41). Off by default; while off, none of its pages or routes exist. The schema is there either way, so turning it on needs no migration. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_ACCOUNT_BYTES` | `int` | `1073741824` | 20971520– | Mailbox quota: bytes held for one patient account. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_ACCOUNT_COPIES` | `int` | `500` | 1– | Mailbox quota: copies held for one patient account. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_CLINIC_BYTES` | `int` | `21474836480` | 20971520– | Mailbox quota: bytes held for the whole clinic. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_CLINIC_COPIES` | `int` | `20000` | 1– | Mailbox quota: copies held for the whole clinic. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_CLINIC_SYNC_PAGES_PER_MINUTE` | `int` | `120` | 1– | Mailbox rate: delivery-feed pages per minute the clinic may read. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_CLINIC_UPLOADS_PER_MINUTE` | `int` | `60` | 1– | Mailbox rate: uploads per minute from the clinic. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_CLINIC_UPLOAD_BYTES_PER_MINUTE` | `int` | `268435456` | 20971520– | Mailbox rate: uploaded bytes per minute from the clinic. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_DEVICE_BYTES` | `int` | `268435456` | 20971520– | Mailbox quota: bytes held for one device. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_DEVICE_COPIES` | `int` | `100` | 1– | Mailbox quota: copies held for one device. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_DEVICE_DOWNLOADS_PER_MINUTE` | `int` | `60` | 1– | Mailbox rate: downloads per minute per device. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_DEVICE_LISTS_PER_MINUTE` | `int` | `60` | 1– | Mailbox rate: listings per minute per device. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_DEVICE_RECEIPTS_PER_MINUTE` | `int` | `120` | 1– | Mailbox rate: receipts per minute per device. |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_ENABLED` | `bool` | `false` |  | The device mailbox (M4) and device approval (M3) have their own switches, also off by default. Their tables come from migration 0018 either way; approval also needs delivery and the mailbox on (checked in reject_unsafe_runtime_policy). |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_ORDINARY_EVENT_BYTES` | `int` | `536870912` | 16384– | Mailbox limit on the bytes of ordinary feed events kept. |
+| `PATIENT_PORTAL_MYCARLOS_NOTICE_TOKEN_KEY` | `SecretStr \| None` | unset |  | The portal's own HMAC key for the opaque notice token a push carries (URL-safe base64 of at least 32 random bytes). Never leaves the portal. |
+
+### Network, limits, maintenance and retention
+
+| Variable | Type | Default | Range | What it does |
+|---|---|---|---|---|
+| `PATIENT_PORTAL_ALLOW_SHORT_AUDIT_RETENTION` | `bool` | `false` |  | Opt-in needed to set the audit retention below its default (25 years); recorded when used. |
+| `PATIENT_PORTAL_AUDIT_RETENTION_DAYS` | `int` | `9150` | 30–36600 | Retention law cuts both ways: PHIPA/PIPEDA set a *minimum*, but privacy law and clinic policy can create deletion obligations the portal must not make unimplementable. The default is the safe one and shortening it requires an explicit, audited opt-in rather than direct SQL. |
+| `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_MAX_REQUESTS` | `int` | `300` | 1–10000 | Requests per client per window, all routes. |
+| `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | `int` | `60` | 1–3600 | Window of the coarse per-client request limit. |
+| `PATIENT_PORTAL_MAINTENANCE_MODE` | `bool` | `false` |  | Answers every request with a 503 (a notice page in a browser, JSON for APIs, an OperationOutcome for FHIR), except health and readiness, the notice's static files and language selection. |
+| `PATIENT_PORTAL_MAINTENANCE_RETRY_AFTER_SECONDS` | `int` | `300` | 60–86400 | `Retry-After` sent in maintenance mode. |
+| `PATIENT_PORTAL_RATE_LIMIT_MAX_BUCKETS` | `int` | `10000` | 100–1000000 | Most client buckets the in-memory limiter keeps. |
+| `PATIENT_PORTAL_TRUSTED_CLIENT_IP_HEADER` | `Optional[Literal['x-forwarded-for', 'x-real-ip']]` | unset |  | `x-forwarded-for` or `x-real-ip`: the header a trusted proxy sets with the client address. Set with the CIDRs, or neither. |
+| `PATIENT_PORTAL_TRUSTED_PROXY_CIDRS` | `str \| None` | unset |  | Comma-separated proxy networks whose client-IP header is believed. |
+
