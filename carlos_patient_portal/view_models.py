@@ -125,12 +125,34 @@ class BookingPromptViewModel:
 
 
 @dataclass(frozen=True, slots=True)
+class PaymentRequestViewModel:
+    """One payment request as the patient reads it: fixed wording, an amount, a date, no detail.
+
+    ``instructions`` is the clinic's own plain text for how to pay (a setting), shown only on the
+    opened request; it is the clinic's words, escaped by the template like any other value.
+    """
+
+    id: int
+    href: str
+    title: str
+    amount: str
+    tax: str | None
+    due: str
+    status: str
+    # "paid", "open" or "withdrawn" for the template's own classes; the words are in `status`.
+    state: str
+    sent_at: str
+    is_new: bool
+    instructions: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class MessagesViewModel:
     """View state for the messages module of `dashboard.jinja`.
 
-    ``selected`` is the prompt being read, or None on the list. ``not_found`` reports a link to a
-    prompt that was withdrawn, expired, or is not the patient's. ``error`` reports a pick or
-    decline that could not be saved.
+    ``selected`` is the booking prompt being read and ``selected_payment`` the payment request, or
+    None on the list. ``not_found`` reports a link to a message that was withdrawn, expired, or is
+    not the patient's. ``error`` reports a pick or decline that could not be saved.
     """
 
     prompts: tuple[BookingPromptViewModel, ...] = ()
@@ -138,6 +160,26 @@ class MessagesViewModel:
     not_found: bool = False
     no_online_booking: str = ""
     error: str | None = None
+    payment_requests: tuple[PaymentRequestViewModel, ...] = ()
+    selected_payment: PaymentRequestViewModel | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PhoneConfirmationViewModel:
+    """View state for the phone confirmation block of the Account tab (#150).
+
+    The presenter decides what is shown; the template only reads these. ``code_pending`` is true
+    when a phone number was added, its code was sent, nothing was confirmed yet and the code is
+    still valid: the code field, Confirm phone and Resend show. ``code_expired`` is true when the
+    code ran out but the contact change itself is still open: only a notice and Resend show (the
+    resend route still accepts it). Both false: nothing is pending and the block is hidden.
+    ``masked_phone`` is the number the code went to with all but its last four digits hidden; the
+    full number never reaches the page.
+    """
+
+    code_pending: bool = False
+    code_expired: bool = False
+    masked_phone: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +195,34 @@ class MyCarlosDeviceRowViewModel:
     linked_iso: str = ""
     last_seen_iso: str = ""
     stale: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ClinicContactViewModel:
+    """The clinic's optional contact details on the Help page; only the ones configured are set.
+
+    `phone_href` is the `tel:` link for `phone` (digits, a leading plus and an extension only);
+    `url_label` is the address without its scheme, for the link's visible text.
+    """
+
+    phone: str | None = None
+    phone_href: str | None = None
+    email: str | None = None
+    hours: str | None = None
+    url: str | None = None
+    url_label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentsTileViewModel:
+    """The dashboard's Documents tile: a count of deliveries waiting, and nothing about them.
+
+    `has_device` is False when no linked device is active, which turns the tile into a link to
+    the Link myCarlos page. No document name, kind or clinic detail is ever carried here.
+    """
+
+    has_device: bool
+    waiting_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

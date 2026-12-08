@@ -25,15 +25,19 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import sessionmaker
 
 from carlos_patient_portal.mailbox import (
+    DAY_SECONDS,
     MailboxLimits,
     accept_receipt,
     acknowledge_events,
     admit_upload,
     clinic_lock,
+    copy_lock,
     mailbox_lock,
     prune_collected_events,
     prune_terminal_copies,
     record_request_anchor,
+    summarize_mailbox_backlog,
+    terminate,
 )
 from carlos_patient_portal.mailbox_codec import MailboxRefusal
 from carlos_patient_portal.mailbox_models import (
@@ -248,7 +252,6 @@ def test_removal_commits_before_waiting_upload_cannot_create_or_resurrect_blob(p
                 device_key_id=device.device_key_id,
                 removed_by="staff",
                 now=datetime.fromtimestamp(NOW, tz=UTC),
-                mailbox_enabled=True,
             )
             pending = pool.submit(late_upload)
             assert connected.wait(5)
@@ -337,3 +340,38 @@ def test_terminal_retention_waits_for_inflight_idempotent_receipt_transaction(pg
         assert session.scalar(select(MailboxClinic.waiting_count)) == 0
         assert session.scalar(select(MailboxClinic.terminal_event_bytes)) == 0
         assert session.scalar(select(MailboxClinic.reserved_terminal_bytes)) == 0
+
+
+def test_readiness_backlog_counts_a_real_upload_and_expiry_on_postgresql(pg_mailboxes):
+    # The readiness block's aggregate queries on PostgreSQL, over rows the real mailbox wrote.
+    engine, factory, targets = pg_mailboxes
+    account_id, device = targets[0]
+    with factory() as session, session.begin():
+        m = mailbox_lock(session, account_id=account_id, device_key_id=device.device_key_id)
+        admit_upload(session, m, VALUE, now=NOW, limits=LIMITS)
+    with factory() as session:
+        waiting = summarize_mailbox_backlog(session, now=NOW + 60)
+        stored = session.scalars(select(MailboxCopy)).one()
+    assert (waiting.waiting, waiting.oldest_waiting_created_at) == (1, stored.created_at)
+    last_day = stored.expires_at <= NOW + 60 + DAY_SECONDS
+    assert (waiting.expiring_within_24h, waiting.expired_unpicked_24h) == (int(last_day), 0)
+    assert waiting.overdue_unswept == 0
+    # Past its expiry and not yet swept: overdue, no longer "expiring".
+    with factory() as session:
+        late = summarize_mailbox_backlog(session, now=stored.expires_at + 60)
+    assert (late.waiting, late.expiring_within_24h, late.overdue_unswept) == (1, 0, 1)
+
+    expires = NOW + 7 * DAY_SECONDS
+    with factory() as session, session.begin():
+        m = mailbox_lock(session, account_id=account_id, device_key_id=device.device_key_id)
+        copy = copy_lock(session, m, VALUE.outer["delivery_id"])
+        terminate(session, m, copy, status="expired", now=expires)
+    with factory() as session:
+        backlog = summarize_mailbox_backlog(session, now=expires + 60)
+        events = session.scalar(select(func.count()).select_from(MailboxEvent))
+        acked = session.scalar(select(MailboxClinic.acked_through))
+    assert (backlog.waiting, backlog.oldest_waiting_created_at) == (0, None)
+    assert backlog.expired_unpicked_24h == 1
+    # Nothing was acknowledged, so every event the upload and the expiry appended is outstanding.
+    assert acked == 0 and backlog.unacked_events == events >= 1
+    assert backlog.oldest_unacked_event_at is not None

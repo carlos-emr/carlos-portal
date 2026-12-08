@@ -5,7 +5,9 @@
  * own accessible-page helper.
  *
  * It runs twice, in the light and then in the dark colour scheme (the device's setting, emulated),
- * and then makes a smoke check with forced colours (a Windows contrast theme, emulated): the page
+ * then again with the patient's own choice from Preferences (data-theme Dark, Light and High
+ * contrast, set on <html> as the server does), and then makes a smoke check with forced
+ * colours (a Windows contrast theme, emulated): the page
  * still shows its heading and the skip link, when it has the focus, still has a visible outline.
  * Emulation is switched off again, so the caller's own steps see the page as before.
  *
@@ -71,15 +73,116 @@ async function assertForcedColoursSmoke(page, surface) {
   }
 }
 
+// The patient's own choice in Preferences: the server puts data-theme on <html> (Light, Dark or
+// High contrast; System puts nothing). It is set here the same way, on the open page, and put back
+// as it was: Dark chosen while the device is light, Light chosen while it is dark, and High
+// contrast on either device (it is a mode of its own, black and white, like myCarlos's).
+async function assertNoSeriousIssuesWithChosenAppearance(page, surface) {
+  const previous = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  const setAppearance = (theme) => page.evaluate((chosenTheme) => {
+    const root = document.documentElement;
+    if (chosenTheme) root.setAttribute('data-theme', chosenTheme); else root.removeAttribute('data-theme');
+  }, theme);
+  try {
+    await setAppearance('dark');
+    await assertNoSeriousIssues(page, surface, 'chosen dark');
+    await setAppearance('high-contrast');
+    await assertNoSeriousIssues(page, surface, 'chosen high contrast');
+    // Chosen Light on a device that is dark must stay light: the device's palette is scoped out.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await setAppearance('light');
+    await assertNoSeriousIssues(page, surface, 'chosen light on a dark device');
+    // High contrast wins over a light or a dark device alike.
+    await setAppearance('high-contrast');
+    await assertNoSeriousIssues(page, surface, 'chosen high contrast on a dark device');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await assertNoSeriousIssues(page, surface, 'chosen high contrast on a light device');
+  } finally {
+    await page.emulateMedia({ colorScheme: null });
+    await setAppearance(previous);
+  }
+}
+
+// The CSS tests read the stylesheet as text; this reads what the browser's cascade really makes of
+// it. With more contrast the text token is the strong one, however the dark palette got there:
+// no choice made on a dark device, or Dark and High contrast chosen (a bare `:root` in the
+// contrast block once lost to the dark block's more specific selector, silently).
+async function assertContrastCascade(page, surface) {
+  const computed = () => page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement);
+    return {
+      text: style.getPropertyValue('--text').trim(),
+      strong: style.getPropertyValue('--text-strong').trim(),
+      muted: style.getPropertyValue('--muted').trim(),
+      line: style.getPropertyValue('--line').trim(),
+      control: style.getPropertyValue('--border-control').trim(),
+    };
+  });
+  const expectStrong = async (label) => {
+    const value = await computed();
+    if (!value.strong || value.text !== value.strong || value.muted !== value.strong
+      || value.line !== value.control) {
+      throw new Error(
+        `${surface}: more contrast is not applied (${label}): text ${value.text}, muted ${value.muted}, `
+        + `line ${value.line}; expected ${value.strong} and ${value.control}`
+      );
+    }
+  };
+  // High contrast chosen in Preferences is the black-and-white palette, whatever the device says
+  // (its tokens, like myCarlos's high-contrast theme: black ground, white text and borders, yellow
+  // accent, cyan focus ring).
+  const expectHighContrast = async (label) => {
+    const value = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      return Object.fromEntries(['surface', 'text', 'text-strong', 'border-control', 'carlos-blue', 'focus-ring']
+        .map((name) => [name, style.getPropertyValue(`--${name}`).trim().toLowerCase()]));
+    });
+    const wanted = {
+      surface: '#000000', text: '#ffffff', 'text-strong': '#ffffff', 'border-control': '#ffffff',
+      'carlos-blue': '#ffff00', 'focus-ring': '#00ffff',
+    };
+    for (const [name, colour] of Object.entries(wanted)) {
+      if (value[name] !== colour) {
+        throw new Error(`${surface}: high contrast is not applied (${label}): --${name} is ${value[name]}, expected ${colour}`);
+      }
+    }
+  };
+  const previous = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  const setAppearance = (theme) => page.evaluate((chosenTheme) => {
+    const root = document.documentElement;
+    if (chosenTheme) root.setAttribute('data-theme', chosenTheme); else root.removeAttribute('data-theme');
+  }, theme);
+  try {
+    await page.emulateMedia({ colorScheme: 'dark', contrast: 'more' });
+    await setAppearance(null);
+    await expectStrong('no choice, dark device, more-contrast device');
+    await setAppearance('dark');
+    await expectStrong('Dark chosen, more-contrast device');
+    await setAppearance('light');
+    await expectStrong('Light chosen, more-contrast device');
+    await setAppearance('high-contrast');
+    await expectHighContrast('High contrast chosen, dark more-contrast device');
+    await page.emulateMedia({ colorScheme: 'light', contrast: null });
+    await expectHighContrast('High contrast chosen, light device');
+    await page.emulateMedia({ colorScheme: 'dark', contrast: null });
+    await expectHighContrast('High contrast chosen, dark device');
+  } finally {
+    await page.emulateMedia({ colorScheme: null, contrast: null });
+    await setAppearance(previous);
+  }
+}
+
 async function assertNoSeriousAxeIssues(page, surface) {
   await assertNoSeriousIssues(page, surface, 'light');
   try {
     await page.emulateMedia({ colorScheme: 'dark' });
     await assertNoSeriousIssues(page, surface, 'dark');
     await page.emulateMedia({ colorScheme: null });
+    await assertNoSeriousIssuesWithChosenAppearance(page, surface);
+    await assertContrastCascade(page, surface);
     await assertForcedColoursSmoke(page, surface);
   } finally {
-    await page.emulateMedia({ colorScheme: null, forcedColors: null });
+    await page.emulateMedia({ colorScheme: null, contrast: null, forcedColors: null });
   }
 }
 

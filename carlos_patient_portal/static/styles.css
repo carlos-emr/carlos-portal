@@ -27,11 +27,12 @@
   --success-border: #a8d8b8;
 }
 
-/* Dark: the device's setting. Every text colour is at least 4.5:1 on every surface it can sit on,
+/* Dark: the device's setting, unless the person chose Light in Preferences (data-theme="light",
+   set on <html> by the server). Every text colour is at least 4.5:1 on every surface it can sit on,
    and borders, the focus ring and the blue are at least 3:1 (tests/test_accessibility_basics.py
-   computes them from this file). */
+   computes them from this file). The same palette follows for a chosen Dark, below. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --carlos-blue: #4b71be;
     --carlos-blue-hover: #5b82d0;
     --brand-text: #d4e3ff;
@@ -60,11 +61,118 @@
   }
 
   /* The logo's dark parts must stay visible on the dark top bar. */
-  .brand-logo {
+  :root:not([data-theme="light"]) .brand-logo {
     padding: 2px;
     background: #ffffff;
     border-radius: 4px;
   }
+}
+
+/* Dark, when the person chose it in Preferences (data-theme="dark"): the palette above, copied
+   (a test keeps the two identical), plus the form controls and scrollbars drawn dark. Light
+   needs only the controls, since the light palette is the default. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --carlos-blue: #4b71be;
+  --carlos-blue-hover: #5b82d0;
+  --brand-text: #d4e3ff;
+  --brand-bg: #0b3a57;
+  --on-accent: #ffffff;
+  --surface: #182033;
+  --surface-subtle: #1a2237;
+  --surface-muted: #1e2840;
+  --surface-topbar: #1a2237;
+  --line: #34405c;
+  --border-soft: #3a4663;
+  --border-card: #46537a;
+  --border-control: #8190ad;
+  --muted: #b4bccb;
+  --page: #0f1626;
+  --text-strong: #f3f4f6;
+  --text: #e5e7eb;
+  --text-soft: #c8cdd8;
+  --focus-ring: #ffd166;
+  --warn-text: #ffe9a6;
+  --warn-bg: #3a2e0a;
+  --warn-border: #8a6d1a;
+  --error-text: #ffc9c9;
+  --error-bg: #3a1519;
+  --error-border: #8a3a42;
+  --success-text: #b7f0cf;
+  --success-bg: #10301e;
+  --success-border: #2f7a4f;
+}
+
+:root[data-theme="dark"] .brand-logo {
+  padding: 2px;
+  background: #ffffff;
+  border-radius: 4px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* High contrast, chosen in Preferences (data-theme="high-contrast"): a mode of its own, drawn like
+   myCarlos's high-contrast theme (src/styles.css there) and not a sharper dark. Black ground, white
+   text and white borders everywhere, yellow for what is acted on (buttons, the brand), cyan for the
+   focus ring and for plain links (underlined), and pale red and green for errors and successes on
+   black. Every text colour is at least 7:1 on every surface it can sit on, and every border, the
+   focus ring and the accent at least 3:1 (tests/test_accessibility_basics.py computes them from this
+   file). It comes after the device's dark block, with the same specificity, so it wins every tie
+   whatever the device prefers. */
+:root[data-theme="high-contrast"] {
+  color-scheme: dark;
+  --carlos-blue: #ffff00;
+  --carlos-blue-hover: #ffff7a;
+  --brand-text: #ffff00;
+  --brand-bg: #ffff00;
+  --on-accent: #000000;
+  --surface: #000000;
+  --surface-subtle: #000000;
+  --surface-muted: #202020;
+  --surface-topbar: #000000;
+  --line: #ffffff;
+  --border-soft: #ffffff;
+  --border-card: #ffffff;
+  --border-control: #ffffff;
+  --muted: #ffffff;
+  --page: #000000;
+  --text-strong: #ffffff;
+  --text: #ffffff;
+  --text-soft: #ffffff;
+  --focus-ring: #00ffff;
+  --warn-text: #ffffff;
+  --warn-bg: #000000;
+  --warn-border: #ffff00;
+  --error-text: #ff9b9b;
+  --error-bg: #000000;
+  --error-border: #ff9b9b;
+  --success-text: #aaffaa;
+  --success-bg: #000000;
+  --success-border: #aaffaa;
+}
+
+:root[data-theme="high-contrast"] .brand-logo {
+  padding: 2px;
+  background: #ffffff;
+  border-radius: 4px;
+}
+
+/* Plain links are cyan (the focus ring's colour) and underlined, as in myCarlos; links drawn as
+   buttons and tabs keep their own colours (black on yellow). */
+:root[data-theme="high-contrast"]
+  a:any-link:not(
+    .primary-action,
+    .secondary-action,
+    .skip-link,
+    .module-tile,
+    .module-link,
+    .text-tab,
+    .message-row
+  ) {
+  color: var(--focus-ring);
+  text-decoration: underline;
 }
 
 [hidden] {
@@ -286,6 +394,16 @@ h2 {
   gap: 12px;
 }
 
+.auth-panel .form-stack,
+.settings-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.auth-panel .form-stack :is(input, select),
+.settings-form :is(input, select) {
+  min-width: 0;
+}
+
 .form-stack label {
   display: grid;
   gap: 4px;
@@ -412,13 +530,23 @@ h2 {
 }
 
 .date-of-birth-parts {
-  display: grid;
-  grid-template-columns: 4.5em minmax(0, 1fr) 6em;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .date-of-birth-parts label {
+  flex: 1 1 4.75rem;
+  min-width: 0;
   font-weight: normal;
+}
+
+.date-of-birth-parts label:first-child {
+  flex: 0 1 4.5rem;
+}
+
+.date-of-birth-parts label:last-child {
+  flex: 0 1 6rem;
 }
 
 .date-of-birth-parts input,
@@ -486,6 +614,52 @@ h2 {
   cursor: not-allowed;
 }
 
+/* Preferences: Appearance is four choices (System, Light, Dark, High contrast), two by two: the
+   form is a narrow column, and "High contrast" needs room at larger text sizes. */
+.segmented-control-four {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* One pixel of the border colour between the options, so the second row has its divider too (the
+     left border the other controls use would stand at the start of that row). */
+  gap: 1px;
+  background: var(--border-control);
+}
+
+.segmented-control-four .segmented-option + .segmented-option {
+  border-left: 0;
+}
+
+.preference-group {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.preference-group legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: bold;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 2.75rem;
+  color: var(--text-strong);
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--carlos-blue);
+}
+
 .mfa-resend-form .secondary-action {
   width: 100%;
 }
@@ -525,6 +699,19 @@ h2 {
   color: var(--text);
   font-size: 0.8125rem;
   line-height: 1.4;
+}
+
+/* The idle warning's buttons side by side: Stay signed in, then Logout to its right. They wrap onto
+   two lines only when the screen is too narrow for both (large text on a small phone). */
+.portal-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.portal-modal-actions form {
+  margin: 0;
 }
 
 .form-error {
@@ -815,8 +1002,24 @@ a.module-tile:focus-visible {
   font-size: 0.875rem;
 }
 
+.contact-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contact-list .contact-label {
+  display: inline-block;
+  min-width: 7em;
+  color: var(--muted);
+  font-weight: bold;
+}
+
 .settings-sections {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   max-width: 720px;
   margin-top: 18px;
@@ -824,6 +1027,7 @@ a.module-tile:focus-visible {
 
 .settings-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
@@ -1278,6 +1482,30 @@ a.module-tile:focus-visible {
   }
 }
 
+/* At narrow widths relative to the reader's default text, let whole labels reflow. */
+@media (max-width: 18em) {
+  .module-nav {
+    align-items: stretch;
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .module-link {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .segmented-control-three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .segmented-control-three .segmented-option + .segmented-option {
+    border-left: 0;
+    border-top: 1px solid var(--border-control);
+  }
+}
+
 
 /* Patient linking controls share the account page's text scaling and focus styles. */
 .mycarlos-code {
@@ -1488,7 +1716,12 @@ main[tabindex="-1"]:focus,
 /* More contrast, when the person asks for it: text colours go to the strongest, borders become the
    control border colour, and the focus ring is thicker. */
 @media (prefers-contrast: more) {
-  :root {
+  /* Two selectors of specificity 0,2,0, the same as the dark palettes before it: with no choice
+     made, the device's dark block is `:root:not([data-theme="light"])`, and a plain `:root` here
+     would lose to it; `:root[data-theme]` is for a chosen Light or Dark. This block comes later,
+     so it wins every tie. */
+  :root:not([data-theme]),
+  :root[data-theme] {
     --muted: var(--text-strong);
     --text-soft: var(--text-strong);
     --text: var(--text-strong);
@@ -1506,6 +1739,20 @@ main[tabindex="-1"]:focus,
     outline: 4px solid var(--focus-ring);
     outline-offset: 2px;
   }
+}
+
+/* The same thick focus ring when the person chose High contrast in Preferences, on any device
+   setting (its colours are the theme block's tokens, above). `:where()` adds no specificity, so
+   each selector below weighs what the media block's does and a control's own focus rules treat the
+   two the same. */
+:where([data-theme="high-contrast"]) a:focus-visible,
+:where([data-theme="high-contrast"]) button:focus-visible,
+:where([data-theme="high-contrast"]) input:focus-visible,
+:where([data-theme="high-contrast"]) select:focus-visible,
+:where([data-theme="high-contrast"]) textarea:focus-visible,
+:where([data-theme="high-contrast"]) [tabindex]:focus-visible {
+  outline: 4px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 /* Forced colours (Windows contrast themes): the system chooses the colours, so what is left to us

@@ -2163,8 +2163,6 @@ CLINIC_KEY_CONFLICTS = frozenset({"key_missing", "key_revoked", "key_changed"})
 def register_internal_mycarlos_routes(
     app: FastAPI,
     deps: InternalRouteDependencies,
-    *,
-    mailbox_enabled: bool = False,
 ) -> None:
     """Send to myCarlos (carlos-portal#41): clinic keys from CARLOS, and a patient's devices.
 
@@ -2278,7 +2276,6 @@ def register_internal_mycarlos_routes(
             account_id=account_id,
             device_key_id=device_key_id,
             removed_by=MYCARLOS_REMOVED_BY_STAFF,
-            mailbox_enabled=mailbox_enabled,
         )
         if removal is None:
             raise HTTPException(status_code=404, detail="device not found")
@@ -2316,10 +2313,13 @@ def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> N
     from carlos_patient_portal.routes.signup_internal import register_internal_signup_routes
 
     register_internal_signup_routes(app, runtime, deps)
+    from carlos_patient_portal.routes.payment_requests_internal import (
+        register_internal_payment_request_routes,
+    )
+
+    register_internal_payment_request_routes(app, runtime, deps)
     if runtime.settings.mycarlos_delivery_enabled:
-        register_internal_mycarlos_routes(
-            app, deps, mailbox_enabled=runtime.settings.mycarlos_mailbox_enabled
-        )
+        register_internal_mycarlos_routes(app, deps)
         if runtime.settings.mycarlos_mailbox_enabled:
             from carlos_patient_portal.routes.mycarlos_mailbox import (
                 register_internal_mailbox_routes,

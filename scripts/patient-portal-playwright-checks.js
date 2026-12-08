@@ -178,6 +178,218 @@ async function assertAccessiblePage(page, surface) {
   await assertNoSeriousAxeIssues(page, surface);
 }
 
+async function checkAccessiblePreferences(page) {
+  const focused = (control) => control.evaluate((element) => element === document.activeElement);
+  const preferences = page.locator('.module-nav').getByRole('link', { name: 'Preferences', exact: true });
+  for (let tab = 0; tab < 20 && !(await focused(preferences)); tab += 1) {
+    await page.keyboard.press('Tab');
+  }
+  assert(await focused(preferences), 'Preferences was not reachable by Tab from the dashboard');
+  await Promise.all([
+    page.waitForURL((url) => url.pathname === portalPathname('/portal/preferences')),
+    page.keyboard.press('Enter'),
+  ]);
+  await page.getByRole('heading', { name: 'Preferences', exact: true }).waitFor();
+
+  await page.keyboard.press('Tab');
+  const skip = page.getByRole('link', { name: 'Skip to main content', exact: true });
+  assert(await focused(skip), 'Preferences did not start with the skip link');
+  await page.keyboard.press('Enter');
+  assert(await focused(page.locator('#module-content')), 'the skip link did not focus the Preferences workspace');
+
+  const scheme = page.getByRole('group', { name: 'Colour scheme', exact: true });
+  const system = scheme.getByRole('radio', { name: 'System', exact: true });
+  await page.keyboard.press('Tab');
+  assert(await focused(system) && await system.isChecked(), 'Tab did not reach the selected System radio');
+  // High contrast is the last choice of the same group, so the arrow keys alone reach it.
+  for (const label of ['Light', 'Dark', 'High contrast']) {
+    await page.keyboard.press('ArrowRight');
+    const radio = scheme.getByRole('radio', { name: label, exact: true });
+    assert(await focused(radio) && await radio.isChecked(), `the arrow key did not select ${label}`);
+  }
+  // Each choice is saved at once. One more arrow wraps to System, and waiting for that save keeps
+  // the next journey on the seeded appearance.
+  const restored = page.waitForResponse((response) => response.request().method() === 'POST'
+    && (response.request().postData() || '').includes('theme=system') && response.ok());
+  await page.keyboard.press('ArrowRight');
+  await restored;
+  assert(await system.isChecked(), 'the arrow key did not wrap back to System');
+  await page.keyboard.press('Tab');
+  assert(await page.evaluate(() => document.activeElement.closest('.language-switch') !== null),
+    'Tab did not go from the colour scheme to the language choice');
+
+  await assertAccessiblePage(page, 'Preferences page');
+  await assertLargeWorkspaceFits(page, 'Preferences');
+
+  // French gives the same navigation and theme controls longer labels.
+  await page.locator('.language-switch a[lang="fr"]').click();
+  await page.locator('html[lang="fr"]').waitFor();
+  assert(await page.locator('.module-nav').getByRole('link', {
+    name: 'Mots de passe des documents', exact: true,
+  }).count() === 1, 'French Preferences lacks the long document-passwords link');
+  assert(await page.getByRole('radio', { name: 'Système', exact: true }).count() === 1,
+    'French Preferences lacks the System theme control');
+  await assertLargeWorkspaceFits(page, 'French Preferences');
+  await page.locator('.language-switch a[lang="en"]').click();
+  await page.locator('html[lang="en"]').waitFor();
+}
+
+async function withDoubledDefaultText(page, check) {
+  const viewport = page.viewportSize();
+  const defaultTextSize = await page.locator('html').evaluate((root) => parseFloat(getComputedStyle(root).fontSize));
+  const doubledSize = defaultTextSize * 2;
+  const session = await page.context().newCDPSession(page);
+  try {
+    await page.setViewportSize({ width: 320, height: viewport.height });
+    await session.send('Page.setFontSizes', { fontSizes: { standard: doubledSize } });
+    await check(doubledSize);
+  } finally {
+    await session.send('Page.setFontSizes', { fontSizes: { standard: defaultTextSize } });
+    await session.detach();
+    await page.setViewportSize(viewport);
+  }
+}
+
+async function assertLargeDateOfBirthFits(page, surface) {
+  await withDoubledDefaultText(page, async (doubledSize) => {
+    const layout = await page.locator('.date-of-birth-parts').evaluate((parts) => {
+      const row = parts.getBoundingClientRect();
+      const controls = [...parts.querySelectorAll('input, select')];
+      const clipped = controls.filter((control) => {
+        const box = control.getBoundingClientRect();
+        return box.width <= 0 || box.left < Math.max(0, row.left) - 1
+          || box.right > Math.min(window.innerWidth, row.right) + 1;
+      }).map((control) => control.name);
+      return {
+        count: controls.length,
+        clipped,
+        textSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        viewportWidth: window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+      };
+    });
+    assert(layout.textSize === doubledSize && layout.count === 3,
+      `${surface} did not render all three date controls at 200% text`);
+    assert(layout.clipped.length === 0,
+      `${surface} at 320px with 200% text clips ${layout.clipped.join(', ')}`);
+    assert(layout.documentWidth <= layout.viewportWidth + 1,
+      `${surface} at 320px with 200% text scrolls sideways (${layout.documentWidth}px)`);
+  });
+}
+
+async function assertLargeWorkspaceFits(page, surface) {
+  await withDoubledDefaultText(page, async (doubledSize) => {
+    const layout = await page.evaluate(() => {
+      const nav = document.querySelector('.module-nav');
+      const documentPasswords = nav.querySelector('a[href$="/portal/email-passwords"]');
+      const navBox = nav.getBoundingClientRect();
+      const linkBox = documentPasswords?.getBoundingClientRect();
+      const clipped = [...document.querySelectorAll('.segmented-control-three .segmented-option')]
+        .filter((label) => label.scrollWidth > label.clientWidth + 1)
+        .map((label) => label.textContent.trim());
+      const outside = [...document.querySelectorAll(
+        '#module-content input:not([type="hidden"]), #module-content select, #module-content button',
+      )].filter((control) => {
+        if (!control.getClientRects().length) return false;
+        const box = control.getBoundingClientRect();
+        return box.left < -1 || box.right > window.innerWidth + 1;
+      }).map((control) => control.name || control.textContent.trim());
+      return {
+        textSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        viewportWidth: window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        navWidth: nav.clientWidth,
+        navScrollWidth: nav.scrollWidth,
+        navBounds: { left: navBox.left, right: navBox.right },
+        linkBounds: linkBox && { left: linkBox.left, right: linkBox.right },
+        clipped,
+        outside,
+      };
+    });
+    assert(layout.textSize === doubledSize, `${surface} did not render at 200% default text`);
+    assert(layout.documentWidth <= layout.viewportWidth + 1,
+      `${surface} at 320px with 200% text scrolls sideways (${layout.documentWidth}px)`);
+    assert(layout.navScrollWidth <= layout.navWidth + 1,
+      `${surface} navigation at 320px with 200% text scrolls sideways (${layout.navScrollWidth}px)`);
+    assert(layout.linkBounds, `${surface} is missing the document-passwords navigation link`);
+    assert(
+      layout.linkBounds.left >= layout.navBounds.left - 1 && layout.linkBounds.right <= layout.navBounds.right + 1,
+      `${surface} clips the document-passwords navigation link (${layout.linkBounds.left}–${layout.linkBounds.right}px)`,
+    );
+    assert(layout.clipped.length === 0, `${surface} theme choices clip ${layout.clipped.join(', ')}`);
+    assert(layout.outside.length === 0, `${surface} controls exceed the viewport: ${layout.outside.join(', ')}`);
+  });
+}
+
+// Preferences > Appearance: four choices in one radio group (System, Light, Dark, High contrast); a
+// choice applies the moment it is made, with no page load and no Save button; the server then
+// paints the same choice first on the next load; an earlier build's `portal_contrast=more` cookie
+// reads as High contrast; and High contrast really is black and white with a yellow accent, like
+// myCarlos's, not a sharper dark. The seeded appearance (System) is put back at the end.
+async function checkAppearanceModes(page) {
+  await page.locator('.module-nav').getByRole('link', { name: 'Preferences', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === portalPathname('/portal/preferences'));
+  await page.getByRole('heading', { name: 'Preferences', exact: true }).waitFor();
+  const group = page.getByRole('group', { name: 'Colour scheme', exact: true });
+  const theme = () => page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  assert(await group.getByRole('radio').count() === 4,
+    'Appearance should be one group of four: System, Light, Dark and High contrast');
+  assert(await page.locator('input[type="checkbox"], input[name="contrast"]').count() === 0,
+    'High contrast is a choice in the group, not a checkbox');
+  assert(await page.getByRole('button', { name: 'Save preferences', exact: true }).count() === 0,
+    'with script a choice applies at once: the Save button is only for a browser without script');
+  const choose = async (label, expected) => {
+    // A marker proves the page was not reloaded: it would be gone after a navigation.
+    await page.evaluate(() => { window.carlosNoReload = true; });
+    await group.locator('label.segmented-option', { hasText: label }).click();
+    await page.waitForFunction(
+      (wanted) => document.documentElement.getAttribute('data-theme') === wanted,
+      expected,
+    );
+    assert(await page.evaluate(() => window.carlosNoReload === true),
+      `choosing ${label} reloaded the page`);
+    await page.locator('#portal-live-status').filter({ hasText: 'Preferences saved.' }).waitFor();
+    // The same choice is what the server paints first on the next load.
+    await page.reload();
+    assert(await theme() === expected, `${label} was not kept after a reload`);
+    assert(await group.getByRole('radio', { name: label, exact: true }).isChecked(),
+      `${label} is not shown as chosen after a reload`);
+  };
+  await choose('Dark', 'dark');
+  await choose('Light', 'light');
+  await choose('High contrast', 'high-contrast');
+  const look = await page.evaluate(() => {
+    const style = (selector, property) => getComputedStyle(document.querySelector(selector))[property];
+    return {
+      page: style('body', 'backgroundColor'),
+      text: style('h1', 'color'),
+      border: style('.settings-section', 'borderTopColor'),
+      scheme: document.querySelector('meta[name="color-scheme"]').getAttribute('content'),
+    };
+  });
+  assert(look.scheme === 'dark', `High contrast says color-scheme ${look.scheme}, not dark`);
+  assert(['rgb(0, 0, 0)'].includes(look.page), `High contrast should sit on black, not ${look.page}`);
+  assert(look.border === 'rgb(255, 255, 255)', `High contrast borders should be white, not ${look.border}`);
+  await assertAccessiblePage(page, 'Preferences page in High contrast');
+  await page.screenshot({ path: screenshotPath('patient-portal-preferences-high-contrast'), fullPage: true });
+  // An earlier build kept High contrast in its own cookie: it must still read as High contrast, and
+  // any new choice must replace it.
+  await choose('System', null);
+  // At the site's root path, as the server set it (a cookie made from a page URL would be scoped to
+  // that page's directory, and the server's deletion at "/" would never match it).
+  await page.context().addCookies([
+    { name: 'portal_contrast', value: 'more', domain: new URL(page.url()).hostname, path: '/' },
+  ]);
+  await page.reload();
+  assert(await theme() === 'high-contrast', 'the earlier build\'s contrast cookie did not read as High contrast');
+  assert(await group.getByRole('radio', { name: 'High contrast', exact: true }).isChecked(),
+    'the earlier build\'s contrast cookie is not shown as High contrast');
+  await choose('Light', 'light');
+  assert(!(await page.context().cookies()).some((cookie) => cookie.name === 'portal_contrast'),
+    'choosing a new appearance should delete the earlier contrast cookie');
+  await choose('System', null);
+}
+
 // Stands in for the CARLOS polling job: reports a result for the patient's pending pick on the
 // seeded offer. The browser run has no CARLOS and no internal API token, so the seed script calls
 // the same service function the internal choice-result endpoint uses.
@@ -495,6 +707,7 @@ function screenshotPath(name) {
       await signUpLink.click();
       await page.getByRole('heading', { name: 'Request a portal account' }).waitFor();
       await assertAccessiblePage(page, 'self sign-up page');
+      await assertLargeDateOfBirthFits(page, 'self sign-up page');
       const signUpMobileLayout = await page.evaluate(() => ({
         viewportWidth: window.innerWidth,
         documentWidth: document.documentElement.scrollWidth,
@@ -597,6 +810,7 @@ function screenshotPath(name) {
         && await page.locator('select[name="date_of_birth_month"] option[value]:not([value=""])').count() === 12,
       'the Day, Month (12 named months) and Year boxes are not each labelled'
     );
+    await assertLargeDateOfBirthFits(page, 'activation page');
     await page.setViewportSize({ width: 390, height: 844 });
     const activationMobileLayout = await page.evaluate(() => ({
       viewportWidth: window.innerWidth,
@@ -730,6 +944,7 @@ function screenshotPath(name) {
     const activationResponse = await activationResponsePromise;
     assert(activationResponse.status() === 201, `activation returned ${activationResponse.status()}`);
     await page.getByRole('heading', { name: 'Account activated' }).waitFor();
+    await assertAccessiblePage(page, 'activation result page');
     const activationResultText = await page.locator('body').innerText();
     assert(
       !activationResultText.includes(activationFixture.inviteCode)
@@ -905,6 +1120,7 @@ function screenshotPath(name) {
     await page.getByRole('status').filter({
       hasText: 'If the account details match, a password reset link has been sent by email.',
     }).waitFor();
+    await assertAccessiblePage(page, 'password-reset request result');
     assert(
       await page.getByRole('link', { name: 'Open reset page' }).count() === 0,
       'unknown-account reset request exposed a development reset link'
@@ -1023,6 +1239,7 @@ function screenshotPath(name) {
     assert(successfulResetResponse.status() === 200,
       `valid password reset returned ${successfulResetResponse.status()}`);
     await page.getByRole('heading', { name: 'Password reset' }).waitFor();
+    await assertAccessiblePage(page, 'password-reset result page');
     const resetResultText = await page.locator('body').innerText();
     assert(
       !resetResultText.includes(passwordResetFixture.token)
@@ -1050,6 +1267,7 @@ function screenshotPath(name) {
     await page.locator('[role="alert"]').filter({
       hasText: 'The password reset link is invalid or has expired.',
     }).first().waitFor();
+    await assertAccessiblePage(page, 'password-reset page with an invalid link');
 
     await page.getByRole('link', { name: 'Back to sign in' }).click();
     await page.locator('input[name="username"]').fill(passwordResetFixture.username);
@@ -1100,6 +1318,37 @@ function screenshotPath(name) {
     );
     await page.getByRole('alert').filter({ hasText: 'Incorrect Username or Password' }).waitFor();
     await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+    await assertAccessiblePage(page, 'sign-in page after a failed sign-in');
+
+    // The "request failed" notice a browser gets when a form arrives with a form token the portal
+    // refuses (service_notice.jinja, a 403: an expired or tampered page). Opened in its own browser
+    // context: the 403 and its console line stay out of this page's expected-error counters, and
+    // the refused post cannot replace the form-token cookie this page's next sign-in relies on.
+    const noticeContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const noticePage = await noticeContext.newPage();
+    try {
+      await noticePage.goto(portalUrl('/auth/password-reset'), {
+        waitUntil: 'networkidle',
+        timeout: 30000,
+      });
+      const noticeResponsePromise = noticePage.waitForResponse(
+        (response) => new URL(response.url()).pathname
+            === portalPathname('/auth/password-reset/request')
+          && response.request().method() === 'POST'
+      );
+      await noticePage.evaluate(() => {
+        const form = document.querySelector('form[action$="/auth/password-reset/request"]');
+        form.querySelector('input[name="csrf_token"]').value = 'not-a-valid-token';
+        form.submit();
+      });
+      const noticeResponse = await noticeResponsePromise;
+      assert(noticeResponse.status() === 403,
+        `a password-reset request with a bad form token returned ${noticeResponse.status()}`);
+      await noticePage.getByRole('alert').first().waitFor();
+      await assertAccessiblePage(noticePage, 'request-failed notice page');
+    } finally {
+      await noticeContext.close();
+    }
 
     await page.locator('input[name="username"]').fill(testUser);
     await page.locator('input[name="password"]').fill(testPassword);
@@ -1187,6 +1436,7 @@ function screenshotPath(name) {
       hasText: 'The code was not accepted. Try again or request a new code.',
     }).waitFor();
     await page.getByRole('heading', { name: 'Sign-in code' }).waitFor();
+    await assertAccessiblePage(page, 'MFA page after a wrong code');
 
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('input[name="code"]').fill(mfaCode);
@@ -1234,10 +1484,14 @@ function screenshotPath(name) {
     );
 
     await page.setViewportSize({ width: 390, height: 844 });
+    await assertLargeWorkspaceFits(page, 'Dashboard');
+    await checkAccessiblePreferences(page);
+    await checkAppearanceModes(page);
     await page.locator('.module-nav').getByRole('link', { name: 'Account', exact: true }).click();
     await page.waitForURL((url) => url.pathname === portalPathname('/portal/account'));
     await page.getByRole('heading', { name: 'Account' }).waitFor();
     await assertAccessiblePage(page, 'account page');
+    await assertLargeWorkspaceFits(page, 'Account');
     assert(
       await page.locator('input[name="new_password_confirmation"][required]').count() === 1,
       'account password confirmation is missing'
@@ -1405,7 +1659,17 @@ function screenshotPath(name) {
     );
 
     // The page must change its advice without a navigation or manual refresh.
-    await page.clock.fastForward(16 * 60 * 1000);
+    // The page's own idle sign-out (#149) counts these minutes too: a patient who is reading the
+    // page keeps it alive, so the jump is made in steps with some use of the page between them
+    // (each use sends a keep-alive, and the server's answer restarts the countdown).
+    for (let step = 0; step < 4; step += 1) {
+      await page.clock.fastForward(4 * 60 * 1000);
+      const kept = page.waitForResponse(
+        (response) => response.url().includes('/portal/session/keepalive'),
+      );
+      await page.mouse.move(20 + step, 20 + step);
+      await kept;
+    }
     await page.getByText(
       'The clinic will confirm your time. If it is urgent, call the clinic.',
       { exact: true },

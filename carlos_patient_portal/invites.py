@@ -35,6 +35,7 @@ from carlos_patient_portal.identity import (
 )
 from carlos_patient_portal.models import (
     AUDIT_ACTOR_TYPE_STAFF,
+    AUDIT_ACTOR_TYPE_SYSTEM,
     AUDIT_EVENT_INVITE_CREATE,
     AUDIT_EVENT_INVITE_RESEND,
     AUDIT_EVENT_INVITE_REVOKE,
@@ -51,6 +52,7 @@ from carlos_patient_portal.models import (
     OUTBOX_NONCE_LENGTH,
     PatientPortalAccount,
     PatientPortalInvite,
+    PatientPortalSignupRequest,
     utc_now,
 )
 
@@ -108,6 +110,42 @@ def create_proof_salt() -> str:
     return token_urlsafe(PROOF_SALT_BYTES)
 
 
+def wipe_identity_proof(invite: PatientPortalInvite) -> None:
+    """Forget the invite's identity proof: its three hashes, salt and hash version, all at once.
+
+    Each hash is one HMAC of a short value under a per-invite salt, so whoever holds the database
+    and the proof secret can recover a date of birth at once and a health card number in minutes.
+    A proof is therefore kept only while it can still be checked: once the invite is revoked or
+    superseded, or accepted with no sign-up result still to be checked against it, the caller
+    wipes it in the same transaction as that change. The five columns go together, as
+    `ck_patient_portal_invites_proof_fields_complete` requires.
+    """
+    invite.proof_email_hash = None
+    invite.proof_date_of_birth_hash = None
+    invite.proof_health_card_hash = None
+    invite.proof_salt = None
+    invite.proof_hash_version = None
+
+
+def open_signup_request_needs_proof(session: Session, invite: PatientPortalInvite) -> bool:
+    """Whether a sign-up request still waiting for its result was given this invite.
+
+    `record_signup_result` accepts a match on an accepted invite only after checking that the
+    invite's proof is exactly what the patient typed on the request. A patient can activate before
+    CARLOS reports that result, so an accepted invite keeps its proof until the result is recorded
+    (which wipes it) or the request is purged (after which transient cleanup wipes it).
+    """
+    return (
+        session.scalar(
+            select(PatientPortalSignupRequest.id).where(
+                PatientPortalSignupRequest.prepared_invite_id == invite.id,
+                PatientPortalSignupRequest.result.is_(None),
+            )
+        )
+        is not None
+    )
+
+
 def normalize_clinic_id(clinic_id: str) -> str:
     normalized_clinic_id = clinic_id.strip()
     if not normalized_clinic_id:
@@ -130,6 +168,17 @@ def normalize_staff_actor(actor: str) -> str:
     # patient-side recovery. Failing at the write boundary makes it a 422 CARLOS can act on.
     reject_control_characters(normalized_actor, "actor")
     return normalized_actor
+
+
+# Who an invite's audit rows may name as the actor: a staff member, or (for the sign-up job, which
+# makes invites with no person involved) the system. Never a patient.
+_INVITE_ACTOR_TYPES = frozenset({AUDIT_ACTOR_TYPE_STAFF, AUDIT_ACTOR_TYPE_SYSTEM})
+
+
+def _checked_actor_type(actor_type: str) -> str:
+    if actor_type not in _INVITE_ACTOR_TYPES:
+        raise ValueError("actor_type must be staff or system")
+    return actor_type
 
 
 def normalize_staff_actor_id(actor_id: str | None, actor: str) -> str:
@@ -260,6 +309,7 @@ def revoke_pending_invites_for_patient(
         invite.revoked_at = now
         invite.revoked_by = actor
         invite.revoked_by_id = normalized_actor_id
+        wipe_identity_proof(invite)
         invite.updated_at = now
         record_audit_event(
             session,
@@ -441,6 +491,7 @@ def _new_prepared_invite(
     encryption_secret: str,
     encryption_key_id: str,
     supersedes_invite_id: int | None,
+    actor_type: str = AUDIT_ACTOR_TYPE_STAFF,
 ) -> tuple[PatientPortalInvite, str]:
     invite_token = create_invite_token()
     now = utc_now()
@@ -476,7 +527,7 @@ def _new_prepared_invite(
         session,
         event_type=AUDIT_EVENT_STAFF_ACTION,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
+        actor_type=actor_type,
         actor=actor,
         actor_id=actor_id,
         clinic_id=clinic_id,
@@ -495,6 +546,7 @@ def _redisclose_prepared_token(
     actor: str,
     actor_id: str,
     encryption_keys: Mapping[str, str],
+    actor_type: str = AUDIT_ACTOR_TYPE_STAFF,
 ) -> str:
     """Return a prepared token to a retry of its own operation and audit the disclosure."""
     invite_token = _disclose_prepared_token(prepared, encryption_keys=encryption_keys)
@@ -502,7 +554,7 @@ def _redisclose_prepared_token(
         session,
         event_type=AUDIT_EVENT_STAFF_ACTION,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
+        actor_type=actor_type,
         actor=actor,
         actor_id=actor_id,
         clinic_id=prepared.clinic_id,
@@ -524,6 +576,7 @@ def _retry_first_preparation(
     identity_proof: IdentityProof,
     proof_secret: str,
     encryption_keys: Mapping[str, str],
+    actor_type: str = AUDIT_ACTOR_TYPE_STAFF,
 ) -> tuple[PatientPortalInvite, str]:
     """Answer a repeated first preparation, whether it was found up front or lost the insert.
 
@@ -546,7 +599,12 @@ def _retry_first_preparation(
     ):
         raise InvitePreparationConflictError()
     return existing, _redisclose_prepared_token(
-        session, existing, actor=actor, actor_id=actor_id, encryption_keys=encryption_keys
+        session,
+        existing,
+        actor=actor,
+        actor_id=actor_id,
+        encryption_keys=encryption_keys,
+        actor_type=actor_type,
     )
 
 
@@ -596,6 +654,7 @@ def _release_preparation_slot(
     actor_id: str,
     delivery_operation_id: str | None = None,
     first_preparations_only: bool = False,
+    actor_type: str = AUDIT_ACTOR_TYPE_STAFF,
 ) -> None:
     """Retire an abandoned preparation that would otherwise block a new invite for the patient.
 
@@ -628,13 +687,14 @@ def _release_preparation_slot(
     blocking.encrypted_invite_token = None
     blocking.invite_token_nonce = None
     blocking.invite_token_key_id = None
+    wipe_identity_proof(blocking)
     blocking.updated_at = now
     session.flush()
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_INVITE_REVOKE,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
+        actor_type=actor_type,
         actor=actor,
         actor_id=actor_id,
         clinic_id=clinic_id,
@@ -708,6 +768,7 @@ def prepare_create_invite(
     encryption_keys: Mapping[str, str],
     clinic_id: str = "default",
     actor_id: str | None = None,
+    actor_type: str = AUDIT_ACTOR_TYPE_STAFF,
 ) -> tuple[PatientPortalInvite, str]:
     """Prepare a first invite without making it usable or replacing another token.
 
@@ -719,6 +780,7 @@ def prepare_create_invite(
     normalized_clinic_id = normalize_clinic_id(clinic_id)
     normalized_actor = normalize_staff_actor(actor)
     normalized_actor_id = normalize_staff_actor_id(actor_id, normalized_actor)
+    actor_type = _checked_actor_type(actor_type)
     if not proof_secret or not proof_secret.strip():
         raise ValueError("proof_secret must not be blank")
     # Validate the proof up front, as before; only hashing it waits for a new preparation.
@@ -740,6 +802,7 @@ def prepare_create_invite(
             identity_proof=identity_proof,
             proof_secret=proof_secret,
             encryption_keys=encryption_keys,
+            actor_type=actor_type,
         )
 
     if patient_has_account(session, clinic_id=normalized_clinic_id, demographic_no=demographic_no):
@@ -760,6 +823,7 @@ def prepare_create_invite(
         actor=normalized_actor,
         actor_id=normalized_actor_id,
         delivery_operation_id=delivery_operation_id,
+        actor_type=actor_type,
     )
     # Built only for a new preparation: a retry verifies against the stored proof instead.
     proof_salt = create_proof_salt()
@@ -779,6 +843,7 @@ def prepare_create_invite(
                 encryption_secret=encryption_secret,
                 encryption_key_id=encryption_key_id,
                 supersedes_invite_id=None,
+                actor_type=actor_type,
             )
     except IntegrityError as exc:
         # A retry sent while the first request was still in flight finds no row above and
@@ -799,6 +864,7 @@ def prepare_create_invite(
                 identity_proof=identity_proof,
                 proof_secret=proof_secret,
                 encryption_keys=encryption_keys,
+                actor_type=actor_type,
             )
         raise _preparation_insert_conflict(
             session,
@@ -820,11 +886,13 @@ def prepare_resend_invite(
     encryption_keys: Mapping[str, str],
     clinic_id: str = "default",
     actor_id: str | None = None,
+    actor_type: str = AUDIT_ACTOR_TYPE_STAFF,
 ) -> tuple[PatientPortalInvite, str]:
     """Prepare a replacement while leaving the currently delivered token valid."""
     normalized_clinic_id = normalize_clinic_id(clinic_id)
     normalized_actor = normalize_staff_actor(actor)
     normalized_actor_id = normalize_staff_actor_id(actor_id, normalized_actor)
+    actor_type = _checked_actor_type(actor_type)
     existing = _prepared_for_operation(
         session,
         clinic_id=normalized_clinic_id,
@@ -851,6 +919,7 @@ def prepare_resend_invite(
             actor=normalized_actor,
             actor_id=normalized_actor_id,
             delivery_operation_id=delivery_operation_id,
+            actor_type=actor_type,
         )
 
     invite = get_invite(session, invite_id, clinic_id=normalized_clinic_id, lock=True)
@@ -867,6 +936,7 @@ def prepare_resend_invite(
             actor=normalized_actor,
             actor_id=normalized_actor_id,
             encryption_keys=encryption_keys,
+            actor_type=actor_type,
         )
     if invite.proof_salt is None or invite.proof_hash_version is None:
         raise InvitePreparationConflictError()
@@ -893,6 +963,7 @@ def prepare_resend_invite(
                 encryption_secret=encryption_secret,
                 encryption_key_id=encryption_key_id,
                 supersedes_invite_id=invite.id,
+                actor_type=actor_type,
             )
     except IntegrityError as exc:
         # A retry sent while the first request was still in flight loses the insert; recover
@@ -911,6 +982,7 @@ def prepare_resend_invite(
                 actor=normalized_actor,
                 actor_id=normalized_actor_id,
                 encryption_keys=encryption_keys,
+                actor_type=actor_type,
             )
         raise _preparation_insert_conflict(
             session,
@@ -930,10 +1002,12 @@ def activate_prepared_invite(
     clinic_id: str,
     actor: str,
     actor_id: str | None = None,
+    actor_type: str = AUDIT_ACTOR_TYPE_STAFF,
 ) -> PatientPortalInvite:
     """Atomically activate a prepared invite after CARLOS durably records its email job."""
     normalized_actor = normalize_staff_actor(actor)
     normalized_actor_id = normalize_staff_actor_id(actor_id, normalized_actor)
+    actor_type = _checked_actor_type(actor_type)
     invite = get_invite(session, invite_id, clinic_id=clinic_id, lock=True)
     if invite.delivery_operation_id != delivery_operation_id:
         raise InvitePreparationConflictError()
@@ -973,6 +1047,8 @@ def activate_prepared_invite(
             now = utc_now()
             if old_invite is not None:
                 old_invite.status = INVITE_STATUS_SUPERSEDED
+                # The replacement was prepared with its own copy of the proof.
+                wipe_identity_proof(old_invite)
                 old_invite.updated_at = now
                 session.flush()
             invite.status = INVITE_STATUS_PENDING
@@ -998,7 +1074,7 @@ def activate_prepared_invite(
             else AUDIT_EVENT_INVITE_CREATE
         ),
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
+        actor_type=actor_type,
         actor=normalized_actor,
         actor_id=normalized_actor_id,
         clinic_id=invite.clinic_id,
@@ -1014,7 +1090,7 @@ def activate_prepared_invite(
             session,
             event_type=AUDIT_EVENT_STAFF_ACTION,
             outcome=AUDIT_OUTCOME_SUCCESS,
-            actor_type=AUDIT_ACTOR_TYPE_STAFF,
+            actor_type=actor_type,
             actor=normalized_actor,
             actor_id=normalized_actor_id,
             clinic_id=invite.clinic_id,
@@ -1049,7 +1125,16 @@ def resend_invite(
     normalized_actor_id = normalize_staff_actor_id(actor_id, normalized_actor)
     invite_token = create_invite_token()
     now = utc_now()
+    # The replacement carries the proof forward; the superseded original keeps none of it.
+    carried_proof = {
+        "proof_email_hash": invite.proof_email_hash,
+        "proof_date_of_birth_hash": invite.proof_date_of_birth_hash,
+        "proof_health_card_hash": invite.proof_health_card_hash,
+        "proof_salt": invite.proof_salt,
+        "proof_hash_version": invite.proof_hash_version,
+    }
     invite.status = INVITE_STATUS_SUPERSEDED
+    wipe_identity_proof(invite)
     invite.updated_at = now
     session.flush()
     replacement = PatientPortalInvite(
@@ -1066,11 +1151,7 @@ def resend_invite(
         last_sent_by=normalized_actor,
         last_sent_by_id=normalized_actor_id,
         expires_at=now + DEFAULT_INVITE_TTL,
-        proof_email_hash=invite.proof_email_hash,
-        proof_date_of_birth_hash=invite.proof_date_of_birth_hash,
-        proof_health_card_hash=invite.proof_health_card_hash,
-        proof_salt=invite.proof_salt,
-        proof_hash_version=invite.proof_hash_version,
+        **carried_proof,
         supersedes_invite_id=invite.id,
     )
     session.add(replacement)
@@ -1117,6 +1198,8 @@ def revoke_invite(
         invite.encrypted_invite_token = None
         invite.invite_token_nonce = None
         invite.invite_token_key_id = None
+        # Nor the identity proof: a revoked invite is never checked against it again.
+        wipe_identity_proof(invite)
         invite.updated_at = now
         session.flush()
         record_audit_event(

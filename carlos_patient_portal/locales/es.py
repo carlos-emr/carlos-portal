@@ -94,6 +94,21 @@ TEXT: dict[str, str] = {
     "booking_prompt_suggested_by_clinic": "Su clínica sugirió esta cita.",
     "booking_prompt_title_annual_exam": "Reserve su examen anual",
     "booking_prompt_title_follow_up": "Reserve una cita de seguimiento",
+    "payment_request_amount": "Importe a pagar",
+    "payment_request_contact": "Comuníquese con {clinic_name} para acordar el pago.",
+    "payment_request_due": "Vence el {due}",
+    "payment_request_how_to_pay": "Cómo pagar",
+    "payment_request_includes_tax": "Incluye {tax} de impuestos",
+    "payment_request_no_online": (
+        "No puede pagar en este sitio. La clínica marca esta solicitud como pagada cuando "
+        "registra su pago."
+    ),
+    "payment_request_status_open": "Pago solicitado",
+    "payment_request_status_paid": "Pago recibido. Gracias.",
+    "payment_request_form_or_note_title": "Se solicita un pago por un formulario o una nota",
+    "payment_request_missed_appointment_title": "Se solicita un pago por una cita perdida",
+    "payment_request_other_title": "Su clínica solicita un pago",
+    "payment_request_uninsured_service_title": "Se solicita un pago por un servicio no cubierto",
     "booking_prompt_title_lab_review": (
         "Reserve una cita para revisar sus resultados de laboratorio"
     ),
@@ -189,7 +204,11 @@ TEXT: dict[str, str] = {
         "revisará los datos correspondientes de su historia clínica en CARLOS."
     ),
     "contact_change_success_heading": "Datos de contacto actualizados",
+    "contact_email": "Correo electrónico",
+    "contact_hours": "Horario",
+    "contact_phone": "Teléfono",
     "contact_the_clinic": "Contactar con la clínica",
+    "contact_website": "Sitio web",
     "copy": "Copiar",
     "copy_failed": "Seleccione y copie manualmente",
     "copied": "Copiado",
@@ -231,6 +250,12 @@ TEXT: dict[str, str] = {
     "date_of_birth_year": "Año",
     "date_to": "Fecha hasta",
     "documents": "Documentos",
+    "documents_link_mycarlos": ("Vincule myCarlos para recibir sus documentos en su dispositivo."),
+    "documents_nothing_waiting": "No hay nada en espera.",
+    "documents_waiting_one": "Tiene {count} documento esperando. Abra myCarlos para recibirlo.",
+    "documents_waiting_other": (
+        "Tiene {count} documentos esperando. Abra myCarlos para recibirlos."
+    ),
     "email": "Correo electrónico",
     "email_codes_rate": "Los códigos por correo electrónico se pueden reenviar una vez por minuto.",
     "email_password": "Contraseña del documento",
@@ -275,6 +300,10 @@ TEXT: dict[str, str] = {
     ),
     "mfa_new_code_sent_email": "Se envió un código nuevo por correo electrónico.",
     "mfa_new_code_sent_sms": "Se envió un código nuevo por SMS.",
+    "mfa_resumed_notice": (
+        "El código de inicio de sesión enviado a las {time} UTC sigue siendo válido. "
+        "Introdúzcalo a continuación. No se envió ningún código nuevo."
+    ),
     "mfa_rate_limited_one": (
         "Se envió un código hace poco. Inténtelo de nuevo en {seconds} segundo."
     ),
@@ -290,12 +319,22 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Verificar",
     "mfa_verification_failed": "No se pudo completar la verificación en dos pasos.",
     "modal_close": "Aceptar",
+    "idle_warning_title": "Su sesión está a punto de terminar",
+    "idle_warning_body": (
+        "Por su privacidad, se cerrará su sesión en {seconds} segundos si no continúa conectado."
+    ),
+    "idle_stay_signed_in": "Seguir conectado",
+    "signed_out_idle_notice": "Se cerró su sesión porque la página estuvo inactiva.",
     "module_navigation": "Módulos del portal",
     "mfa_method": "Método",
     "new_password": "Nueva contraseña",
     "new_password_confirmation": "Confirmar nueva contraseña",
     "next": "Siguiente",
-    "no_email_passwords": "No hay contraseñas de documentos",
+    "no_email_passwords": (
+        "Aún no hay contraseñas de documentos. Las contraseñas de los documentos cifrados que su "
+        "clínica envía fuera de myCarlos (por ejemplo, un PDF por correo electrónico) aparecen "
+        "aquí cuando su clínica las proporciona."
+    ),
     "no_matching_email_passwords": "No hay contraseñas de documentos que coincidan",
     "password_label": "Contraseña",
     "password_hidden": "Oculta",
@@ -328,6 +367,22 @@ TEXT: dict[str, str] = {
     ),
     "password_reset_success_heading": "Contraseña restablecida",
     "password_reset_update": "Actualizar contraseña",
+    "preferences": "Preferencias",
+    "preferences_appearance": "Apariencia",
+    "preferences_appearance_legend": "Esquema de color",
+    "appearance_system": "Sistema",
+    "appearance_light": "Claro",
+    "appearance_dark": "Oscuro",
+    "appearance_high_contrast": "Alto contraste",
+    "appearance_high_contrast_help": (
+        "Texto y bordes más marcados, y un contorno de enfoque más grueso."
+    ),
+    "preferences_save": "Guardar preferencias",
+    "preferences_saved": "Preferencias guardadas.",
+    "preferences_save_failed": (
+        "No se pudo guardar su elección, así que la página volvió a la anterior."
+    ),
+    "preferences_language": "Idioma",
     "password_updated": "Contraseña actualizada",
     "patient_dashboard": "Panel del paciente",
     "phone": "Teléfono",
@@ -335,6 +390,10 @@ TEXT: dict[str, str] = {
     "phone_confirmation_code": "Código de confirmación del teléfono",
     "confirm_phone": "Confirmar número de teléfono",
     "resend_phone_confirmation": "Enviar otro código",
+    "phone_confirmation_sent_to": "Se envió un código de confirmación por SMS al {number}.",
+    "phone_confirmation_expired": (
+        "El código de confirmación enviado al {number} ha caducado. Envíe otro código."
+    ),
     "previous": "Anterior",
     "provider": "Profesional",
     "provider_options_truncated": (
@@ -558,7 +617,6 @@ MYCARLOS_TEXT: dict[str, str] = {
         "Verifique su inicio de sesión antes de vincular o quitar un dispositivo."
     ),
     "mycarlos_verify": "Verificar inicio de sesión",
-    "mycarlos_verify_to_create": "Verificar el inicio de sesión para crear un código",
     "mycarlos_portal_address": "Dirección del portal",
     "mycarlos_qr_label": "Escanear en myCarlos",
     "mycarlos_qr_alt": "Código QR para vincular myCarlos con este portal.",

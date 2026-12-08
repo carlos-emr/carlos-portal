@@ -77,6 +77,12 @@ CLINIC_BOOKING_PHONE_PATTERN = re.compile(
     r"(?=(?:[^0-9]*[0-9]){7})\+?\(?[0-9][0-9 ().-]{2,24}(?:\s*(?:ext\.?|x)\s*[0-9]{1,6})?",
     re.IGNORECASE,
 )
+# One plain address: no display name, no angle brackets, no comma list; the Help page links it as
+# `mailto:`. The local part leaves out `? & % # = /` on purpose: `?bcc=`, `&body=`, `%0d%0a` and a
+# `#` would turn into mail-client headers or a second recipient in the link.
+CLINIC_CONTACT_EMAIL_PATTERN = re.compile(
+    r"[A-Za-z0-9.!$'*+^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+)
 BOOKING_LOCATIONS_VARIABLE = "PATIENT_PORTAL_BOOKING_LOCATIONS"
 BOOKING_LOCATION_CODE_PATTERN = re.compile(rf"[a-z0-9_-]{{1,{MAX_BOOKING_LOCATION_CODE_LENGTH}}}")
 MAX_BOOKING_LOCATION_LABEL_LENGTH = 64
@@ -332,8 +338,22 @@ class Settings(BaseSettings):
     # Shown with a booking prompt so the patient knows how to book. Without it the prompt says to
     # contact the clinic.
     clinic_booking_phone: str | None = Field(default=None, max_length=32)
+    # Optional contact details for the Help page. All blank by default, and Help then only says
+    # "Contact the clinic". Any that are set are shown in place of that line, in every language
+    # (the clinic writes the hours itself); the labels are translated.
+    clinic_contact_phone: str | None = Field(default=None, max_length=32)
+    clinic_contact_email: str | None = Field(default=None, max_length=254)
+    clinic_contact_hours: str | None = Field(default=None, max_length=200)
+    clinic_contact_url: str | None = Field(default=None, max_length=2048)
     # A booking prompt disappears from the patient's messages after this long.
     booking_prompt_ttl_days: int = Field(default=90, ge=1, le=366)
+    # A payment request disappears from the patient's messages after this long unpaid; a paid one
+    # stays as a record of payment.
+    payment_request_ttl_days: int = Field(default=90, ge=1, le=366)
+    # How the clinic wants to be paid (for example an Interac e-Transfer address, or "at the front
+    # desk"), shown with every payment request as plain text. The clinic's own words: no markup,
+    # escaped where shown. Unset, a request tells the patient to contact the clinic.
+    payment_instructions: str | None = Field(default=None, max_length=500)
     # Where an offered appointment time can be, as comma-separated `code=Label` pairs such as
     # "main=Main Street Office,east=East Office". CARLOS sends a code with a time; the patient sees
     # the label. Unset, CARLOS cannot send a location with an offered time.
@@ -574,6 +594,9 @@ class Settings(BaseSettings):
     # CARLOS's claim (carlos-portal#16) leases a request for this long. A poller that stops before
     # reporting its result releases the request to the next claim once the lease has run out.
     self_signup_claim_lease_seconds: int = Field(default=5 * 60, ge=30, le=60 * 60)
+    # How long after an invite was last sent the sign-up job may ask for a new code for it (the
+    # portal's clock). The CARLOS design suggests 30 minutes.
+    self_signup_invite_resend_cooldown_seconds: int = Field(default=30 * 60, ge=60, le=24 * 60 * 60)
     # Every answered request takes at least this long, so a stored request and one refused by a
     # rate limit cannot be told apart by timing. 0 turns the floor off (tests only).
     self_signup_response_floor_ms: int = Field(default=250, ge=0, le=5_000)
@@ -730,6 +753,10 @@ class Settings(BaseSettings):
         "service_name",
         "clinic_name",
         "clinic_booking_phone",
+        "clinic_contact_phone",
+        "clinic_contact_email",
+        "clinic_contact_hours",
+        "clinic_contact_url",
         "booking_locations",
         "maintenance_database_url",
         mode="before",
@@ -755,6 +782,65 @@ class Settings(BaseSettings):
             raise ValueError(
                 "PATIENT_PORTAL_CLINIC_BOOKING_PHONE must be a phone number, optionally with an "
                 "extension, such as 555-123-4567 ext. 2"
+            )
+        return value
+
+    @field_validator("clinic_contact_phone")
+    @classmethod
+    def validate_clinic_contact_phone(cls, value: str | None) -> str | None:
+        if value is not None and CLINIC_BOOKING_PHONE_PATTERN.fullmatch(value) is None:
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_PHONE must be a phone number, optionally with an "
+                "extension, such as 555-123-4567 ext. 2"
+            )
+        return value
+
+    @field_validator("clinic_contact_email")
+    @classmethod
+    def validate_clinic_contact_email(cls, value: str | None) -> str | None:
+        if value is not None and CLINIC_CONTACT_EMAIL_PATTERN.fullmatch(value) is None:
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_EMAIL must be one email address, such as "
+                "frontdesk@clinic.example"
+            )
+        return value
+
+    @field_validator("clinic_contact_hours")
+    @classmethod
+    def validate_clinic_contact_hours(cls, value: str | None) -> str | None:
+        if value is not None and any(
+            ord(character) < 32 or ord(character) == 127 for character in value
+        ):
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_HOURS must be one line of text without control "
+                "characters"
+            )
+        return value
+
+    @field_validator("clinic_contact_url")
+    @classmethod
+    def validate_clinic_contact_url(cls, value: str | None) -> str | None:
+        """An https link only: the value becomes an `href` every patient sees on the Help page."""
+        if value is None:
+            return value
+        if any(ord(character) < 33 or ord(character) == 127 for character in value):
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_URL must not contain spaces or control characters"
+            )
+        parsed_url = urlsplit(value)
+        try:
+            _ = parsed_url.port
+        except ValueError as exc:
+            raise ValueError("PATIENT_PORTAL_CLINIC_CONTACT_URL must contain a valid port") from exc
+        if (
+            parsed_url.scheme != "https"
+            or parsed_url.hostname is None
+            or parsed_url.username is not None
+            or parsed_url.password is not None
+        ):
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_URL must be an https:// address without a user "
+                "name or password"
             )
         return value
 
@@ -1181,6 +1267,42 @@ class Settings(BaseSettings):
                         "assertion public key; every job needs its own key pair"
                     )
 
+    def validate_no_development_settings_outside_development(self) -> None:
+        """Refuse a development-only setting outside development, so a mistake fails loudly.
+
+        Outside development these switches are inert (the development gates all hang on
+        `is_development`), which is why a production file that carried one used to start normally
+        with no sign of the mistake. Production preflight and every process start now refuse it,
+        naming the variable (never its value):
+
+        * `PATIENT_PORTAL_ENABLE_DEV_ADMIN=true` and any `PATIENT_PORTAL_DEV_ADMIN_TOKEN`
+          (the development admin API);
+        * `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX=true` written explicitly, where that setting
+          exists (the development mail outbox; its default of true is harmless and not refused,
+          and `false` is the documented way to turn it off, so only an explicit true is).
+
+        `PATIENT_PORTAL_ENABLE_DEV_ADMIN=false`, as the production example file has it, stays valid.
+        """
+        if self.is_development:
+            return
+        present = []
+        if self.enable_dev_admin:
+            present.append("PATIENT_PORTAL_ENABLE_DEV_ADMIN")
+        if self.dev_admin_token is not None:
+            present.append("PATIENT_PORTAL_DEV_ADMIN_TOKEN")
+        mail_outbox = "development_mail_outbox"
+        if (
+            mail_outbox in type(self).model_fields
+            and mail_outbox in self.model_fields_set
+            and getattr(self, mail_outbox)
+        ):
+            present.append("PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX")
+        if present:
+            raise ValueError(
+                "development-only settings must not be set outside development: "
+                + ", ".join(present)
+            )
+
     def validate_admin_and_mfa_policy(self) -> None:
         if self.is_dev_admin_enabled and self.dev_admin_token is None:
             raise ValueError(
@@ -1482,6 +1604,7 @@ class Settings(BaseSettings):
         self.validate_required_production_services()
         self.validate_internal_api_rotation_policy()
         self.validate_job_assertion_keyring_policy()
+        self.validate_no_development_settings_outside_development()
         self.validate_admin_and_mfa_policy()
         self.validate_smtp_policy()
         self.validate_sms_policy()
@@ -1536,6 +1659,7 @@ class OutboxSettings(Settings):
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_SECRET or "
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_KEYRING must be set outside development"
             )
+        self.validate_no_development_settings_outside_development()
         self.validate_smtp_policy()
         self.validate_database_transport_policy()
         self.validate_clinic_policy()

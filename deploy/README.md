@@ -44,6 +44,221 @@ environment and Compose defaults trust only that address. If `PORTAL_DOCKER_SUBN
 deployment. Compose supplies the same value to Uvicorn and the application's trust policy; wildcard
 or multi-address proxy trust is rejected.
 
+## Getting the HTTPS certificate
+
+The portal must be served over HTTPS with a certificate that browsers and myCarlos trust. A
+self-signed certificate does not work: patients' browsers warn, and myCarlos refuses the connection.
+The steps below use the example hostname `portal.example.ca`; replace it everywhere with your own.
+
+**CARLOS pins this certificate's key, so a renewal must keep the key.** CARLOS refuses to talk to
+a portal whose certificate key is not in its `patient_portal.certificate.pins` (it sends nothing,
+not even its service token, to a key that does not match, and has no fallback to certificate
+authority trust). Certbot generates a **new private key at every renewal** by default (about every
+60 days), which changes the pinned key: at the first renewal every CARLOS call (sending documents,
+device approval, delivery sync, invitations) would fail until someone adds the new pin to CARLOS.
+Two ways to avoid that:
+
+- **Keep the key across renewals (the simple way, used in the commands below).** Issue with
+  `--reuse-key --key-type ecdsa`; certbot then renews with the same key, so the pin taken from that
+  key once stays valid. Take the pin from the key file on this host, never from a live connection,
+  a browser or an online checker (a pin read off the network pins whoever answered):
+
+  ```bash
+  sudo openssl pkey -in /etc/letsencrypt/live/portal.example.ca/privkey.pem -pubout -outform DER \
+    | openssl dgst -sha256 -binary | openssl base64 -A | sed 's/^/sha256\//'
+  ```
+
+  Put the printed `sha256/...` value in CARLOS's `patient_portal.certificate.pins` (comma-separated
+  when there are several) **before** the first send.
+
+  **A certificate already issued without `--reuse-key`** keeps the key it has now: turning reuse
+  on does not change the key, so the pin you compute from today's key file stays valid. On certbot
+  2.3 or later run `sudo certbot reconfigure --cert-name portal.example.ca --reuse-key` (it changes
+  the renewal settings without renewing); on an older certbot the next renewal must carry the flag,
+  `sudo certbot renew --cert-name portal.example.ca --reuse-key --force-renewal`, which renews with
+  the current key and records the setting. Leave `--key-type` out of both: since certbot 2.0,
+  asking for a different key type together with `--reuse-key` is an error. Either way, check
+  afterwards that `/etc/letsencrypt/renewal/portal.example.ca.conf` has `reuse_key = True` and
+  that the pin command above still prints the pin CARLOS has.
+
+  **Changing the key on purpose** (an RSA key you want to replace with ECDSA, or a key you no
+  longer trust) is a rotation, and the order matters, because nginx must not serve the new key
+  before CARLOS knows its pin:
+  1. `sudo certbot certonly --cert-name portal.example.ca --nginx --new-key --reuse-key --key-type
+     ecdsa --force-renewal` **with no `--deploy-hook`** (`--new-key` makes one new key, and
+     `--reuse-key` keeps it at later renewals; nginx keeps serving the old certificate). Check
+     first that no hook of the renewal reloads nginx on its own: the `deploy_hook` and
+     `renew_hook` lines of `/etc/letsencrypt/renewal/portal.example.ca.conf` and the scripts in
+     `/etc/letsencrypt/renewal-hooks/deploy/`; if one does, take it out for this one run.
+  2. Compute the new pin from `/etc/letsencrypt/live/portal.example.ca/privkey.pem` with the
+     command above (the file now holds the new key, even though nginx does not serve it yet).
+  3. Add that pin to CARLOS's `patient_portal.certificate.pins` **beside the old one** and apply
+     it.
+  4. Only then `sudo systemctl reload nginx`, send a document to a FAKE test device to check
+     CARLOS still reaches the portal, and later remove the old pin (see the runbook).
+- **A key the clinic generates and keeps (the way CARLOS's runbook recommends).** One key and a
+  certificate request kept in a fixed place, with a pre-generated standby key, so a rotation or a
+  compromise is a file rename plus a pin change made in the same window. This is the setup to choose
+  if the key may ever have to change on a schedule you do not control. Follow CARLOS's
+  `docs/patient-portal-tls-runbook.md` ("Patient portal TLS pin runbook"), which also covers who
+  owns the certificate and the pins, the drill, and moving a portal that already serves a certbot
+  key to this setup.
+
+Whichever you choose, give ONE named person both the certificate and CARLOS's pins, rehearse a
+renewal (`sudo certbot renew --dry-run` and a real send afterwards), and alert on the certificate
+expiry (step 5) and on CARLOS being unable to reach the portal: a pin mismatch looks, from the
+portal side, like CARLOS silently stopping.
+
+1. **A domain name and its DNS record.** Choose the hostname patients will use (for example
+   `portal.example.ca`, a name under a domain the clinic controls). Create an `A` record (and an `AAAA`
+   record if the host has an IPv6 address) pointing it at the host that runs nginx, and wait for it to
+   resolve (`dig +short portal.example.ca`). Ports 80 and 443 must be reachable from the internet:
+   Let's Encrypt checks control of the name over port 80, now and at every renewal, even though
+   patients only use 443.
+2. **Put the hostname into the nginx file.** In your copy of `carlos_patient_portal/deploy/nginx.conf`,
+   replace `portal.example.invalid` in every `server_name` and in the redirect (the supplied file uses
+   an `.invalid` name on purpose, so it cannot be mistaken for a real one), and enable the file.
+   **On a fresh host `nginx -t` now fails**, because the supplied `ssl_certificate` and
+   `ssl_certificate_key` paths (`/etc/nginx/tls/patient-portal.fullchain.pem` and `.key`) do not exist
+   yet, and certbot's nginx plugin needs a configuration that loads. Bootstrap in one of two ways:
+
+   - **A short-lived placeholder pair** at those two paths, only so that `nginx -t` passes and nginx
+     loads the file. Delete it once step 3 has replaced the paths, and never serve patients with it:
+
+     ```bash
+     sudo install -d -m 0755 /etc/nginx/tls
+     sudo openssl req -x509 -nodes -newkey rsa:2048 -days 2 -subj "/CN=portal.example.ca" \
+       -keyout /etc/nginx/tls/patient-portal.key -out /etc/nginx/tls/patient-portal.fullchain.pem
+     sudo chmod 0600 /etc/nginx/tls/patient-portal.key
+     ```
+
+   - **Or get the first certificate before enabling the file**, with `sudo certbot certonly
+     --standalone -d portal.example.ca --reuse-key --key-type ecdsa` (`--reuse-key --key-type ecdsa`
+     keeps the key across renewals so CARLOS's pin survives them, see above; certbot runs its own
+     listener on port 80, so nginx must not
+     be using port 80 at that moment), then set the two paths in the file to
+     `/etc/letsencrypt/live/portal.example.ca/fullchain.pem` and `.../privkey.pem`. That certificate's
+     renewal is remembered as the standalone listener, which cannot bind port 80 while nginx runs, and
+     running step 3's command on it only reinstalls the certificate without changing how it renews.
+     Decide how renewal will work **before** the first issuance, because nginx is not running yet:
+
+     - **Certbot 2.3.0 or later** (check `certbot --version`; older distribution packages have no
+       `reconfigure`): issue it plainly, and once nginx is up switch its renewal to the nginx plugin:
+
+       ```bash
+       sudo certbot reconfigure --cert-name portal.example.ca --nginx --deploy-hook "systemctl reload nginx"
+       ```
+
+       It re-runs a dry run with the new settings and saves them only if that succeeds. The dry run
+       can prompt, so in a script add `-n` (`--non-interactive`).
+     - **An older certbot, or if you accept a short outage at each renewal:** put the hooks on the
+       **first** issuance, so every renewal stops and starts nginx itself:
+
+       ```bash
+       sudo certbot certonly --standalone -d portal.example.ca --reuse-key --key-type ecdsa --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx"
+       ```
+
+       If the certificate already exists, running that again offers to keep it, and keeping saves no
+       hooks: choose "Renew & replace" (one more issuance against Let's Encrypt's rate limits), or
+       add `pre_hook = systemctl stop nginx` and `post_hook = systemctl start nginx` under
+       `[renewalparams]` in `/etc/letsencrypt/renewal/portal.example.ca.conf`.
+
+     Then check renewal in step 4.
+
+   Then run `sudo nginx -t` and reload nginx.
+3. **A free Let's Encrypt certificate with certbot's nginx plugin.** Install certbot and its nginx
+   plugin from your operating system's packages (or from certbot's own instructions), then run:
+
+   ```bash
+   sudo certbot --nginx -d portal.example.ca --reuse-key --key-type ecdsa
+   ```
+
+   Certbot finds the `server` blocks for that name, obtains the certificate and replaces the
+   `ssl_certificate` and `ssl_certificate_key` paths in `nginx.conf` with
+   `/etc/letsencrypt/live/portal.example.ca/fullchain.pem` and `.../privkey.pem`. Review what it
+   changed (`git diff`, or compare with the supplied file). Certbot normally also adds
+   `include /etc/letsencrypt/options-ssl-nginx.conf;` (and sometimes an `ssl_dhparam` line) to the
+   `server` block. **Remove those lines**: that file sets `ssl_protocols`, `ssl_ciphers`,
+   `ssl_session_*` and `ssl_prefer_server_ciphers`, which the supplied block already sets, and nginx
+   does not let two lines for the same directive compete: `nginx -t` fails with "directive is
+   duplicate". Keep the supplied TLS and logging settings, then run `sudo nginx -t`, reload nginx and
+   delete the placeholder pair if you made one.
+
+   If you would rather not have certbot edit the file, use the form that only obtains the
+   certificate, set the two paths yourself, and give it a deploy hook so nginx is reloaded when the
+   certificate is renewed (without an installer, a renewed certificate would sit on disk while nginx
+   keeps serving the old one until it expires):
+
+   ```bash
+   sudo certbot certonly --nginx -d portal.example.ca --reuse-key --key-type ecdsa --deploy-hook "systemctl reload nginx"
+   ```
+
+   Whichever form you used, compute the pin now (command above) and add it to CARLOS **before** the
+   first send, then check with a CARLOS "Patient Portal" page load that CARLOS accepts it.
+4. **Automatic renewal.** Certbot's default is 90-day certificates (Let's Encrypt has announced
+   shorter lifetimes, so check the current figure). The certbot package installs a systemd timer
+   that tries to renew twice a day and, by certbot's default, renews when 30 days or fewer remain.
+   With `--nginx` the plugin reloads nginx afterwards; with `certonly` the deploy hook above does.
+   Check that the timer exists, and that renewal works, now and not on the last day:
+
+   ```bash
+   systemctl list-timers | grep certbot
+   sudo certbot renew --dry-run
+   ```
+
+   After the first real renewal (and after any change to how the certificate is issued) recompute the
+   pin from the key file and confirm it is **unchanged** and still in CARLOS's
+   `patient_portal.certificate.pins`; a changed pin means the key was not reused, and CARLOS has
+   stopped reaching the portal. `sudo certbot certificates` shows the renewal settings, and the
+   renewal file `/etc/letsencrypt/renewal/portal.example.ca.conf` should hold `reuse_key = True`.
+
+   A package without a timer (some minimal images) needs a cron or systemd timer you write
+   yourself running `certbot renew`. Do not count on expiry reminder emails from Let's Encrypt:
+   they are no longer sent, so monitor the date yourself (next step).
+5. **Verify the live certificate, its chain and its expiry date.** From any machine, not the
+   server itself:
+
+   ```bash
+   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca -verify_hostname portal.example.ca -verify_return_error 2>&1 | grep -E "Verify return code|subject=|issuer="
+   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca 2>/dev/null | openssl x509 -noout -subject -issuer -dates
+   echo | openssl s_client -connect portal.example.ca:443 -servername portal.example.ca 2>/dev/null | openssl x509 -noout -checkend 1209600 && echo "valid for at least 14 more days"
+   ```
+
+   The first shows `Verify return code: 0 (ok)`, which means the full chain (your certificate plus
+   the intermediate the server sends) leads to a root the client trusts, **and** (because of
+   `-verify_hostname`, OpenSSL 1.1.0 or later) that the certificate is for `portal.example.ca`; without
+   that option a valid certificate for some other name also prints `0 (ok)`. The second shows the name,
+   the issuer and the `notAfter` expiry date. The third fails when fewer than 14 days remain; run it
+   from a scheduled monitor and alert on it. On the server, `sudo certbot certificates` lists every
+   certificate and its expiry.
+
+**What breaks if the certificate expires or is wrong.** Browsers show a full-page warning on the
+sign-in pages, and patients cannot reasonably continue. myCarlos treats the portal as unreachable:
+linking a device and checking documents fail with "The portal request could not be completed. Check
+your connection and device clock, then try again." (the message does not say the certificate is the
+cause, so an expiry looks like an outage to the patient). The server-to-server calls from CARLOS also
+stop. Treat an expired certificate as an incident, and check the date before blaming the network.
+The same stop happens, with a valid certificate, when the certificate's **key** changes and CARLOS's
+pin was not updated first (see the pin notice at the top of this section): CARLOS refuses the
+connection before sending anything, so from the portal's side it looks like CARLOS went quiet.
+
+**Alternatives.** If the clinic's hosting already provides it, a managed certificate works equally
+well: a cloud load balancer's managed certificate (for example from the provider's certificate
+service) or Cloudflare. Only the source of the certificate changes. Keep an edge that applies the
+rules in the supplied `nginx.conf` (the access-log format that keeps request targets out of the log,
+the limits on the CARLOS source addresses, the TLS floor) and keep the trusted-proxy settings above
+consistent with the real proxy address. A CDN or load balancer that terminates TLS sees patient
+traffic in clear text, so record that third party in the per-clinic evidence in
+[`REAL_DATA_READINESS.md`](REAL_DATA_READINESS.md) before introducing patient information.
+
+**Development only.** myCarlos debug Android builds trust, besides the phone's system authorities, one
+bundled FAKE test root, through the debug-only `debug-overrides` of Android's network security
+configuration (a resource that exists only in the debug source set), so that they can talk to a local
+test portal. That root, and any certificate made from it, is for development and tests only. Never
+install it on a production host, never use a certificate it issued in production, and never ask
+patients to trust it; a release build of myCarlos does not contain or trust it, and trusts only the
+phone's system authorities.
+
 ## Prepare one clinic
 
 Copy the five examples and restrict access before adding credentials:
