@@ -6704,7 +6704,8 @@
       "now": 1792450800,
       "known": {
         "serial": 3,
-        "revoked": false
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "revoked_kids": []
       },
       "object": {
         "clinic_id": "clinic-FAKE0001",
@@ -6725,7 +6726,8 @@
       "now": 1792450800,
       "known": {
         "serial": 3,
-        "revoked": false
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "revoked_kids": []
       },
       "object": {
         "clinic_id": "clinic-FAKE0001",
@@ -6746,7 +6748,8 @@
       "now": 1792450800,
       "known": {
         "serial": 3,
-        "revoked": false
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "revoked_kids": []
       },
       "object": {
         "clinic_id": "clinic-FAKE0001",
@@ -6763,11 +6766,36 @@
       "expect": "accept"
     },
     {
+      "name": "the serial the app already holds, naming another key",
+      "now": 1792450800,
+      "known": {
+        "serial": 3,
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "revoked_kids": []
+      },
+      "object": {
+        "clinic_id": "clinic-FAKE0001",
+        "kid": "riFsLvUkejeCwTXvonmj5M3GEJQnD10r5YxiBLemEsk",
+        "not_after": 1794178800,
+        "not_before": 1792364400,
+        "public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+        "serial": 3,
+        "signer_kid": "FAKEclinickidFAKEclinickidFAKEclinickidFAKEcl0",
+        "status": "active",
+        "typ": "mycarlos-send-inbox-key",
+        "v": 1
+      },
+      "expect": "serial_reused"
+    },
+    {
       "name": "active at the same serial as a revocation the app holds",
       "now": 1792450800,
       "known": {
         "serial": 3,
-        "revoked": true
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "revoked_kids": [
+          "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0"
+        ]
       },
       "object": {
         "clinic_id": "clinic-FAKE0001",
@@ -6784,11 +6812,14 @@
       "expect": "revoked_wins"
     },
     {
-      "name": "active at a higher serial than a revocation the app holds",
+      "name": "a revoked key named active again at a higher serial",
       "now": 1792450800,
       "known": {
         "serial": 3,
-        "revoked": true
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "revoked_kids": [
+          "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0"
+        ]
       },
       "object": {
         "clinic_id": "clinic-FAKE0001",
@@ -6796,6 +6827,54 @@
         "not_after": 1794178800,
         "not_before": 1792364400,
         "public_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "serial": 4,
+        "signer_kid": "FAKEclinickidFAKEclinickidFAKEclinickidFAKEcl0",
+        "status": "active",
+        "typ": "mycarlos-send-inbox-key",
+        "v": 1
+      },
+      "expect": "revoked_wins"
+    },
+    {
+      "name": "a key revoked long ago, named active at a much higher serial",
+      "now": 1792450800,
+      "known": {
+        "serial": 8,
+        "kid": "riFsLvUkejeCwTXvonmj5M3GEJQnD10r5YxiBLemEsk",
+        "revoked_kids": [
+          "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0"
+        ]
+      },
+      "object": {
+        "clinic_id": "clinic-FAKE0001",
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "not_after": 1794178800,
+        "not_before": 1792364400,
+        "public_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "serial": 9,
+        "signer_kid": "FAKEclinickidFAKEclinickidFAKEclinickidFAKEcl0",
+        "status": "active",
+        "typ": "mycarlos-send-inbox-key",
+        "v": 1
+      },
+      "expect": "revoked_wins"
+    },
+    {
+      "name": "a new key at a higher serial after a revocation",
+      "now": 1792450800,
+      "known": {
+        "serial": 3,
+        "kid": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+        "revoked_kids": [
+          "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0"
+        ]
+      },
+      "object": {
+        "clinic_id": "clinic-FAKE0001",
+        "kid": "riFsLvUkejeCwTXvonmj5M3GEJQnD10r5YxiBLemEsk",
+        "not_after": 1794178800,
+        "not_before": 1792364400,
+        "public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
         "serial": 4,
         "signer_kid": "FAKEclinickidFAKEclinickidFAKEclinickidFAKEcl0",
         "status": "active",
@@ -7183,7 +7262,7 @@
     "recall": "a recall is a device-signed object (message_id, chain_head, clinic_id); the portal relays it, the clinic verifies the signature against its accepted-device table and the chain head against its own record, then answers with a signed recalled or recall_refused",
     "recall_before_collect": "a recall can reach the clinic before it has claimed the message: the clinic's system stores the verified recall keyed by (device, message_id, chain_head), and a later claim of that message is answered with a signed recalled and nothing is filed; the portal also withholds a message from claim while a recall is pending. recall_unknown_message is never the answer for a message the portal still holds; it is for a (device, message_id, chain_head) the clinic has never held and the portal no longer holds either",
     "recall_binding": "the recall's device_key_id, clinic_id, recipient_id, message_id and chain_head must all equal those of the message it names, or it is ignored (never acted on, never an ack)",
-    "key_revoked": "a message sealed to a kid the clinic has revoked, with created_at after the revocation, is refused with a signed refused / key_revoked; a message created before the revocation is still opened (the clinic holds the key)",
+    "key_revoked": "a message sealed to a kid the clinic has revoked, with created_at after the revocation, is refused with a signed refused / key_revoked; a message created before the revocation is still opened (the clinic holds the key). created_at is the sending device's own signed claim, so the exception is bounded by the lifetime: expires_at is at most 7 days after created_at and an expired message is refused, so from 7 days after the revocation everything sealed to the revoked key is refused",
     "interrupted_send": "the content key lives only in memory: a restart, a lock or a crash ends the send. The app cancels what the portal holds and the patient sends again as a NEW message_id, so a nonce is never used twice under one key"
   },
   "check_order": [

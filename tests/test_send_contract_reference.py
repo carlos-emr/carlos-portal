@@ -130,8 +130,13 @@ def test_exactly_these_cases_are_accepted_and_every_other_is_refused_with_a_reas
         "valid for exactly 30 days",
         "the serial the app already holds",
         "a higher serial",
-        "active at a higher serial than a revocation the app holds",
+        "a new key at a higher serial after a revocation",
     }
+    # A revoked kid is never trusted again, and one serial names one key.
+    inbox = {case["name"]: case["expect"] for case in FIXTURE["inbox_key_cases"]}
+    assert inbox["a revoked key named active again at a higher serial"] == "revoked_wins"
+    assert inbox["a key revoked long ago, named active at a much higher serial"] == "revoked_wins"
+    assert inbox["the serial the app already holds, naming another key"] == "serial_reused"
     assert accepted(FIXTURE["recall_binding_cases"]) == {"as built"}
     assert accepted(FIXTURE["pair_cases"]) == {"as built"}
     assert accepted(FIXTURE["compact_cases"]) == {

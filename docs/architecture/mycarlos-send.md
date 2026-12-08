@@ -218,17 +218,22 @@ revocation channel** for a device that has not seen a revocation.
   carry earlier statements. The app **verifies the signature first**, then the rules above, and
   **seals only to an `active` key that is inside its validity** and whose `clinic_id` is the link's.
 - **No rollback.** The app persists, per link, a **high-water mark**: the highest `serial` it has ever
-  accepted and whether that serial revoked the key. It refuses any lower serial (`serial_rollback`: a
-  dishonest portal replaying an older, still-unexpired statement), a statement for another clinic
-  (`clinic_mismatch`), and **at an equal serial a revocation wins** (`revoked_wins`): an active statement
-  at the serial of a known revocation is refused. A revocation should also take a higher serial than the
-  statement it revokes.
+  accepted and the `kid` that serial named, and **the set of every `kid` it has ever seen revoked**. It
+  refuses any lower serial (`serial_rollback`: a dishonest portal replaying an older, still-unexpired
+  statement), a statement for another clinic (`clinic_mismatch`), a statement at the high-water serial
+  that names **another** `kid` (`serial_reused`: one serial names one key; the same `kid` at the same
+  serial is a renewal), and **an active statement for a revoked `kid`, whatever serial it carries**
+  (`revoked_wins`): a revoked key is never sealed to again, even if a later statement names it active.
+  A revocation should also take a higher serial than the statement it revokes.
 - **Rotation:** a new key gets a new statement with a higher `serial` and an overlapping validity; CARLOS
   keeps decrypting with the old key until nothing is waiting under it. **Revocation:** a statement with
   `status: "revoked"` for that `kid`; the app stops sealing to it at once.
 - **CARLOS refuses what is sealed to a revoked key** and created after the revocation, with a signed
   `refused` / `key_revoked`; a message created before the revocation is still opened (the clinic holds the
-  key).
+  key). "Created" is the envelope's signed `created_at`, which is **the sending device's own claim**, so
+  this exception is bounded by the message lifetime: `expires_at` is at most 7 days after `created_at`
+  and CARLOS refuses an expired message, so **from 7 days after the revocation, everything sealed to the
+  revoked key is refused**, whatever `created_at` it claims.
 - **The sealed key names which statement it was sealed to** (`sealed_key_kid` in the outer record).
   CARLOS refuses a message sealed to a `kid` it does not hold.
 - A statement that does not verify, or that names no active key, means **the app does not send** and
@@ -737,7 +742,7 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 | S-15 | **Nonce reuse after a crash** | the content key is never persisted; a restart is a new message and a new key | the interrupted-send rule |
 | S-16 | **Existence oracle across devices** | ids scoped to the device; the same 404 for another's or none | the idempotency rows |
 | S-17 | **A dishonest portal lowers limits or hides the feature** | a denial of service only; capabilities carry no key and no secret | stated residual |
-| S-18 | **Inbox-key rollback or replay** | per-link high-water serial, equal-serial revoked wins, 30-day statements, `key_revoked` refusal | `inbox_key_cases` |
+| S-18 | **Inbox-key rollback or replay** | per-link high-water serial and its kid, one key per serial, a revoked kid never trusted again, 30-day statements, `key_revoked` refusal | `inbox_key_cases` |
 | S-19 | **Recall that lands before the claim, or about another message** | stored recall keyed by (device, message_id, chain_head), portal withholds from claim, binding check | `recall_binding_cases` |
 | S-20 | **An unsolicited upload** (a patient or the portal sends what the clinic never asked for) | every send names a live `request_ref` (portal check); `unsolicited_send` false by default; **CARLOS files only a request it issued** and answers a signed `refused`, so a portal that skips its checks still cannot get a message filed | `request_required`, `no_such_request` cases; the admission cases |
 | S-21 | **Replay or reuse of a closed window, or two completed sends for one window** | single use: reserved at create, `submitted` at complete, and `complete` needs the live reservation of this message; `complete`, withdrawal and expiry take the request row's lock; closed on expiry or withdrawal; CARLOS marks the request answered in the same transaction that files the message | the admission, complete, withdraw and sequence cases; the property test over every order of up to five events |

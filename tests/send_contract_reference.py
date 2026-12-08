@@ -1029,13 +1029,15 @@ def check_recall_binding(recall, outer):
 
 def check_inbox_key(obj, now, *, link_clinic_id=CLINIC_ID, known=None):
     """What the app checks of a clinic inbox key statement (its signature, by a pinned clinic key,
-    is checked first, elsewhere) before it seals anything to the key. `known` is the app's
-    persisted high-water mark for this link, {"serial": n, "revoked": bool}: the highest serial it
-    has ever accepted, and whether that serial revoked the key. A statement below it is a rollback
-    (a dishonest portal replaying an older, still-unexpired statement) and is refused; at the SAME
-    serial a revocation wins over an active statement. Statements are short-lived (at most 30 days,
-    re-signed by key-publish), so expiry is the real revocation channel for a device that has not
-    seen the revocation."""
+    is checked first, elsewhere) before it seals anything to the key. `known` is what the app has
+    persisted for this link, {"serial": n, "kid": k, "revoked_kids": [...]}: the highest serial it
+    has ever accepted, the kid that serial named, and every kid it has ever seen revoked. A
+    statement below the serial is a rollback (a dishonest portal replaying an older, still-unexpired
+    statement); the same serial naming another kid is refused (a serial names one key; the same kid
+    at the same serial is a renewal); and a revoked kid is never trusted again, whatever serial a
+    later statement gives it. Statements are short-lived (at most 30 days, re-signed by
+    key-publish), so expiry is the real revocation channel for a device that has not seen the
+    revocation."""
     if not isinstance(obj, dict):
         return "not_object"
     if "v" in obj and not version_ok(obj):
@@ -1059,8 +1061,10 @@ def check_inbox_key(obj, now, *, link_clinic_id=CLINIC_ID, known=None):
     if known is not None:
         if obj["serial"] < known["serial"]:
             return "serial_rollback"
-        if obj["serial"] == known["serial"] and known["revoked"] and obj["status"] == "active":
+        if obj["status"] == "active" and obj["kid"] in known["revoked_kids"]:
             return "revoked_wins"
+        if obj["serial"] == known["serial"] and obj["kid"] != known["kid"]:
+            return "serial_reused"
     if not is_int(obj["not_before"]) or not is_int(obj["not_after"]):
         return "bad_number"
     if obj["not_after"] <= obj["not_before"]:
@@ -1451,7 +1455,10 @@ RULES = {
     "key_revoked": (
         "a message sealed to a kid the clinic has revoked, with created_at after the revocation, "
         "is refused with a signed refused / key_revoked; a message created before the revocation "
-        "is still opened (the clinic holds the key)"
+        "is still opened (the clinic holds the key). created_at is the sending device's own "
+        "signed claim, so the exception is bounded by the lifetime: expires_at is at most 7 days "
+        "after created_at and an expired message is refused, so from 7 days after the "
+        "revocation everything sealed to the revoked key is refused"
     ),
     "interrupted_send": (
         "the content key lives only in memory: a restart, a lock or a crash ends the send. The "
@@ -2334,30 +2341,38 @@ def build():
         "valid for exactly 30 days", inbox_key_statement(not_after=now - 86_400 + 30 * 86_400)
     )
     inbox_case("another clinic's statement", {**statement, "clinic_id": "other-clinic"})
+    kid, other_kid = statement["kid"], inbox_key_kid(other_key)
+    held = {"serial": 3, "kid": kid, "revoked_kids": []}
+    revoked_held = {"serial": 3, "kid": kid, "revoked_kids": [kid]}
     inbox_case(
-        "a serial below the app's high-water mark",
-        inbox_key_statement(serial=2),
-        known={"serial": 3, "revoked": False},
+        "a serial below the app's high-water mark", inbox_key_statement(serial=2), known=held
     )
+    inbox_case("the serial the app already holds", inbox_key_statement(serial=3), known=held)
+    inbox_case("a higher serial", inbox_key_statement(serial=4), known=held)
     inbox_case(
-        "the serial the app already holds",
-        inbox_key_statement(serial=3),
-        known={"serial": 3, "revoked": False},
-    )
-    inbox_case(
-        "a higher serial",
-        inbox_key_statement(serial=4),
-        known={"serial": 3, "revoked": False},
+        "the serial the app already holds, naming another key",
+        inbox_key_statement(public_key=other_key, serial=3),
+        known=held,
     )
     inbox_case(
         "active at the same serial as a revocation the app holds",
         inbox_key_statement(serial=3),
-        known={"serial": 3, "revoked": True},
+        known=revoked_held,
     )
     inbox_case(
-        "active at a higher serial than a revocation the app holds",
+        "a revoked key named active again at a higher serial",
         inbox_key_statement(serial=4),
-        known={"serial": 3, "revoked": True},
+        known=revoked_held,
+    )
+    inbox_case(
+        "a key revoked long ago, named active at a much higher serial",
+        inbox_key_statement(serial=9),
+        known={"serial": 8, "kid": other_kid, "revoked_kids": [kid]},
+    )
+    inbox_case(
+        "a new key at a higher serial after a revocation",
+        inbox_key_statement(public_key=other_key, serial=4),
+        known=revoked_held,
     )
     inbox_case("a kid that is not the key's hash", {**statement, "kid": inbox_key_kid(other_key)})
     inbox_case("a public key of 31 bytes", {**statement, "public_key": b64u(b"x" * 31)})
