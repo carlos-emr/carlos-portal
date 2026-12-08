@@ -114,6 +114,7 @@
                   <p>{{ text.dashboard_documents_description }}</p>
                 </section>
               {% endif %}
+              {% if messages_tile_on %}
               <a class="module-tile" href="{{ url_for('portal_messages') }}" aria-labelledby="tile-messages-title{% if new_message_count %} tile-messages-count{% endif %}" aria-describedby="tile-messages-description">
                 <div class="module-tile-heading">
                   <h2 id="tile-messages-title">{{ text.messages }}</h2>
@@ -124,6 +125,7 @@
                 <p id="tile-messages-description">{{ text.dashboard_messages_description }}</p>
                 <span aria-hidden="true">{{ text.view_module }}</span>
               </a>
+              {% endif %}
             </div>
           {% elif active_module == "mycarlos" %}
             {% include "_mycarlos_link.jinja" %}

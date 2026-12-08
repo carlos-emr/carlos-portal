@@ -93,9 +93,29 @@ def test_a_billing_only_portal_shows_the_payment_and_never_a_booking_prompt() ->
     assert tile_count(dashboard.text) == "1 new"
     # Opened, the payment request is read; the switched-off prompt, still unread, stays uncounted.
     assert tile_count(patient.get("/portal").text) is None
-    # The prompt's own pages are off with their module.
-    assert patient.get("/portal/messages").status_code == 404
+    # The list stays on for the payment requests, so the tile and the payment page's way back to it
+    # work; it lists no prompt. The prompt's own page is off with its module.
+    listing = patient.get("/portal/messages")
+    assert listing.status_code == 200
+    assert PAYMENT_TITLE in listing.text
+    assert PROMPT_TITLE not in listing.text
+    assert '<a class="secondary-action" href="/portal/messages">' in opened.text
+    assert 'id="tile-messages-title"' in dashboard.text
     assert patient.get(f"/portal/messages/{prompt_id}").status_code == 404
+
+
+def test_with_both_modules_off_the_list_is_gone_and_the_dashboard_has_no_messages_tile() -> None:
+    app, patient, _, _ = with_one_of_each()
+    app.state.module_switch_reader = lambda: {
+        each: each not in (PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS)
+        for each in PortalModule
+    }
+
+    dashboard = patient.get("/portal")
+
+    assert dashboard.status_code == 200
+    assert 'id="tile-messages-title"' not in dashboard.text
+    assert patient.get("/portal/messages").status_code == 404
 
 
 def test_with_payments_off_the_messages_never_list_an_amount_or_the_payment_instructions() -> None:

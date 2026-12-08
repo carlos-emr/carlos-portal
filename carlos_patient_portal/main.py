@@ -1083,6 +1083,8 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 email_passwords=email_passwords,
                 messages=messages,
                 new_message_count=new_message_count,
+                # The messages page lists both (modules.SHARED_ROUTE_MODULES): off only with both.
+                messages_tile_on=messages_on or payment_requests_on,
                 documents_tile=documents_tile,
                 documents_tile_on=documents_tile_on,
                 mycarlos=mycarlos,

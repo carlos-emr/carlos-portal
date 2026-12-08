@@ -21,7 +21,8 @@ customizable"). This module holds the two pieces every later step builds on:
   always-on set, **by handler** (the endpoint's module and function name), never by path prefix:
   several patient-keyed routes do not follow their module's path. `tests/test_module_gate.py`
   fails the build on a route that is not in the inventory, on an inventory entry whose route no
-  longer exists, and on a route type the gate was not written for.
+  longer exists, and on a route type the gate was not written for. A route two modules need
+  (`SHARED_ROUTE_MODULES`) stays on while either is.
 - **The gate.** Each patient-facing route of a module has its `matches(scope)` wrapped: while the
   module is off it answers `Match.NONE`, so Starlette's router does exactly what it does for a path
   that was never registered. The answer is then the unknown path's own answer, by construction:
@@ -243,6 +244,14 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.mycarlos_availability:give_up_waiting_key": _MYCARLOS,
 }
 
+# A route another module needs too stays on while any of them is: the messages page lists the
+# payment requests as well, and a billing-only portal links to it (the dashboard's Messages tile,
+# with its unread count, and the payment page's way back). Its own module is still the one in
+# ROUTE_MODULES; a single message's page stays with the clinic messages.
+SHARED_ROUTE_MODULES: Mapping[str, tuple[str, ...]] = {
+    "routes.portal:portal_messages": (_PAYMENTS,),
+}
+
 ModuleSwitchReader = Callable[[], Mapping[str, bool]]
 
 
@@ -294,13 +303,21 @@ def effective_switches(app: FastAPI, scope: dict[str, Any]) -> Mapping[str, bool
     return switches
 
 
+def serving_modules(key: str, module: str) -> tuple[str, ...]:
+    """The modules that keep a route on: its own module, plus any it is shared with."""
+    return (module, *SHARED_ROUTE_MODULES.get(key, ()))
+
+
 def _gate(app: FastAPI, route: BaseRoute, module: str) -> None:
     ungated = route.matches
+    serving = serving_modules(route_key(route), module)
 
     def matches(scope: dict[str, Any]) -> tuple[Match, dict[str, Any]]:
         served = scope.get("type") in ("http", "websocket")
-        if served and not effective_switches(app, scope)[module]:
-            return Match.NONE, {}
+        if served:
+            switches = effective_switches(app, scope)
+            if not any(switches[each] for each in serving):
+                return Match.NONE, {}
         return ungated(scope)
 
     # An instance attribute: the router calls `route.matches(scope)`, so it finds this one.
