@@ -428,10 +428,6 @@ def assemble_booking_offer(
             overdue_notice=overdue_notice,
         )
     open_for_choice = prompt.status in (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)
-    # Only a prompt still open for a choice changes with self-booking off; a declined or closed
-    # offer keeps its own state below, which already offers nothing to post.
-    if not self_booking_on and open_for_choice:
-        return BookingOfferViewModel(state=BOOKING_VIEW_CONTACT)
     # The last pick was taken, or its time started before CARLOS answered.
     closed_unanswered = (
         choice.state
@@ -447,6 +443,10 @@ def assemble_booking_offer(
     }.get(closed_unanswered, (None, None))
     taken_notice = text[pick_again_key] if pick_again_key else None
     slots = current_offered_slots(session, prompt.id, now=now) if open_for_choice else []
+    # Self-booking off changes only a prompt with times left to pick: the choice and decline routes
+    # are off, so it says to contact the clinic. One with nothing left keeps its closed state below.
+    if slots and not self_booking_on:
+        return BookingOfferViewModel(state=BOOKING_VIEW_CONTACT)
     if slots:
         slot_views = []
         for slot in slots:

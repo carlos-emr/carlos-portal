@@ -184,7 +184,7 @@ def _blocks_while_lock_is_held(metrics: PortalOperationalMetrics, operation) -> 
     """True if ``operation`` cannot finish while the collector's lock is held elsewhere.
 
     Holding the lock here and watching the worker is deterministic: an operation that skipped the
-    lock would finish at once and this would return False. (A racing-threads test alone could pass
+    lock would never ask for it and fails the assert below. (A racing-threads test alone could pass
     by luck, because the interpreter rarely switches threads inside these short updates.)
 
     The collector's lock is swapped for one that reports when the operation asks for it, and the
