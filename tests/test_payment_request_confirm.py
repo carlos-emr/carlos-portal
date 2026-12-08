@@ -482,3 +482,45 @@ def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_
         command.upgrade(config, "head")
     finally:
         engine.dispose()
+
+
+def test_an_insert_that_leaves_out_the_confirm_is_shown_as_the_old_code_meant(tmp_path) -> None:
+    # During a deploy the old web container, which has no confirmed_at, may still take a create
+    # after this migration ran. Its row must be shown, not hidden for its whole life. (That new code
+    # still stores NULL for a confirm-required create is asserted, on the migrated test database,
+    # by test_an_unconfirmed_request_is_never_shown_and_lives_only_for_the_confirm_window.)
+    url = f"sqlite+pysqlite:///{tmp_path / 'old-insert.db'}"
+    config = alembic_config_for_tests()
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    created = utc_now()
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "insert into patient_portal_payment_requests (clinic_id, demographic_no, "
+                    "account_id, operation_id, invoice_ref, category, payment_method, currency, "
+                    "amount_cents, tax_cents, status, created_by, created_at, due_on, expires_at) "
+                    "values ('clinic-a', 1234, 1, 'FAKE-old-op', 'FAKE-old-inv', 'other', "
+                    "'clinic_instructions', 'CAD', 100, 0, 'sent', 'Front Desk', :created, "
+                    ":due, :expires)"
+                ),
+                {
+                    "created": created,
+                    "due": (created + timedelta(days=14)).date(),
+                    "expires": created + timedelta(days=90),
+                },
+            )
+            confirmed = connection.scalar(
+                text("select confirmed_at from patient_portal_payment_requests")
+            )
+            # The row can also be marked read, which the read-was-confirmed CHECK allows only
+            # for a confirmed request.
+            connection.execute(
+                text("update patient_portal_payment_requests set status = 'read', read_at = :at"),
+                {"at": created},
+            )
+    finally:
+        engine.dispose()
+    assert confirmed is not None
