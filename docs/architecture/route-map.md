@@ -1,5 +1,12 @@
 # Route map
 
+- **Covers:** every route the portal can register, with its methods, portal module and handler,
+  and the settings that decide whether it exists.
+- **For:** contributors and reviewers.
+- **Source of truth:** `carlos_patient_portal/main.py` and `modules.py`. `tests/test_docs_drift.py`
+  fails when these tables and the registered routes differ.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 Every route the portal can register, generated from the application built the way
 `tests/test_module_gate.py` builds it: development, the internal API on, and every feature switch
 on. That is the most routes the portal can ever have: 136 (131 handlers, FastAPI's four
@@ -26,7 +33,8 @@ A route that is not registered answers as an unknown path (404).
 
 ## Modules
 
-`carlos_patient_portal/modules.py` assigns every route to one clinic module, or to the always-on
+`carlos_patient_portal/modules.py` assigns every route to one
+[portal module](../glossary.md#portal-module), or to the [always-on](../glossary.md#always-on-route)
 set, by handler (`<module under the package>:<function>`), never by path prefix.
 `tests/test_module_gate.py` fails the build on a route missing from that inventory, on an entry
 whose route no longer exists, and on a route type the gate was not written for. A new route

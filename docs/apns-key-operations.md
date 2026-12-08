@@ -1,7 +1,13 @@
 # The Apple key for iPhone push: operator guide
 
-(iPhone push, piece 8. Written for whoever runs the portal that sends notices to myCarlos on iPhones.
-Everything here is FAKE-data safe: no real key, team or token is written in this repository.)
+- **Covers:** holding, installing, checking and rotating the Apple push key, and what the portal
+  sends to Apple.
+- **For:** whoever runs a portal that sends availability notices to myCarlos on iPhones.
+- **Source of truth:** `carlos_patient_portal/apns_provider.py`, `apns_http2.py`,
+  `mycarlos_apns_wiring.py` and `config.py`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
+Everything here is FAKE-data safe: no real key, team or token is written in this repository.
 
 ## What the key is, and why it is held with care
 
@@ -16,7 +22,7 @@ choosing, as if it came from the publisher. Apple shows the key only once, when 
 - **The publisher's organization holds it, on the portal it runs.** A clinic running its own portal cannot
   send to myCarlos with a key it made itself (a push only reaches an app whose bundle id the key's team
   owns), and the key must not be copied to clinics. (Whether a publisher-run relay is needed for clinics that
-  run their own portals is a decision for Ben and counsel, not settled here.)
+  run their own portals is a decision for the project maintainers and counsel, not settled here.)
 - **It lives on one server only**, in a file, never in the app, the repository, an image, a backup of
   application code, a chat, a ticket or a log.
 
@@ -31,7 +37,7 @@ choosing, as if it came from the publisher. Apple shows the key only once, when 
 
 Create it by copying the downloaded file once, over a trusted channel, then removing the download:
 
-```
+```bash
 install -o carlos-portal -g carlos-portal -m 0600 AuthKey_ABC123DEFG.p8 /etc/carlos-patient-portal/apns/
 shred -u AuthKey_ABC123DEFG.p8      # or your platform's secure delete
 ```
@@ -69,7 +75,7 @@ code in the log, never the path or any key bytes) when:
 | `apns_key_size` | empty or over 4 KiB |
 | `apns_key_invalid` | not an unencrypted PEM PKCS#8 EC key on the P-256 curve (Apple's `.p8` is exactly that) |
 | `apns_team_id_invalid`, `apns_key_id_invalid` | not ten upper-case letters and digits |
-| `apns_http2_unavailable` | the HTTP/2 packages (`h2` and the `httpx2` HTTP/2 extra) are not installed (see below) |
+| `apns_http2_unavailable` | the HTTP/2 packages (`h2` and the `httpx2` HTTP/2 extra) are not installed; the HTTP/2 paragraph after this table explains them |
 
 **HTTP/2:** Apple's push service speaks HTTP/2 only. The portal sends over it with `httpx2` and its
 `http2` extra (`h2`, `hpack`, `hyperframe`), a runtime dependency hash-locked in

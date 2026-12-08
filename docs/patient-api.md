@@ -1,6 +1,11 @@
 # Invites, activation, sign-up and the patient API
 
-Moved from the README unchanged; see [the documentation index](index.md).
+- **Covers:** the development invite API, invites, activation, self sign-up requests, account
+  settings and the patient-facing routes.
+- **For:** CARLOS integrators and contributors.
+- **Source of truth:** `carlos_patient_portal/invites.py`, `self_signup.py`, `accounts.py`,
+  `account_settings.py` and `routes/`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 ## Development Invite API
 

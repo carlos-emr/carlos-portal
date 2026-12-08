@@ -1,5 +1,12 @@
 # Producer interoperability
 
+- **Covers:** what a clinic system other than CARLOS must do to send documents to myCarlos through
+  the portal.
+- **For:** EMR integrators.
+- **Source of truth:** the [delivery contract](mycarlos-delivery.md) and its shared fixtures under
+  `tests/fixtures/`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 This protocol connects a configured clinic system, a portal and patient devices. CARLOS is the
 first producer implementation. Other EMRs can implement an adapter to the documented, versioned
 [delivery contract](mycarlos-delivery.md) and its shared byte fixtures. This does not mean a

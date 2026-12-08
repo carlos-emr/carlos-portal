@@ -1,6 +1,12 @@
 # Sending to myCarlos
 
-Moved from the README unchanged; see [the documentation index](index.md).
+- **Covers:** what the portal keeps for Send to myCarlos, its switches, and the device, mailbox and
+  linking routes.
+- **For:** operators and CARLOS integrators.
+- **Source of truth:** `carlos_patient_portal/mailbox.py`, `mycarlos_links.py`,
+  `mycarlos_devices.py` and `config.py`; the format is the
+  [delivery contract](architecture/mycarlos-delivery.md).
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 ## Send to myCarlos (being built)
 

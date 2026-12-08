@@ -1,12 +1,18 @@
 # The CARLOS internal API
 
-Moved from the README unchanged; see [the documentation index](index.md).
+- **Covers:** how CARLOS calls the portal: the service token, staff and job assertions, the
+  permissions, CARLOS jobs, and the invite, account, booking prompt and offered time routes.
+- **For:** CARLOS integrators and reviewers.
+- **Source of truth:** `carlos_patient_portal/internal_routes.py`, `staff_identity.py`,
+  `job_identity.py`, `system_jobs.py`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 ## CARLOS Internal API
 
-Set `PATIENT_PORTAL_INTERNAL_API_TOKEN` to enable the production staff/service contract. Requests
-must include its Bearer token and an `X-CARLOS-Staff-Assertion` (a provider's action), or, for the
-CARLOS jobs described under *CARLOS jobs* below, an `X-CARLOS-Job-Assertion` instead. Configure
+Set `PATIENT_PORTAL_INTERNAL_API_TOKEN` (the [service token](glossary.md#service-token)) to enable
+the production staff/service contract. Requests must include it as a Bearer token and an
+`X-CARLOS-Staff-Assertion` (a provider's action), or, for the [CARLOS jobs](#carlos-jobs), an
+`X-CARLOS-Job-Assertion` instead. Configure
 `PATIENT_PORTAL_INTERNAL_STAFF_ASSERTION_PUBLIC_KEYRING` as a JSON object mapping stable key IDs to
 raw Ed25519 public keys encoded as unpadded base64url. CARLOS signs a compact
 `<payload>.<signature>` assertion for the authenticated provider. The JSON payload must contain
@@ -55,12 +61,12 @@ Permissions are deliberately narrow:
   `confirm_required` field (422 on every create), so upgrade the portal before a CARLOS that sends
   it.
 - `portal.booking_prompt.sync`: list patients' pending picks of offered times and report whether
-  CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see *CARLOS jobs* below), and
+  CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see [CARLOS jobs](#carlos-jobs)), and
   the two sync endpoints take that job and nobody else. The job is refused by every other internal
   route, including prompt creation, account reads, and invite management, and a staff assertion
   carrying this permission is refused (`403`) on every route.
 - `portal.mycarlos.device.manage`: read a patient's linked myCarlos devices and remove one (only
-  while `PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED` is on; see *Send to myCarlos* below).
+  while `PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED` is on; see [Sending to myCarlos](mycarlos-sending.md)).
 - `portal.mycarlos.clinic_keys.publish`: publish the clinic's signing public keys for Send to
   myCarlos. Only the `key-publish` CARLOS job holds it; a staff assertion carrying it is refused
   (`403`) on every route.
@@ -227,7 +233,7 @@ or offers times CARLOS sent with it for the patient to pick (see *Offered times*
   each with its `state`: `sent`, `read` (with `read_at`), `withdrawn`, or `expired`.
 - `POST /internal/carlos/booking-prompts/{id}/withdraw` withdraws one, for example once the patient
   has booked by phone. Withdrawing again returns it unchanged. Withdrawal deletes any offered times
-  and closes a pick still waiting for CARLOS (see below).
+  and closes a pick still waiting for CARLOS (see [Offered times](#offered-times-carlos-portal11)).
 
 Prompts are built from those fixed vocabularies, never from staff text, so they carry no clinical
 detail. The patient reads them under **Messages** after signing in; opening one records the read.

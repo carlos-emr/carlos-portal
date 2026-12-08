@@ -1,6 +1,10 @@
 # Interoperability
 
-Moved from the README unchanged; see [the documentation index](index.md).
+- **Covers:** the patient identity shapes the portal validates against FHIR and HL7 v2 targets.
+- **For:** CARLOS and other EMR integrators.
+- **Source of truth:** `carlos_patient_portal/interop.py`, `interop_profiles/` and
+  `routes/fhir.py`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 ## Interoperability Contract
 

@@ -1,29 +1,24 @@
 # Architecture overview
 
+- **Covers:** the map of the portal: its processes, who calls it, what it sends out, what CARLOS
+  and the portal exchange, and where each part lives in the code.
+- **For:** new contributors and reviewers.
+- **Source of truth:** `carlos_patient_portal/main.py` (the composition root), `cli.py` and the
+  modules named in each section.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 The CARLOS Patient Portal is one Python (FastAPI) service with its own PostgreSQL database. It
 sits beside CARLOS EMR and talks to it only over a narrow HTTP contract. Why it is built that way
-is recorded in [the runtime decision](patient-portal-runtime.md). This page is the map: the
-processes, who calls the portal, what it sends out, and where each part lives in the code. See the
-[documentation index](../index.md) for the other guides.
+is recorded in [the runtime decision](patient-portal-runtime.md).
 
 ## Processes
 
-One package, `carlos_patient_portal`, provides every process. Each has its own example
-environment file under `deploy/`, so no process holds a secret it has no use for (see
-[which process reads what](../configuration.md#every-setting)).
-
-| Process | Command | Environment example | What it does |
-|---|---|---|---|
-| Web | `uvicorn carlos_patient_portal.main:create_app --factory` | `production.env.example` | Every HTTP route. With the myCarlos delivery and mailbox switches on, it also runs the mailbox expiry worker and, when credentials exist, the "documents ready" push worker inside its own lifespan. |
-| Outbox worker | `carlos-patient-portal-outbox-worker` (`--once`, `--max-deliveries`) | `outbox.env.example` | Sends queued, encrypted non-interactive email (reset links, contact-change notices, booking notices) and resolves queued password-reset requests. It refuses credentials it has no use for. |
-| Migrations | `carlos-patient-portal-migrate [revision]` (or `alembic upgrade head`) | `migration.env.example` | Runs the packaged Alembic chain. It reads only the environment and the database URL. |
-| Maintenance | `carlos-patient-portal-maintenance <command>` | `maintenance.env.example` | `prune-audit`, `export-audit`, `cleanup-transient-auth`, `rotate-unlock-secrets`, `outbox-status`, `benchmark-password-hashing`, and `backup-sqlite` / `restore-sqlite` for development databases. Only this process gets the pruning database role. |
-| Preflight | `carlos-patient-portal-preflight` | `production.env.example` | Fail-closed checks of the live configuration and database before a deployment takes real patient data; prints a JSON verdict. |
-| Deployment probe | `carlos-patient-portal-deployment-probe` | (orchestration) | Prints secret-free release-policy or live-database identity for deployment tooling. |
-
-`deploy/database-admin.env.example` is for the operator who creates the database roles.
-[Operations](../operations.md) and the [deployment guide](../../deploy/README.md) cover running
-them.
+One package, `carlos_patient_portal`, provides six processes: the web process, the
+[outbox worker](../glossary.md#outbox-worker), migrations, maintenance, [preflight](../glossary.md#preflight)
+and the deployment probe. Each has its own example environment file under `deploy/`, so no process
+holds a secret it has no use for. What each runs and when is in
+[Operations](../operations.md#portal-processes-and-when-each-runs); the settings each reads are
+in [every setting](../configuration.md#every-setting).
 
 ## Who calls the portal
 
@@ -82,14 +77,18 @@ Each flow is CARLOS calling the portal; the portal never calls CARLOS.
   check-ins, and removal by the patient, by staff or from the app's own Unlink, after which the
   clinic is told (`mycarlos_links.py`, `mycarlos_devices.py`, `approvals.py`).
 
-## Clinic modules
+## Portal modules
 
-A clinic can turn parts of the portal off. Every route belongs to one module, or to the always-on
+A clinic can turn parts of the portal off. Every route belongs to one
+[portal module](../glossary.md#portal-module), or to the always-on
 set, in `modules.py`. A module that is off answers as an unknown path would. On main, nothing
 stores a clinic's switches yet, so every module reads as on. [The module gate](module-gate.md)
 explains it, and the [route map](route-map.md) lists each route's module.
 
 ## Data and audit
+
+The rules behind these, with where each is enforced, are in
+[Security and privacy](../security-privacy.md#the-rules-in-short).
 
 - **One PostgreSQL database**, with separate roles for the runtime, the schema owner (migrations)
   and audit pruning. SQLite is for development only. The schema is the Alembic chain in
@@ -107,7 +106,7 @@ The [runtime decision](patient-portal-runtime.md) still holds. These have been a
 it was last edited:
 
 - Payment requests, with the confirm-before-notify flow and the settlement job's reporting.
-- The clinic module inventory and router gate (switches not stored yet), with payment requests as
+- The portal module inventory and router gate (switches not stored yet), with payment requests as
   their own module.
 - myCarlos: the device's last check-in, Unlink from the app, mailbox counts for the sending alerts
   on the readiness route, production hardening for sending, and the iPhone push.

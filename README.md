@@ -1,5 +1,13 @@
 # CARLOS Patient Portal
 
+- **Covers:** what the portal is, what it does today, and a five-minute standalone demo.
+- **For:** anyone new to the repository.
+- **Source of truth:** `carlos_patient_portal/` and the [product spec](docs/product-spec.md).
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
+The full documentation starts at [docs/index.md](docs/index.md); agents start at
+[AGENTS.md](AGENTS.md).
+
 This repository contains the Python/FastAPI implementation of the CARLOS patient credential
 portal.
 

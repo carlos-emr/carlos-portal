@@ -1,8 +1,11 @@
 # Configuration
 
-Moved from the README unchanged; see [the documentation index](index.md).
-
-## Configuration
+- **Covers:** how settings are read, the rules for each environment, and every `PATIENT_PORTAL_`
+  setting with its type, default and range.
+- **For:** operators and contributors.
+- **Source of truth:** `carlos_patient_portal/config.py`. `tests/test_docs_drift.py` fails when
+  [Every setting](#every-setting) and the settings models differ.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 Settings use the `PATIENT_PORTAL_` environment prefix.
 

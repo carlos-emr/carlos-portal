@@ -1,8 +1,14 @@
 # Security and privacy
 
-The rules the portal keeps, in short, with where each is enforced. "Unlock Secret Storage" below
-was moved from the README unchanged. See [the documentation index](index.md) for the rest, and the
-[architecture overview](architecture/overview.md) for who calls the portal.
+- **Covers:** the security and privacy rules the portal keeps, where each is enforced, and how
+  unlock secrets are stored.
+- **For:** reviewers, operators and contributors.
+- **Source of truth:** `carlos_patient_portal/config.py`, `main.py`, `auth.py`, `audit.py` and
+  `unlock_secrets.py`, as linked from each rule.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
+Who calls the portal and how each caller proves who it is are in the
+[architecture overview](architecture/overview.md#who-calls-the-portal).
 
 ## The rules in short
 

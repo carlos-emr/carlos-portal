@@ -1,5 +1,12 @@
 # Patient Portal Runtime — why the portal is a separate Python service
 
+- **Covers:** the decision to build the portal as a separate Python service beside CARLOS, and its
+  amendments.
+- **For:** reviewers and maintainers weighing a change to that decision.
+- **Source of truth:** this decision record. What has changed since it was written is in the
+  [architecture overview](overview.md#what-changed-since-the-runtime-decision-4-nov-2026).
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 **Status:** accepted for the MVP / pilot, open to revisit before general availability
 **Applies to:** this repository
 **Written:** 2026-08-13, from the implementation in

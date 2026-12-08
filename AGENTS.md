@@ -78,7 +78,7 @@ PORTAL_USE_DEVELOPMENT_MFA_CODE=true \
 Regenerate the myCarlos delivery vectors after changing the contract's reference implementation:
 
 ```bash
-python tests/delivery_contract_reference.py
+python -m tests.delivery_contract_reference
 ```
 
 ## Rules that must never break
@@ -112,7 +112,8 @@ python tests/delivery_contract_reference.py
   request instead.
 - Generated files: `requirements.lock` and `requirements-runtime.lock` (regenerate with the
   `pip-compile` commands in [Local setup](docs/setup.md)), and
-  `tests/fixtures/delivery-contract.json` (regenerate with `tests/delivery_contract_reference.py`).
+  `tests/fixtures/delivery-contract.json` (regenerate with
+  `python -m tests.delivery_contract_reference`).
 - Shipped migrations under `carlos_patient_portal/migrations/versions/`.
 - Text that is an external contract: the myCarlos delivery contract
   ([`docs/architecture/mycarlos-delivery.md`](docs/architecture/mycarlos-delivery.md)) and the

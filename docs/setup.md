@@ -1,8 +1,11 @@
 # Local setup
 
-Moved from the README unchanged; see [the documentation index](index.md).
-
-## Local Setup
+- **Covers:** installing the portal locally, migrating its database, running it, and why each
+  pinned dependency is chosen.
+- **For:** contributors.
+- **Source of truth:** `pyproject.toml`, `requirements.lock`, `requirements-runtime.lock`,
+  `Dockerfile`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 ```bash
 python3 -m venv /tmp/carlos-patient-portal-venv
@@ -47,10 +50,9 @@ Python Packaging Advisory Database. Keep both generated locks in the same depend
 - The runtime installs base `uvicorn` only. Development installs `uvicorn[standard]` for reload and
   optional local performance support without shipping WebSocket and file-watcher dependencies in
   production.
-- The MVP uses `psycopg[binary]` because there is not yet a managed production portal image. Its
-  bundled client libraries are patched by updating the locked Psycopg package and rebuilding the
-  deployment. When a production image is defined, evaluate `psycopg[c]` linked to image-managed
-  `libpq` and `libssl`.
+- The portal and its release image (`Dockerfile`) use `psycopg[binary]`. Its bundled client
+  libraries are patched by updating the locked Psycopg package and rebuilding the image. Moving to
+  `psycopg[c]` linked to the image's own `libpq` and `libssl` is still to be evaluated.
 - `cryptography` tracks the current major line rather than a pinned one. 48.x carries
   PYSEC-2026-3552, 3553, and 3554; only 50.0.0 fixes all three, so the floor is 50.0.0. The portal
   uses it for AES-256-GCM and HKDF in `unlock_secrets`, so treat advisories against it as
