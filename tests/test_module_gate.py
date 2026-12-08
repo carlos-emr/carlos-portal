@@ -421,8 +421,11 @@ def test_a_module_switched_back_on_answers_again():
     app.state.module_switch_reader = off(PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS)
     assert client.get("/portal/messages").status_code == 404
     app.state.module_switch_reader = all_modules_on
-    # Unauthenticated: the page's own answer (a redirect to sign in), not the router's 404.
-    assert client.get("/portal/messages").status_code != 404
+    # Unauthenticated: the page's own answer, the redirect to sign in, not the router's 404 (and
+    # not an error, which "anything but 404" would have let through).
+    answer = client.get("/portal/messages")
+    assert answer.status_code == 303
+    assert answer.headers["location"] == "/"
 
 
 # ---------------------------------------------------------------------------------------------
