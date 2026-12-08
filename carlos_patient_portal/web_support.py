@@ -1180,6 +1180,7 @@ def portal_template_context(
     messages: MessagesViewModel | None = None,
     new_message_count: int = 0,
     documents_tile: DocumentsTileViewModel | None = None,
+    documents_tile_on: bool = True,
     mycarlos: MyCarlosViewModel | None = None,
     phone_confirmation: PhoneConfirmationViewModel | None = None,
 ) -> dict[str, object]:
@@ -1233,7 +1234,9 @@ def portal_template_context(
     )
     # The Documents tile (None: the feature is off, so the tile stays the greyed "Future" one).
     # Its sentence is built here from the plural forms; only a count ever reaches the page.
+    # The clinic's switch off hides even the greyed one: "Future" would promise what it turned off.
     context["documents_tile"] = documents_tile
+    context["documents_tile_on"] = documents_tile_on
     context["documents_tile_text"] = None
     if documents_tile is not None:
         if not documents_tile.has_device:

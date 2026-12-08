@@ -43,6 +43,7 @@ from carlos_patient_portal.models import (
     BOOKING_PROMPT_STATUS_CHOICE_PENDING,
     BOOKING_PROMPT_STATUS_DECLINED_ALL,
     BOOKING_PROMPT_STATUS_WITHDRAWN,
+    INVITE_STATUS_ACCEPTED,
     INVITE_STATUS_PENDING,
     INVITE_STATUS_PREPARED,
     INVITE_STATUS_REVOKED,
@@ -59,6 +60,7 @@ from carlos_patient_portal.models import (
     PatientPortalOutboundDelivery,
     PatientPortalPasswordResetToken,
     PatientPortalSession,
+    PatientPortalSignupRequest,
     utc_now,
 )
 from carlos_patient_portal.self_signup import purge_expired_signup_requests
@@ -88,6 +90,8 @@ class TransientCleanupResult:
     lapsed_booking_choices: int = 0
     # Self sign-up requests past their TTL that CARLOS never collected.
     signup_requests: int = 0
+    # Identity proofs of finished invites that a transition had not already wiped (not rows).
+    invite_proofs: int = 0
 
     @property
     def total(self) -> int:
@@ -103,6 +107,7 @@ class TransientCleanupResult:
             + self.booking_choice_times
             + self.lapsed_booking_choices
             + self.signup_requests
+            + self.invite_proofs
         )
 
 
@@ -460,7 +465,71 @@ def cleanup_transient_auth_rows(
         batch_size=normalized_batch_size,
         dry_run=dry_run,
     )
+    # After the sign-up purge, so an accepted invite whose request has just gone is released.
+    counts["invite_proofs"] = wipe_spent_invite_proofs(
+        session,
+        batch_size=normalized_batch_size,
+        dry_run=dry_run,
+    )
     return TransientCleanupResult(**counts)
+
+
+def spent_invite_proof_predicate() -> ColumnElement[bool]:
+    """An invite whose identity proof is still stored though nothing will check it again.
+
+    Revoked and superseded invites, and accepted ones no sign-up request is still waiting on (see
+    `open_signup_request_needs_proof`). Pending and prepared invites keep theirs for activation.
+    """
+    waiting_request = (
+        select(PatientPortalSignupRequest.id)
+        .where(
+            PatientPortalSignupRequest.prepared_invite_id == PatientPortalInvite.id,
+            PatientPortalSignupRequest.result.is_(None),
+        )
+        .exists()
+    )
+    return and_(
+        PatientPortalInvite.proof_salt.is_not(None),
+        or_(
+            PatientPortalInvite.status.in_((INVITE_STATUS_REVOKED, INVITE_STATUS_SUPERSEDED)),
+            and_(PatientPortalInvite.status == INVITE_STATUS_ACCEPTED, ~waiting_request),
+        ),
+    )
+
+
+def wipe_spent_invite_proofs(session: Session, *, batch_size: int, dry_run: bool = False) -> int:
+    """Wipe up to `batch_size` spent proofs (`spent_invite_proof_predicate`); return how many.
+
+    The transitions wipe a proof themselves; this is the backstop for an accepted invite whose
+    sign-up request was purged without a result, or whose activation and result crossed. A dry
+    run counts before the sign-up purge has deleted anything, so it can report fewer.
+    """
+    predicate = spent_invite_proof_predicate()
+    candidates = (
+        select(PatientPortalInvite.id)
+        .where(predicate)
+        .order_by(PatientPortalInvite.id)
+        .limit(normalize_prune_batch_size(batch_size))
+    )
+    if not dry_run:
+        # An invite a request is working on is left for the next run, as the purges do.
+        candidates = candidates.with_for_update(skip_locked=True)
+    invite_ids = list(session.scalars(candidates))
+    if dry_run or not invite_ids:
+        return len(invite_ids)
+    result = session.execute(
+        update(PatientPortalInvite)
+        .where(PatientPortalInvite.id.in_(invite_ids), predicate)
+        .values(
+            proof_email_hash=None,
+            proof_date_of_birth_hash=None,
+            proof_health_card_hash=None,
+            proof_salt=None,
+            proof_hash_version=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount or 0)
 
 
 def _clear_booking_choice_times(

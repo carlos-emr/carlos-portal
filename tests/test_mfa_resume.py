@@ -303,6 +303,62 @@ def test_another_accounts_challenge_or_method_is_not_resumed() -> None:
     assert resumed.resumed_sent_at == challenge.created_at
 
 
+def test_a_challenge_its_account_can_no_longer_receive_is_not_resumed() -> None:
+    """The challenge itself still matches (same account, method, pending, unexpired), but the
+    delivery it would resume is no longer one the account may use: nothing is resumed.
+
+    This pins the function's own answer only (`None`, with the challenge left as it was). That the
+    route then keeps its cooldown refusal rather than a code page is not asserted here."""
+    app = migrated_development_app(session_secret="t" * 32)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    _page, token, _code = first_sign_in(client)
+    challenge, account = challenge_and_account(app)
+    assert challenge.delivery_method == "email"
+    session_secret = app.state.settings.session_secret
+    assert session_secret is not None
+    secret = PortalTokenKeys.derive(session_secret.get_secret_value()).mfa
+    now = utc_now().astimezone(UTC)
+
+    def resume(*, allow_email: bool):
+        # `account` is the row loaded before the account is disabled below, and stays that way on
+        # purpose: resuming only reads its id, and the delivery check re-reads the account by the
+        # challenge's own account_id, so the disabled state is what the last assertion exercises.
+        with app.state.session_factory() as session:
+            return auth.resume_pending_mfa_challenge(
+                session,
+                account,
+                delivery_method="email",
+                challenge_token=token,
+                challenge_token_secret=secret,
+                allow_email=allow_email,
+                now=now,
+            )
+
+    assert resume(allow_email=True) is not None
+    # Email codes switched off since the code was sent: the email challenge is not offered again.
+    assert resume(allow_email=False) is None
+    # The account was disabled since: nothing is resumed, even with email codes allowed.
+    with app.state.session_factory() as session, session.begin():
+        stored = session.get(PatientPortalAccount, account.id)
+        assert stored is not None
+        stored.status = "disabled"
+        stored.disabled_at = utc_now()
+        stored.disabled_by = "FAKE staff"
+    assert resume(allow_email=True) is None
+    # Resuming is read-only: the challenge is still pending, and its expiry, guess budget and code
+    # are unchanged, as is the send reservation on the account (the fields the neighbouring
+    # "resets no limit" test pins end to end).
+    after, after_account = challenge_and_account(app)
+    assert after.id == challenge.id
+    assert after.status == challenge.status
+    assert after.expires_at == challenge.expires_at
+    assert after.failed_attempts == challenge.failed_attempts
+    assert after.code_hash == challenge.code_hash
+    assert after_account.failed_mfa_count == account.failed_mfa_count
+    assert after_account.last_mfa_email_sent_at == account.last_mfa_email_sent_at
+
+
 def test_the_resume_is_audited_as_its_own_outcome_without_secrets() -> None:
     app = migrated_development_app()
     client = TestClient(app)
@@ -379,8 +435,8 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     script = ScriptDirectory.from_config(config)
     (head,) = script.get_heads()
     # 0028 (payment requests) follows 0027 on the one line, then 0029 and 0030 (the sign-up
-    # invite); this test is about 0027 itself.
-    assert head == "0030_signup_invite_unique"
+    # invite) and 0036 (spent invite proofs); this test is about 0027 itself.
+    assert head == "0036_wipe_spent_invite_proofs"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None
     assert revision.down_revision == "0026_mycarlos_push_handles"
