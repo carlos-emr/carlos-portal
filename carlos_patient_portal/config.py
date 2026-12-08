@@ -12,6 +12,20 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Runtime configuration: the `PATIENT_PORTAL_*` environment and the policy it must satisfy.
+
+`Settings` is the web process's configuration. `OutboxSettings` is the reduced set the delivery
+worker may hold. `MigrationDatabaseSettings` is the database URL alone, for migrations. Parsing
+lives here: the keyrings (outbox, unlock-secret, staff and job Ed25519 public keys) and the
+booking locations. So does every start-up refusal. Outside development the portal requires its
+own secrets (each at least the production minimum length), the internal API token, MFA, SMTP with
+STARTTLS and an HTTPS public URL, an HTTPS SMS webhook if one is set, distinct runtime, schema-owner
+and maintenance database roles, and an explicit opt-in before audit retention drops below the
+default. A development-only setting outside development is refused by name, never by value. These
+checks run at every process start and in production preflight, so a misconfigured deployment
+fails before it touches patient data.
+"""
+
 import json
 import re
 from base64 import urlsafe_b64decode, urlsafe_b64encode

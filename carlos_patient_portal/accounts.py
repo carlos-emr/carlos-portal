@@ -12,6 +12,18 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Activating a patient account from an invite.
+
+Owns the step that turns a pending invite into a portal account: the identity proof check, the
+username and password rules, and the activation rate limit. Failed attempts are counted per invite
+token hash and per hashed client reference over a sliding window, and every refusal is audited, so
+a guesser runs out of attempts before the proof does. The password rules run before the invite
+lookup and the identity check, against the typed values, so their message reveals neither. An
+invite can be redeemed only through the clinic runtime that issued it: a shared database must
+never let one clinic's page consume another clinic's invite. Lookups by patient or username live
+here; sessions and MFA after activation belong to `auth`.
+"""
+
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256

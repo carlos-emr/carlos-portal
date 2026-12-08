@@ -12,6 +12,20 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Escrow of the passphrases that open CARLOS's encrypted emails and PDFs.
+
+CARLOS creates a passphrase here, sends the encrypted correspondence, and then publishes the
+passphrase, which makes it visible to the patient in the portal. Only a published passphrase
+reaches a patient surface. A pending one may be read back only by CARLOS's own retry inside the
+create-then-publish window. Passphrases are generated from the packaged word list and stored with
+AES-256-GCM, under a key derived with HKDF-SHA256 from the configured unlock-secret encryption
+secret. The clinic, patient, secret type and key id are bound in as associated data, so a
+ciphertext cannot be moved to another patient. A keyring allows rotation
+(`reencrypt_unlock_secrets`, run by `maintenance`). Every create, read and revoke is audited, and
+reads are scoped to the clinic and patient. Staff lists and provider filters are bounded, and
+never show the passphrase.
+"""
+
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field

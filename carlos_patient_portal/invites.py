@@ -12,6 +12,23 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Patient portal invites: creating, preparing, resending and revoking them.
+
+Owns the invite lifecycle for one clinic's patients:
+- create and list;
+- a two-step "prepare, then activate after CARLOS has durably recorded the email job";
+- resend, which supersedes the old token only when the new one is committed;
+- revoke.
+
+A patient has at most one pending invite or first preparation, guarded by the database as well as
+the checks here, and retries of a preparation get their own token back, audited. Only the token's
+hash is stored for lookup. A prepared token waiting for CARLOS is kept encrypted (AES-GCM) under a
+configured key and disclosed only to a retry of its own operation. The identity proof is stored as
+salted hashes, carried to a replacement invite, and wiped once nothing will check it again. Audit
+rows name a staff member or the system as actor, never a patient. Redeeming an invite is
+`accounts`.
+"""
+
 from collections.abc import Mapping
 from datetime import UTC, timedelta
 from hashlib import sha256
