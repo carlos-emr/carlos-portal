@@ -75,8 +75,8 @@ Each flow is CARLOS calling the portal; the portal never calls CARLOS.
 - **Contact changes.** A patient's verified email or phone change waits for CARLOS staff review
   before the chart is updated (`account_settings.py`).
 - **myCarlos devices.** Linking with a one-time code, device keys, approval, the device's
-  check-ins, and removal by the patient, by staff or from the app's own Unlink, after which the
-  clinic is told (`mycarlos_links.py`, `mycarlos_devices.py`, `approvals.py`).
+  check-ins, and removal by the patient, by staff or from the app's own Unlink (built; myCarlos
+  does not call it yet), after which the clinic is told (`mycarlos_links.py`, `mycarlos_devices.py`, `approvals.py`).
 
 ## Portal modules
 

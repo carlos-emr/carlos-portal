@@ -494,7 +494,7 @@ vector the same way.
 | `GET /api/mycarlos/deliveries` | Device | List this device's waiting copies (outer records). Also the check-in. |
 | `GET /api/mycarlos/deliveries/{delivery_id}` | Device | Download one copy (`application/octet-stream`) |
 | `POST /api/mycarlos/deliveries/{delivery_id}/receipt` | Device | Body `{"receipt": "<compact receipt>"}`. Deletes the copy. |
-| `POST /api/mycarlos/device/remove` | Device | The app's Unlink: removes this device (see "Removing a device"). No body. |
+| `POST /api/mycarlos/device/remove` | Device | The app's Unlink: removes this device (see [Removing a device](#removing-a-device)). No body. myCarlos does not call it yet. |
 | `/internal/carlos/...` | CARLOS, staff or job assertion (the existing contract) | Upload copies, list a patient's devices and fetch delivery events. Their exact shape is M2–M4 detail; the stored fields are fixed above. |
 
 ### Upload checks
@@ -513,7 +513,8 @@ portal's own tables:
 
 ### Removing a device
 
-**Who:** the patient, under Linked devices; the patient from the app (Unlink), which signs
+**Who:** the patient, under Linked devices; the patient from the app (Unlink; the route is built,
+and myCarlos does not call it yet), which signs
 `POST /api/mycarlos/device/remove` with the device's own key, no body and no query; or staff,
 through CARLOS. An Unlink is recorded as removed by the patient (audit reason
 `removed_from_app`). It answers `{"status": "removed"}`, or `device_removed` (403) when the
