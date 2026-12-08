@@ -59,8 +59,8 @@ Green portal CI does not by itself prove that staff can reach these actions from
 ## Five-minute standalone demo
 
 This starts only the patient portal with disposable SQLite data. It does not require CARLOS,
-PostgreSQL, SMTP, or an SMS provider. SQLite and the on-page MFA code are development conveniences;
-do not use this configuration for patient data or a pilot deployment.
+PostgreSQL, SMTP, or an SMS provider. SQLite and the development mail file are development
+conveniences; do not use this configuration for patient data or a pilot deployment.
 
 From the repository root, run the following block in one shell with Python 3.11 or 3.12:
 
