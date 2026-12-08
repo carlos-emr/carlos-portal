@@ -28,6 +28,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 MAX_SEALED = 20 * 1024 * 1024
 MAX_OUTER = 4096
 MAX_UPLOAD = MAX_SEALED + MAX_OUTER + 16
+# How long a sealed copy may wait for its device (the hold-length design, stage 2). Every copy is
+# at most MAX_HOLD_SECONDS (90 days), the longest any myCarlos build takes. A device is held to
+# what its own listings say (`hold=`), and FALLBACK_HOLD_SECONDS (7 days) until it says anything:
+# the bound every myCarlos build before the hold enforces.
+DAY_SECONDS = 24 * 60 * 60
+FALLBACK_HOLD_SECONDS = 7 * DAY_SECONDS
+MAX_HOLD_SECONDS = 90 * DAY_SECONDS
 SUITE = {"kem_id": 32, "kdf_id": 1, "aead_id": 3}
 OUTER_FIELDS = frozenset(
     {
@@ -148,7 +155,7 @@ def validate_outer(value: dict) -> None:
         or not valid_hash(value.get("ciphertext_sha256"))
         or not integer(value.get("created_at"))
         or not integer(value.get("expires_at"))
-        or not 0 < value["expires_at"] - value["created_at"] <= 604800
+        or not 0 < value["expires_at"] - value["created_at"] <= MAX_HOLD_SECONDS
     ):
         raise MailboxRefusal("invalid_delivery")
 

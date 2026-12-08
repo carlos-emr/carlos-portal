@@ -427,6 +427,12 @@ class Settings(BaseSettings):
     mycarlos_mailbox_device_downloads_per_minute: int = Field(default=60, ge=1)
     mycarlos_mailbox_device_receipts_per_minute: int = Field(default=120, ge=1)
     mycarlos_mailbox_clinic_sync_pages_per_minute: int = Field(default=120, ge=1)
+    # The clinic's hold (the hold-length design, stage 2): how long a sealed copy may wait for a
+    # device that says it takes that long. A device that says less, or nothing (7 days), is held
+    # to its own. Until the module settings are stored, this env setting is the clinic's.
+    # The floor is 7 days until stage 3 ships: today's CARLOS seals every copy for 7 days, so a
+    # shorter hold would refuse them all. Stage 3 (CARLOS writes the hold per device) lowers it.
+    mycarlos_mailbox_hold_days: int = Field(default=30, ge=7, le=90)
     public_base_url: str | None = Field(default=None, max_length=2048)
     # Linked from every page footer as the "Source code" offer AGPL-3.0 section 13 requires. Never
     # optional: the offer must be present on every page, so a blank value fails startup.
