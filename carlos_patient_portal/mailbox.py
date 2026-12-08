@@ -879,9 +879,9 @@ def summarize_mailbox_backlog(session: Session, *, now: int) -> MailboxBacklog:
     - unacked_events: events CARLOS has not collected yet (above each clinic's `acked_through`),
       and the oldest one's time.
     Three aggregate queries over indexed columns (`status`, and the unique
-    `(clinic_id, sequence)`). The waiting copies are bounded by their 7-day life and the expired
-    ones by the terminal-copy retention, so neither count grows without limit; measured at about
-    60 ms in all on SQLite with 100,000 copies and 100,000 events (see PR #171).
+    `(clinic_id, sequence)`). The waiting copies are bounded by their life (90 days at most) and
+    the expired ones by the terminal-copy retention, so neither count grows without limit; measured
+    at about 60 ms in all on SQLite with 100,000 copies and 100,000 events (see PR #171).
     """
     # One pass over the waiting copies (the status index), not one query per figure: a range on
     # `expires_at` alone would also walk every terminal copy still kept as a tombstone.

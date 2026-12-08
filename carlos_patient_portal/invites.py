@@ -52,6 +52,7 @@ from carlos_patient_portal.models import (
     OUTBOX_NONCE_LENGTH,
     PatientPortalAccount,
     PatientPortalInvite,
+    PatientPortalSignupRequest,
     utc_now,
 )
 
@@ -107,6 +108,42 @@ def create_invite_token() -> str:
 
 def create_proof_salt() -> str:
     return token_urlsafe(PROOF_SALT_BYTES)
+
+
+def wipe_identity_proof(invite: PatientPortalInvite) -> None:
+    """Forget the invite's identity proof: its three hashes, salt and hash version, all at once.
+
+    Each hash is one HMAC of a short value under a per-invite salt, so whoever holds the database
+    and the proof secret can recover a date of birth at once and a health card number in minutes.
+    A proof is therefore kept only while it can still be checked: once the invite is revoked or
+    superseded, or accepted with no sign-up result still to be checked against it, the caller
+    wipes it in the same transaction as that change. The five columns go together, as
+    `ck_patient_portal_invites_proof_fields_complete` requires.
+    """
+    invite.proof_email_hash = None
+    invite.proof_date_of_birth_hash = None
+    invite.proof_health_card_hash = None
+    invite.proof_salt = None
+    invite.proof_hash_version = None
+
+
+def open_signup_request_needs_proof(session: Session, invite: PatientPortalInvite) -> bool:
+    """Whether a sign-up request still waiting for its result was given this invite.
+
+    `record_signup_result` accepts a match on an accepted invite only after checking that the
+    invite's proof is exactly what the patient typed on the request. A patient can activate before
+    CARLOS reports that result, so an accepted invite keeps its proof until the result is recorded
+    (which wipes it) or the request is purged (after which transient cleanup wipes it).
+    """
+    return (
+        session.scalar(
+            select(PatientPortalSignupRequest.id).where(
+                PatientPortalSignupRequest.prepared_invite_id == invite.id,
+                PatientPortalSignupRequest.result.is_(None),
+            )
+        )
+        is not None
+    )
 
 
 def normalize_clinic_id(clinic_id: str) -> str:
@@ -272,6 +309,7 @@ def revoke_pending_invites_for_patient(
         invite.revoked_at = now
         invite.revoked_by = actor
         invite.revoked_by_id = normalized_actor_id
+        wipe_identity_proof(invite)
         invite.updated_at = now
         record_audit_event(
             session,
@@ -649,6 +687,7 @@ def _release_preparation_slot(
     blocking.encrypted_invite_token = None
     blocking.invite_token_nonce = None
     blocking.invite_token_key_id = None
+    wipe_identity_proof(blocking)
     blocking.updated_at = now
     session.flush()
     record_audit_event(
@@ -1008,6 +1047,8 @@ def activate_prepared_invite(
             now = utc_now()
             if old_invite is not None:
                 old_invite.status = INVITE_STATUS_SUPERSEDED
+                # The replacement was prepared with its own copy of the proof.
+                wipe_identity_proof(old_invite)
                 old_invite.updated_at = now
                 session.flush()
             invite.status = INVITE_STATUS_PENDING
@@ -1084,7 +1125,16 @@ def resend_invite(
     normalized_actor_id = normalize_staff_actor_id(actor_id, normalized_actor)
     invite_token = create_invite_token()
     now = utc_now()
+    # The replacement carries the proof forward; the superseded original keeps none of it.
+    carried_proof = {
+        "proof_email_hash": invite.proof_email_hash,
+        "proof_date_of_birth_hash": invite.proof_date_of_birth_hash,
+        "proof_health_card_hash": invite.proof_health_card_hash,
+        "proof_salt": invite.proof_salt,
+        "proof_hash_version": invite.proof_hash_version,
+    }
     invite.status = INVITE_STATUS_SUPERSEDED
+    wipe_identity_proof(invite)
     invite.updated_at = now
     session.flush()
     replacement = PatientPortalInvite(
@@ -1101,11 +1151,7 @@ def resend_invite(
         last_sent_by=normalized_actor,
         last_sent_by_id=normalized_actor_id,
         expires_at=now + DEFAULT_INVITE_TTL,
-        proof_email_hash=invite.proof_email_hash,
-        proof_date_of_birth_hash=invite.proof_date_of_birth_hash,
-        proof_health_card_hash=invite.proof_health_card_hash,
-        proof_salt=invite.proof_salt,
-        proof_hash_version=invite.proof_hash_version,
+        **carried_proof,
         supersedes_invite_id=invite.id,
     )
     session.add(replacement)
@@ -1152,6 +1198,8 @@ def revoke_invite(
         invite.encrypted_invite_token = None
         invite.invite_token_nonce = None
         invite.invite_token_key_id = None
+        # Nor the identity proof: a revoked invite is never checked against it again.
+        wipe_identity_proof(invite)
         invite.updated_at = now
         session.flush()
         record_audit_event(

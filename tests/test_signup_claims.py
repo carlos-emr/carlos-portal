@@ -668,6 +668,15 @@ PREPARED_COLUMNS = {
     "invite_token_nonce": b"n" * 12,
     "invite_token_key_id": "primary",
 }
+WIPED_PROOF: dict[str, object] = dict.fromkeys(
+    (
+        "proof_email_hash",
+        "proof_date_of_birth_hash",
+        "proof_health_card_hash",
+        "proof_salt",
+        "proof_hash_version",
+    )
+)
 
 
 @pytest.mark.parametrize(
@@ -677,8 +686,9 @@ PREPARED_COLUMNS = {
         ("accepted", {"accepted_at": "now", "accepted_account_id": "account"}, True),
         ("pending", {"created_at": "ago", "expires_at": "past"}, False),
         ("prepared", PREPARED_COLUMNS, False),
-        ("revoked", {"revoked_at": "now", "revoked_by": "FAKE Staff"}, False),
-        ("superseded", {}, False),
+        # Revoking or superseding wipes the proof (ck_pp_invites_proof_wiped_when_retired).
+        ("revoked", {"revoked_at": "now", "revoked_by": "FAKE Staff", **WIPED_PROOF}, False),
+        ("superseded", WIPED_PROOF, False),
     ],
 )
 def test_a_match_must_name_an_invite_that_can_still_stand_for_the_answer(
