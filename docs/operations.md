@@ -1,6 +1,77 @@
 # Pilot operations
 
-Moved from the README unchanged; see [the documentation index](index.md).
+How a running portal is operated, in short. "Pilot Operations" below was moved from the README
+unchanged. See [the documentation index](index.md) for the rest. Installing and releasing are in
+[the production deployment guide](../deploy/README.md); the record to complete before real patient
+data is [the real-data readiness record](../deploy/REAL_DATA_READINESS.md); the Apple push key has
+[its own guide](apns-key-operations.md).
+
+## The rules in short
+
+**The processes.** One image runs every portal process:
+
+| process | runs | what it does |
+|---|---|---|
+| web (FastAPI) | always | Patient pages, APIs, FHIR and CARLOS's internal routes. With myCarlos delivery and mailbox on, it also runs the mailbox worker and the availability-notice dispatch inside the same process. |
+| `carlos-patient-portal-outbox-worker` | always, beside the web process | Sends queued email with retry-safe leases. It gets its own environment file, without the web process's identity, audit, internal-API, SMS or unlock-secret credentials. `--once` drains and exits. |
+| `carlos-patient-portal-migrate` | once per release | Alembic migrations, as the schema-owner role. |
+| `carlos-patient-portal-maintenance` | on a schedule | `cleanup-transient-auth` (at least daily), `export-audit` (to the clinic's append-only sink), `prune-audit` (only under the clinic's retention policy, as the separate maintenance role), `rotate-unlock-secrets` (during a key rotation), `outbox-status` (queued deliveries by kind and status), `benchmark-password-hashing` (when sizing a host). `backup-sqlite` and `restore-sqlite` are for development only. |
+| `carlos-patient-portal-preflight` | before real data, and on every deploy | Fail-closed checks of the live configuration and database: production policy, PostgreSQL over TLS, a current schema, and exact roles and grants. One JSON verdict and an exit code. |
+| `carlos-patient-portal-deployment-probe` | by the deploy wrapper | Secret-free checksums and database identities, so the wrapper can prove every credential points at the same database before it changes anything. |
+
+`scripts/production-deploy` checks the probes, then runs migrate, the grants and preflight, and
+only then starts web and outbox. Schedule the maintenance commands with the host's audited scheduler and
+alert on their exit status. A missed `cleanup-transient-auth` keeps sign-in material and offered
+appointment times longer than documented.
+
+**Health.**
+
+- `GET /health` is open and only says the process answers.
+- `GET /internal/health/db`, `GET /internal/readiness` and `GET /internal/metrics` need
+  `Authorization: Bearer <PATIENT_PORTAL_INTERNAL_HEALTH_TOKEN>`; a wrong or missing token gets
+  the same 404 as an unknown path. The token must be set outside development.
+- Readiness answers 503 when the database is unreachable, when the schema is not at the packaged
+  head, and in maintenance mode. Its body also carries the sign-up requests waiting for CARLOS
+  and, with the myCarlos mailbox on, the mailbox counts (copies waiting for patients, events
+  waiting for CARLOS) that the sending alerts read. Counts only, never patient data.
+- Metrics are each worker's in-memory request and failure counts and durations.
+
+**Rotating keys.** Each secret rotates differently; the details are in "Pilot Operations" below
+and in [configuration](configuration.md).
+
+- **Outbox keyring** (`PATIENT_PORTAL_OUTBOX_ENCRYPTION_KEYRING`, `_ACTIVE_KEY_ID`): add the new
+  key, keep the old one until no queued row, prepared invite or sign-up request still uses it, and
+  restart web and outbox with the same keyring. Replacing the single
+  `PATIENT_PORTAL_OUTBOX_ENCRYPTION_SECRET` instead leaves every message already queued
+  unreadable.
+- **Unlock secrets** (`PATIENT_PORTAL_UNLOCK_SECRET_ENCRYPTION_KEYRING`, `_ACTIVE_KEY_ID`): add the
+  new key, run `rotate-unlock-secrets` until it reports zero, check reads and a backup, then retire
+  the old key. Removing a key that records still use makes those passwords unreadable.
+- **CARLOS staff and job keys** (`..._STAFF_ASSERTION_PUBLIC_KEYRING`,
+  `..._JOB_ASSERTION_PUBLIC_KEYRING`): add the new `kid`, move CARLOS to it, then remove the old
+  `kid` once nothing signed with it is still live. Swapping in place refuses every call until
+  CARLOS has the new key. For a leaked key, remove it at once and accept that pause. Never reuse a
+  `kid`.
+- **`PATIENT_PORTAL_INTERNAL_API_TOKEN`**: set the new value with the old one in `_PREVIOUS`, cut
+  CARLOS over, then clear `_PREVIOUS`. Left set, both tokens keep working.
+- **Session, identity-proof and audit-hash secrets** have no keyring. Rotating the session secret
+  signs every patient out and voids pending codes and links. Rotating the identity-proof secret voids
+  pending invitations. Rotating the audit-hash secret breaks correlation of earlier audit rows and
+  restarts the sign-up counts.
+
+**Backups.** PostgreSQL is backed up by the platform: managed snapshots, point-in-time recovery, or
+`pg_dump`/`pg_restore`. Before a pilot, run and record a restore drill, and record that the data
+volume, snapshots, backups and their transport are encrypted. Take or check a snapshot before every
+deploy; database downgrades are never automatic.
+
+**Maintenance mode** (`PATIENT_PORTAL_MAINTENANCE_MODE=true`). Every request gets 503 with
+`Retry-After` (`PATIENT_PORTAL_MAINTENANCE_RETRY_AFTER_SECONDS`): a notice page for a browser, a
+FHIR `OperationOutcome` for FHIR, JSON otherwise. CARLOS's internal calls get 503 as well. Still
+answering:
+- `/health`, and the token-protected database health, readiness (which itself answers 503,
+  `"status": "maintenance"`) and metrics;
+- the notice page's own stylesheet, script and logo;
+- language selection (`GET /locale/...`).
 
 ## Pilot Operations
 
