@@ -672,6 +672,16 @@
       "name": "padded base64url",
       "payload_b64url": "eyJhdCI6MTc5MjQ1MTQwMCwiY2hhaW5faGVhZCI6IjkwNGYzMzc2ZWNlZGU3MmE5YzExZWU0NWQ5YzYxY2JhYjFlOGExMzZhZjNmMjQ3M2IzY2FhMzM2N2RiNGQ1YTQiLCJjbGluaWNfaWQiOiJjbGluaWMtRkFLRTAwMDEiLCJkZXZpY2Vfa2V5X2lkIjoiRkFLRWRldmljZWtleWlkRkFLRWRldmljZWtleWlkRkFLRWRldmljZWtleWlkMCIsImtpZCI6IkZBS0VjbGluaWNraWRGQUtFY2xpbmlja2lkRkFLRWNsaW5pY2tpZEZBS0VjbDAiLCJtZXNzYWdlX2lkIjoiNWIwZjZmMGEtMWMzZC00ZThhLTlhNDEtMGQxZTJmM2E0YjVjIiwicmVhc29uIjpudWxsLCJyZWNpcGllbnRfaWQiOiJyY3AtRkFLRTAwMDFhYWFhYWFhYWFhYWEiLCJyZWYiOiJBYkNkRWZHaElqS2xNbk9wUXJTdFV2Iiwic3RhdGUiOiJjb2xsZWN0ZWQiLCJ0eXAiOiJteWNhcmxvcy1zZW5kLWFjayIsInYiOjF9=",
       "expect": "not_base64url"
+    },
+    {
+      "name": "non-zero unused bits in the last character",
+      "payload_b64url": "eyJ2IjoxfR",
+      "expect": "not_base64url"
+    },
+    {
+      "name": "a length that leaves one character over",
+      "payload_b64url": "eyJ2IjoxfQAAA",
+      "expect": "not_base64url"
     }
   ],
   "request_cases": [
@@ -7082,11 +7092,12 @@
     "interrupted_send": "the content key lives only in memory: a restart, a lock or a crash ends the send. The app cancels what the portal holds and the patient sends again as a NEW message_id, so a nonce is never used twice under one key"
   },
   "check_order": [
-    "1 signature over frame(domain, payload) verifies (the compact form is split at the one '.')",
-    "2 payload is unpadded base64url, valid UTF-8 JSON with no float, NaN, Infinity, lone surrogate or integer outside 0..2^53-1 (not_json, bad_number)",
-    "3 canonical(parse(payload)) == payload byte for byte (not_canonical)",
-    "4 v is exactly the integer 1 (unsupported_version), before any other field is read",
-    "5 exactly the listed fields, then the field rules (unknown_or_missing_field, ...)"
+    "1 the compact form splits at its one '.' and each half is unpadded, canonical base64url (re-encoding the decoded bytes gives the same text) (not_base64url); nothing is parsed yet",
+    "2 the signature verifies over frame(domain, the decoded payload bytes)",
+    "3 the payload is valid UTF-8 JSON with no float, NaN, Infinity, lone surrogate, integer outside 0..2^53-1 (not_json, bad_number)",
+    "4 canonical(parse(payload)) == payload byte for byte (not_canonical)",
+    "5 v is exactly the integer 1 (unsupported_version), before any other field is read",
+    "6 exactly the listed fields, then the field rules (unknown_or_missing_field, ...)"
   ],
   "routes": [
     [

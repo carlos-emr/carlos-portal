@@ -250,7 +250,9 @@ revocation channel** for a device that has not seen a revocation.
   and the controls below U+0020 (short forms `\b \t \n \f \r`, else lower-case `\u00xx`). **Implementers:
   use a real RFC 8785 serialiser.** In Java that is not Gson, whose HTML-safe escaping (`<`, `>`, `&`, `'`
   as `\u003c` ...) is NOT canonical and breaks every signature.
-- **What is signed, exactly.** The compact form is `b64url(payload).b64url(signature)`, unpadded. The
+- **What is signed, exactly.** The compact form is `b64url(payload).b64url(signature)`, unpadded. (Every
+  base64url value in this contract, here and in `sealed_key` and `public_key`, is unpadded and canonical,
+  as in the check order below.) The
   **signature covers `frame(domain, payload)`**, where `payload` is the canonical bytes and `domain` is
   one of these, each ending the object's own purpose (the device key also signs request assertions and
   the clinic key also signs delivery manifests, so a signature made for one purpose can never be
@@ -258,13 +260,18 @@ revocation channel** for a device that has not seen a revocation.
   `"mycarlos-send/1 envelope-signature"`, `"... ack-signature"`, `"... recall-signature"`,
   `"... inbox-key-signature"`, `"... request-signature"`. Never the base64 text, never the payload alone. The fixture gives each
   signing input as bytes.
-- **Check order, for every signed or sealed object:** (1) the signature over `frame(domain, payload)`;
-  (2) the payload is unpadded base64url, valid UTF-8 JSON under the I-JSON rules above; (3)
-  `canonical(parse(payload)) == payload` (`not_canonical`); (4) `v` is exactly 1 (`unsupported_version`),
-  before any other field is read; (5) exactly the listed fields, then the field rules.
-- **One byte string per object.** Before verifying or hashing anything, a verifier decodes the payload
-  and requires `canonical(parse(bytes)) == bytes`. A payload with unsorted keys, spaces, a key twice or
-  a trailing line feed is refused (`not_canonical`).
+- **Check order, for every signed or sealed object:** (1) split the compact form at its one `.`; each
+  half must be **unpadded, canonical base64url** (re-encoding the decoded bytes gives the same text, so
+  the unused bits of the last character are zero), else `not_base64url`; nothing is parsed yet; (2) the
+  signature over `frame(domain, payload)`, where `payload` is the decoded bytes; (3) the payload is valid
+  UTF-8 JSON under the I-JSON rules above; (4) `canonical(parse(payload)) == payload` (`not_canonical`);
+  (5) `v` is exactly 1 (`unsupported_version`), before any other field is read; (6) exactly the listed
+  fields, then the field rules. Only base64url decoding comes before the signature: no JSON is parsed
+  from bytes that have not verified.
+- **One byte string per object.** After the signature and before any field is read, a verifier requires
+  `canonical(parse(bytes)) == bytes`. A payload with unsorted keys, spaces, a key twice or a trailing
+  line feed is refused (`not_canonical`), and so is base64url text that is not the canonical encoding of
+  its bytes (`not_base64url`): an object has exactly one byte string and exactly one text.
 - **Text rules** (the body and every name): NFC; no control character except a line feed in a body (so
   no C0 or C1, no U+2028 or U+2029), no format character (zero-width, byte order mark, left-to-right and
   right-to-left marks, bidirectional embeddings, overrides and isolates), no private-use or surrogate code point (**unassigned code points are allowed**, so the answer does not

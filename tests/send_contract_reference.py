@@ -237,18 +237,28 @@ def _i_json_problem(value):
     return None
 
 
-def check_compact_payload(payload_b64):
-    """What a verifier does with the first half of `b64url(payload).b64url(signature)` BEFORE it
-    verifies anything: unpadded base64url, JSON, and the payload must already be its own canonical
-    form (`canonical(parse(bytes)) == bytes`), so there is one byte string per object and a verifier
-    never signs-over or hashes bytes it did not itself reproduce. Returns (object, None) or
-    (None, reason)."""
-    if not isinstance(payload_b64, str) or not B64URL.match(payload_b64):
-        return None, "not_base64url"
+def b64url_decode(text):
+    """Step 1 of the check order for one half of the compact form: unpadded AND canonical base64url.
+    Canonical means re-encoding the decoded bytes gives the same text, so the unused low bits of the
+    last character are zero; otherwise two texts would carry the same bytes, and anything compared
+    or hashed as text (a request_hash over a body, a stored acknowledgement re-issued byte for byte,
+    a manifest copied unchanged) would have more than one form. Returns the bytes, or None."""
+    if not isinstance(text, str) or not B64URL.match(text) or len(text) % 4 == 1:
+        return None
     try:
-        raw = base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4))
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
     except ValueError:
-        return None, "not_base64url"
+        return None
+    return raw if b64u(raw) == text else None
+
+
+def check_payload_bytes(raw):
+    """Steps 3 and 4 of the check order, run on the decoded payload only AFTER the signature over
+    `frame(domain, raw)` has verified (step 2; the implementations' own tests do that with FAKE
+    keys): I-JSON, and the payload must already be its own canonical form
+    (`canonical(parse(bytes)) == bytes`), so there is one byte string per object and no field is
+    read from bytes the verifier did not itself reproduce. Returns (object, None) or
+    (None, reason)."""
     try:
         value = json.loads(
             raw.decode("utf-8"), parse_float=_refuse_number, parse_constant=_refuse_number
@@ -261,6 +271,17 @@ def check_compact_payload(payload_b64):
     if canonical(value) != raw:
         return None, "not_canonical"
     return value, None
+
+
+def check_compact_payload(payload_b64):
+    """The bytes-level steps for the first half of `b64url(payload).b64url(signature)`, for the
+    fixture's cases: step 1 (`b64url_decode`), then steps 3 and 4 (`check_payload_bytes`). A real
+    verifier checks the signature (step 2) between them, over the decoded bytes, and reads no field
+    before step 4 has passed. Returns (object, None) or (None, reason)."""
+    raw = b64url_decode(payload_b64)
+    if raw is None:
+        return None, "not_base64url"
+    return check_payload_bytes(raw)
 
 
 # --- the hash chain -----------------------------------------------------------------------------
@@ -708,12 +729,8 @@ def check_text(text, *, name=False):
 
 
 def b64url_decoded_size(text):
-    if not isinstance(text, str) or not B64URL.match(text):
-        return None
-    try:
-        return len(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-    except ValueError:
-        return None
+    raw = b64url_decode(text)
+    return None if raw is None else len(raw)
 
 
 def check_times(created_at, expires_at, now):
@@ -1032,7 +1049,7 @@ def check_inbox_key(obj, now, *, link_clinic_id=CLINIC_ID, known=None):
             return "bad_id"
     if b64url_decoded_size(obj["public_key"]) != 32:
         return "bad_public_key"
-    raw = base64.urlsafe_b64decode(obj["public_key"] + "=")
+    raw = b64url_decode(obj["public_key"])
     if obj["kid"] != inbox_key_kid(raw):
         return "kid_mismatch"
     if obj["clinic_id"] != link_clinic_id:
@@ -1436,12 +1453,14 @@ RULES = {
 # What every verifier does, in this order, to every signed or sealed object. Refusing early on the
 # bytes means a later field check never runs on something that was not the signed object.
 CHECK_ORDER = [
-    "1 signature over frame(domain, payload) verifies (the compact form is split at the one '.')",
-    "2 payload is unpadded base64url, valid UTF-8 JSON with no float, NaN, Infinity, lone "
-    "surrogate or integer outside 0..2^53-1 (not_json, bad_number)",
-    "3 canonical(parse(payload)) == payload byte for byte (not_canonical)",
-    "4 v is exactly the integer 1 (unsupported_version), before any other field is read",
-    "5 exactly the listed fields, then the field rules (unknown_or_missing_field, ...)",
+    "1 the compact form splits at its one '.' and each half is unpadded, canonical base64url "
+    "(re-encoding the decoded bytes gives the same text) (not_base64url); nothing is parsed yet",
+    "2 the signature verifies over frame(domain, the decoded payload bytes)",
+    "3 the payload is valid UTF-8 JSON with no float, NaN, Infinity, lone surrogate, integer "
+    "outside 0..2^53-1 (not_json, bad_number)",
+    "4 canonical(parse(payload)) == payload byte for byte (not_canonical)",
+    "5 v is exactly the integer 1 (unsupported_version), before any other field is read",
+    "6 exactly the listed fields, then the field rules (unknown_or_missing_field, ...)",
 ]
 
 ROUTES = [
@@ -2200,6 +2219,21 @@ def build():
             "expect": check_compact_payload(b64u(canonical_ack) + "=")[1] or "accept",
         }
     )
+    # `{"v":1}` is "eyJ2IjoxfQ": its last character carries 2 bits and 4 unused ones. "R" sets an
+    # unused bit: a lenient decoder gives the same canonical bytes, but the text is not canonical.
+    short = b64u(b'{"v":1}')
+    assert short == "eyJ2IjoxfQ"
+    for name, text in [
+        ("non-zero unused bits in the last character", short[:-1] + "R"),
+        ("a length that leaves one character over", short + "AAA"),  # 13 = 4n+1 characters
+    ]:
+        compact_cases.append(
+            {
+                "name": name,
+                "payload_b64url": text,
+                "expect": check_compact_payload(text)[1] or "accept",
+            }
+        )
 
     # --- acknowledgement cases.
     ack_cases = []

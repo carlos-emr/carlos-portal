@@ -371,7 +371,18 @@ def test_canonical_bytes_are_i_json_and_the_text_unassigned_rule_is_stated():
         assert line in DOC, line
     for step in FIXTURE["check_order"]:
         assert step
-    assert [step[0] for step in FIXTURE["check_order"]] == ["1", "2", "3", "4", "5"]
+    assert [step[0] for step in FIXTURE["check_order"]] == ["1", "2", "3", "4", "5", "6"]
+    # Only decoding comes before the signature; no JSON is parsed from unverified bytes.
+    assert "signature" in FIXTURE["check_order"][1] and "JSON" in FIXTURE["check_order"][2]
+    assert "Before verifying or hashing anything" not in DOC
+    # Canonical base64url: one text per byte string.
+    by_name = {case["name"]: case for case in FIXTURE["compact_cases"]}
+    for name in (
+        "non-zero unused bits in the last character",
+        "a length that leaves one character over",
+        "padded base64url",
+    ):
+        assert by_name[name]["expect"] == "not_base64url", name
 
 
 # --- the request-only window (upload requests) ---------------------------------------------------
