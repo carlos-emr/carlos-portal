@@ -379,7 +379,8 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     script = ScriptDirectory.from_config(config)
     (head,) = script.get_heads()
     # 0028 (payment requests) follows 0027 on the one line, then 0029 and 0030 (the sign-up
-    # invite), then 0037 (the mailbox hold length); this test is about 0027 itself.
+    # invite), 0036 (spent invite proofs), then 0037 (the mailbox hold length); this test is about
+    # 0027 itself.
     assert head == "0037_mycarlos_hold_length"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None

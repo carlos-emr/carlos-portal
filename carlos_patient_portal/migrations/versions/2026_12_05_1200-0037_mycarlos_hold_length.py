@@ -25,7 +25,7 @@ drops the column. Numbered 0037 after the open 0031-0036 (#188, #198, the module
 invite-proof wipe); the down revision is a placeholder, re-pointed to the line's head at merge.
 
 Revision ID: 0037_mycarlos_hold_length
-Revises: 0030_signup_invite_unique
+Revises: 0036_wipe_spent_invite_proofs
 Create Date: 2026-12-05 12:00:00+00:00
 """
 
@@ -36,7 +36,7 @@ from alembic import op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
     "revision": "0037_mycarlos_hold_length",
-    "down_revision": "0030_signup_invite_unique",
+    "down_revision": "0036_wipe_spent_invite_proofs",
     "branch_labels": None,
     "depends_on": None,
 }

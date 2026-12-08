@@ -30,7 +30,7 @@ from tests.support import alembic_config_for_tests
 from tests.test_mailbox_hold_length import migrate
 from tests.test_mycarlos_mailbox_http import NOW, build_http_mailbox
 
-BEFORE_0037 = "0030_signup_invite_unique"
+BEFORE_0037 = "0036_wipe_spent_invite_proofs"
 
 
 def schema_and_version(path) -> tuple[list[tuple[str, str, str]], list[str]]:
