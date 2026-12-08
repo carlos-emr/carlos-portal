@@ -303,13 +303,18 @@ def remove_device(
     device_key_id: str,
     removed_by: str,
     now: datetime | None = None,
-    mailbox_enabled: bool = False,
 ) -> tuple[PatientPortalMyCarlosDevice, bool] | None:
     """Remove one of the account's devices. Returns the device and whether this call removed it.
 
     None when the account has no such device, including one linked to another account, so a
     caller cannot tell whether a key ID exists elsewhere. Removing a removed device changes
-    nothing. Deleting the device's waiting copies arrives with the mailbox (milestone M4).
+    nothing.
+
+    The clinic is told in the same transaction: one `device_removed` event in its delivery feed,
+    and the device's waiting copies terminated as removed. That happens whether or not the
+    mailbox routes are on (stop-sending design, G4): with them off the event waits in the feed
+    for CARLOS, where before the clinic was told only if a waiting copy later reached the expiry
+    sweep. An account with no recipient ID was never given to CARLOS, so there is nothing to tell.
     """
     account = session.scalar(
         select(PatientPortalAccount)
@@ -332,12 +337,19 @@ def remove_device(
         return None
     if device.status != MYCARLOS_DEVICE_STATUS_ACTIVE:
         return device, False
-    if mailbox_enabled:
-        from carlos_patient_portal.mailbox import mailbox_lock, remove_waiting
+    from carlos_patient_portal.mailbox import mailbox_lock, remove_waiting
+    from carlos_patient_portal.mailbox_codec import MailboxRefusal
 
+    try:
+        # Refuses before writing anything, so the transaction is still clean when it does.
         m = mailbox_lock(
             session, account_id=account_id, device_key_id=device_key_id, clinic_id=account.clinic_id
         )
+    except MailboxRefusal:
+        # The device is active and the account is this clinic's: only a missing recipient ID
+        # is left, so no feed or copy can name the device.
+        m = None
+    if m is not None:
         instant = utc_now() if now is None else now
         remove_waiting(session, m, now=int(instant.timestamp()))
     device.status = MYCARLOS_DEVICE_STATUS_REMOVED
