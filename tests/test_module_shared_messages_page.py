@@ -99,7 +99,8 @@ def test_a_billing_only_portal_shows_the_payment_and_never_a_booking_prompt() ->
     assert listing.status_code == 200
     assert PAYMENT_TITLE in listing.text
     assert PROMPT_TITLE not in listing.text
-    assert '<a class="secondary-action" href="/portal/messages">' in opened.text
+    # The opened payment's back link (an absolute URL from `url_for`) leads to the list.
+    assert re.search(r'<a class="secondary-action" href="[^"]*/portal/messages">', opened.text)
     assert 'id="tile-messages-title"' in dashboard.text
     assert patient.get(f"/portal/messages/{prompt_id}").status_code == 404
 

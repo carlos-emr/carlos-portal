@@ -229,7 +229,10 @@ def test_the_switches_are_read_once_per_request(gate_app):
 
 
 def test_a_cached_answer_is_kept_on_the_scope(gate_app):
-    gate_app.state.module_switch_reader = off(PortalModule.CLINIC_MESSAGES)
+    # The messages list serves payment requests too: both off take it off.
+    gate_app.state.module_switch_reader = off(
+        PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS
+    )
     try:
         route = next(
             r for r in gate_app.router.routes if route_key(r) == "routes.portal:portal_messages"
