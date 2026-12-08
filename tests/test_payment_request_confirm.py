@@ -308,7 +308,7 @@ def test_a_confirm_for_an_invoice_another_confirmed_request_holds_is_a_conflict(
     # the second is planted here. Once one is confirmed, confirming the other would show the patient
     # a second request for the invoice, which the partial unique index refuses: both routes answer
     # 409, not 500, and the second request stays unseen, unconfirmed and unaudited.
-    app = payment_app()
+    app = payment_app(internal_job_assertion_public_keyring=TEST_JOB_ASSERTION_PUBLIC_KEYRING)
     client = TestClient(app)
     activate_seeded_patient_account(app, client)
     references = CONTRACT["request"]
