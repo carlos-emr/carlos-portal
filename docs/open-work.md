@@ -93,6 +93,5 @@ this list dates quickly.
 | #187 | Stacked on #103, no code: revises `mycarlos-send/1` to the 4 Dec decisions, adding sending at any time when the clinic turns that switch on (`mycarlos_send_anytime`, off by default). |
 | #140 | Removes the development-only sign-in code and reset link from the verification and reset pages (#135), and adds the [development mail outbox](glossary.md#development-mail-outbox). |
 | #198 | Counts self sign-up requests per health card in a short-lived table instead of reading the audit trail; sign-up audit rows stop carrying the card's hash (migration 0032). |
-| #222 | myCarlos hold stage 2: the portal may hold a copy up to 90 days, each linked device up to what its build accepts, and refuses a longer upload. |
-| #223 | Stacked on #222: a job-only route that tells CARLOS how long a patient's linked devices take a copy, before CARLOS seals one. |
+| #223 | After #222 (hold stage 2, merged 8 Dec): a job-only route that tells CARLOS how long a patient's linked devices take a copy, before CARLOS seals one. |
 | #226 | Fixes for review findings left open on four merged pull requests (#157, #189, #218, #225), one commit each. |

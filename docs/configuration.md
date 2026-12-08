@@ -609,6 +609,7 @@ feature or credential is absent until it is given.
 | `PATIENT_PORTAL_MYCARLOS_MAILBOX_DEVICE_LISTS_PER_MINUTE` | `int` | `60` | 1– | Mailbox rate: listings per minute per device. |
 | `PATIENT_PORTAL_MYCARLOS_MAILBOX_DEVICE_RECEIPTS_PER_MINUTE` | `int` | `120` | 1– | Mailbox rate: receipts per minute per device. |
 | `PATIENT_PORTAL_MYCARLOS_MAILBOX_ENABLED` | `bool` | `false` |  | The device mailbox (M4) and device approval (M3) have their own switches, also off by default. Their tables come from migration 0018 either way; approval also needs delivery and the mailbox on (checked in reject_unsafe_runtime_policy). |
+| `PATIENT_PORTAL_MYCARLOS_MAILBOX_HOLD_DAYS` | `int` | `30` | 7–90 | The clinic's hold: how long a sealed copy may wait for a device that says it takes that long. A device that says less, or nothing (7 days), is held to its own. The floor stays 7 days while CARLOS seals every copy for 7 days. |
 | `PATIENT_PORTAL_MYCARLOS_MAILBOX_ORDINARY_EVENT_BYTES` | `int` | `536870912` | 16384– | Mailbox limit on the bytes of ordinary feed events kept. |
 | `PATIENT_PORTAL_MYCARLOS_NOTICE_TOKEN_KEY` | `SecretStr \| None` | unset |  | The portal's own HMAC key for the opaque notice token a push carries (URL-safe base64 of at least 32 random bytes). Never leaves the portal. |
 
