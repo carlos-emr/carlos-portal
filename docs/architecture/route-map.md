@@ -4,10 +4,12 @@
   and the settings that decide whether it exists.
 - **For:** contributors and reviewers.
 - **Source of truth:** `carlos_patient_portal/main.py` and `modules.py`. `tests/test_docs_drift.py`
-  fails when these tables and the registered routes differ.
+  fails when a route's path, methods, module or handler differs from its row, when a route has no
+  row or a row no route, and when a route is listed twice. The "Registered when" table is not
+  checked.
 - **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
-Every route the portal can register, generated from the application built the way
+Every route the portal can register, as listed from the application built the way
 `tests/test_module_gate.py` builds it: development, the internal API on, and every feature switch
 on. That is the most routes the portal can ever have: 136 (131 handlers, FastAPI's four
 development documentation routes, and the `/static` mount). A real deployment registers fewer.

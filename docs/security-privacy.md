@@ -17,12 +17,15 @@ Who calls the portal and how each caller proves who it is are in the
 - A password (Argon2id; cost settings in [Configuration](configuration.md#every-setting)) and a
   second factor, an emailed or texted code. Production refuses to start with
   `PATIENT_PORTAL_REQUIRE_MFA=false`.
-- Wrong passwords lock the account automatically after 10 tries, for 15 minutes by default. A lock
-  set by staff never expires on its own.
+- Wrong passwords lock the account automatically after 10 tries, for 15 minutes by default. Staff
+  can unlock it sooner (`unlock_patient_account`), which ends its sessions and makes the patient
+  set a new password, and can turn an account off and on (`set_patient_account_access`). Nothing
+  sets a staff lock today; `auth.py` keeps one from expiring by itself in case one is added.
 - Sessions last an hour and end after 10 idle minutes by default. The server decides; the page
   warns before the limit and blanks itself when time is up.
 - The session and CSRF cookies are `HttpOnly` and `SameSite=Strict`, and `Secure` outside
-  development. Every form carries a CSRF token. The keys for session, CSRF, MFA and reset tokens
+  development. The language and appearance cookies carry no credential and are `SameSite=Lax`, so
+  they are also sent when the patient arrives from a link. Every form carries a CSRF token. The keys for session, CSRF, MFA and reset tokens
   are derived from `PATIENT_PORTAL_SESSION_SECRET`, one per purpose (`token_keys.py`).
 - Changing the password, the MFA method or a contact address needs the current password. A
   password change ends every session and gives the browser that made it a fresh one. A new email

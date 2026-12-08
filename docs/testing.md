@@ -33,8 +33,8 @@ local commands are in [AGENTS.md](../AGENTS.md#commands).
 
 | List | Test that fails when it drifts |
 |---|---|
-| [Every setting](configuration.md#every-setting) | `tests/test_docs_drift.py`: every field of `Settings`, `OutboxSettings` and `MigrationDatabaseSettings` has a row, and every row is still a setting. |
-| The [route map](architecture/route-map.md) tables | `tests/test_docs_drift.py`: every route the fullest app registers has a row with the same methods, and every row is still a route. |
+| [Every setting](configuration.md#every-setting) (names only) | `tests/test_docs_drift.py`: every field of `Settings`, `OutboxSettings` and `MigrationDatabaseSettings` has a row, and every row is still a setting. The type, default and range columns are not checked. |
+| The [route map](architecture/route-map.md) route tables | `tests/test_docs_drift.py`: every route the fullest app registers has exactly one row with the same methods, portal module and handler, and every row is still a route. |
 | `ROUTE_MODULES` in `modules.py` | `tests/test_module_gate.py`: every route has an entry, by handler, naming its [portal module](glossary.md#portal-module) or marking it always on, and no entry is stale. |
 | The caller of each internal route | `tests/test_internal_api.py`: every `/internal/carlos/` route declares exactly one caller policy. |
 | `tests/fixtures/delivery-contract.json` | `tests/test_delivery_contract.py`: the fixture equals what `tests/delivery_contract_reference.py` generates. |

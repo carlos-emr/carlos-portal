@@ -3,8 +3,9 @@
 - **Covers:** how settings are read, the rules for each environment, and every `PATIENT_PORTAL_`
   setting with its type, default and range.
 - **For:** operators and contributors.
-- **Source of truth:** `carlos_patient_portal/config.py`. `tests/test_docs_drift.py` fails when
-  [Every setting](#every-setting) and the settings models differ.
+- **Source of truth:** `carlos_patient_portal/config.py`. `tests/test_docs_drift.py` fails when a
+  setting is missing from [Every setting](#every-setting) or a listed one is gone; it checks the
+  names only, not the type, default or range columns.
 - **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 Settings use the `PATIENT_PORTAL_` environment prefix.
@@ -419,8 +420,9 @@ compatibility. Runbooks must identify both contacts before pilot traffic is enab
 This is every setting the portal reads, taken from the settings models in
 `carlos_patient_portal/config.py` (pydantic, prefix `PATIENT_PORTAL_`, also read from a `.env`
 file in the working directory). Names are not case-sensitive. A value that fails its type or
-range stops the process at start-up, without echoing the rejected value. The sections above
-explain the settings that need more than a line.
+range stops the process at start-up, without echoing the rejected value. The settings that need
+more than a line are explained at the start of this page, including
+[Browser locales](#browser-locales).
 
 Which process reads what:
 

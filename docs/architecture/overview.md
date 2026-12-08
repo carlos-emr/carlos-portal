@@ -15,8 +15,9 @@ is recorded in [the runtime decision](patient-portal-runtime.md).
 
 One package, `carlos_patient_portal`, provides six processes: the web process, the
 [outbox worker](../glossary.md#outbox-worker), migrations, maintenance, [preflight](../glossary.md#preflight)
-and the deployment probe. Each has its own example environment file under `deploy/`, so no process
-holds a secret it has no use for. What each runs and when is in
+and the deployment probe. Each kind of credential has its own example environment file under
+`deploy/` (web, outbox, migration, database admin and maintenance; preflight uses the web file),
+so no process holds a secret it has no use for. What each runs and when is in
 [Operations](../operations.md#portal-processes-and-when-each-runs); the settings each reads are
 in [every setting](../configuration.md#every-setting).
 

@@ -90,6 +90,7 @@ this list dates quickly.
 |---|---|
 | #27 | Every portal email carries the CARLOS clinic footer, checked against CARLOS before sending, with its revision recorded. |
 | #103 | Contract draft, no code: `mycarlos-send/1`, a patient sending a document to the clinic, only in answer to an upload request the clinic made. |
+| #187 | Stacked on #103, no code: revises `mycarlos-send/1` to the 4 Dec decisions, adding sending at any time when the clinic turns that switch on (`mycarlos_send_anytime`, off by default). |
 | #140 | Removes the development-only sign-in code and reset link from the verification and reset pages (#135), and adds the [development mail outbox](glossary.md#development-mail-outbox). |
 | #198 | Counts self sign-up requests per health card in a short-lived table instead of reading the audit trail; sign-up audit rows stop carrying the card's hash (migration 0032). |
 | #222 | myCarlos hold stage 2: the portal may hold a copy up to 90 days, each linked device up to what its build accepts, and refuses a longer upload. |
