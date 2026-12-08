@@ -1,6 +1,22 @@
 # CARLOS Patient Portal documentation
 
-Start here. Read in this order:
+## First day
+
+From a fresh clone, with Python 3.11 or 3.12:
+
+1. Run the README's [five-minute demo](../README.md#five-minute-standalone-demo) block as written.
+   It installs the hash-checked lock, migrates a disposable SQLite database to head, seeds a
+   patient and starts the portal at <http://127.0.0.1:8090/>. Sign in as that patient.
+2. Read the [architecture overview](architecture/overview.md): the processes, who calls the portal
+   and how each proves who it is.
+3. Find the area you will work on in the [route map](architecture/route-map.md), and its settings
+   in [every setting](configuration.md#every-setting).
+4. Run the tests and the linter as in [Testing](testing.md).
+5. Before adding a route, read [the module gate](architecture/module-gate.md): a route needs its
+   module entry in the same change. A new setting or route also needs its row in the two
+   references above, or `tests/test_docs_drift.py` fails.
+
+## Reading order
 
 1. [The README](../README.md): what the portal is, its status, and a five-minute demo.
 2. [Local setup](setup.md): the virtual environment, the database and its migrations, running it.
@@ -11,7 +27,7 @@ Start here. Read in this order:
    [real-data readiness record](../deploy/REAL_DATA_READINESS.md).
 6. [Security and privacy](security-privacy.md).
 
-Reference:
+## Reference
 
 - [Architecture overview](architecture/overview.md): the processes, who calls the portal, what it
   sends, and what changed since the runtime decision.
