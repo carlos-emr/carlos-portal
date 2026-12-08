@@ -1185,8 +1185,12 @@ def portal_admit(
         return "same_record"
     if state != "open":
         return "not_found"
+    # max_bytes counts the files' PLAINTEXT bytes (what staff and the patient mean by a size). The
+    # portal sees only sealed sizes, each chunk 16 bytes larger, so it allows that much on top;
+    # CARLOS checks the plaintext itself after opening (request_limit_exceeded).
     sealed_files = outer["total_size"] - outer["envelope_size"]
-    if outer["attachment_count"] > row["max_files"] or sealed_files > row["max_bytes"]:
+    allowed = row["max_bytes"] + LIMITS["aead_tag"] * outer["chunk_total"]
+    if outer["attachment_count"] > row["max_files"] or sealed_files > allowed:
         return "request_limit"
     return "created"
 
@@ -1238,11 +1242,17 @@ def portal_step(row, step, now):
             "request_ref": row["request_ref"],
             "message_id": step[1],
             "attachment_count": 1,
+            "chunk_total": 1,
             "total_size": 1_000,
             "envelope_size": 100,
         }
         answer = portal_admit(outer, row, now)
-        if answer in ("created", "same_record") and request_state_now(row, now) != "submitted":
+        # The first create takes the reservation, and a retry takes it again only after it lapsed
+        # (the request then reads as open). A retry while the reservation still holds writes
+        # nothing, so it does not refresh reserved_at: only a stored part keeps a send alive.
+        if answer == "created" or (
+            answer == "same_record" and request_state_now(row, now) == "open"
+        ):
             return answer, {**row, "state": "reserved", "reserved_by": step[1], "reserved_at": now}
         return answer, row
     if kind == "part":
@@ -1599,7 +1609,8 @@ IDEMPOTENCY = [
     ["create", "request_ref null while unsolicited_send is false", 422, "request_required"],
     [
         "create",
-        "more files, or more sealed bytes, than the live request allows",
+        "more files, or more bytes (max_bytes is plaintext: sealed file bytes over max_bytes + "
+        "16 x chunk_total), than the live request allows",
         422,
         "request_limit",
     ],
@@ -2477,6 +2488,17 @@ def build():
     )
     admission_case("a request that allows one file when the send has two", request_row(max_files=1))
     admission_case("a request that allows fewer bytes than the files", request_row(max_bytes=1000))
+    # max_bytes counts plaintext: files of exactly that size fit, one byte more does not.
+    sent = json.loads(outer_bytes)
+    plain = sent["total_size"] - sent["envelope_size"] - LIMITS["aead_tag"] * sent["chunk_total"]
+    admission_case(
+        "files of exactly max_bytes in plaintext (their sealed size is larger)",
+        request_row(max_bytes=plain),
+    )
+    admission_case(
+        "files one plaintext byte over max_bytes",
+        request_row(max_bytes=plain - 1),
+    )
     admission_case(
         "no request_ref while unsolicited_send is off",
         request_row(),
@@ -2621,6 +2643,10 @@ def build():
     sequence_case(
         "a retried create after another send took the window, then its complete",
         [("create", a), ("tick", 3601), ("create", b), ("create", a), ("complete", a)],
+    )
+    sequence_case(
+        "a retried create does not keep an idle reservation alive",
+        [("create", a), ("tick", 3000), ("create", a), ("tick", 700), ("complete", a)],
     )
     sequence_case(
         "a cancel reopens the window for a second send",

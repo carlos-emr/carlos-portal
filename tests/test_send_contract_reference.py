@@ -416,6 +416,16 @@ def test_a_closed_window_gives_one_answer_that_says_nothing_about_the_request():
         cases["a request that allows one file when the send has two"]["expect"] == "request_limit"
     )
     assert cases["no request_ref while unsolicited_send is off"]["expect"] == "request_required"
+    # max_bytes is plaintext: the files' own sizes, not their sealed sizes.
+    plain = sum(item["size"] for item in FIXTURE["end_to_end"]["envelope"]["attachments"])
+    exact = cases["files of exactly max_bytes in plaintext (their sealed size is larger)"]
+    assert exact["row"]["max_bytes"] == plain and exact["expect"] == "created"
+    over = cases["files one plaintext byte over max_bytes"]
+    assert over["row"]["max_bytes"] == plain - 1 and over["expect"] == "request_limit"
+    # A retried create writes nothing while its reservation holds, so it does not extend it.
+    sequences = {case["name"]: case for case in FIXTURE["sequence_cases"]}
+    idle = sequences["a retried create does not keep an idle reservation alive"]
+    assert [t[1] for t in idle["trace"] if t[0] != "tick"][-1] == "window_lost"
 
 
 def test_the_window_is_for_exactly_one_send_and_a_retry_is_not_a_second_window():

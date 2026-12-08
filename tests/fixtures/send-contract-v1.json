@@ -1465,6 +1465,44 @@
       "expect": "request_limit"
     },
     {
+      "name": "files of exactly max_bytes in plaintext (their sealed size is larger)",
+      "now": 1792450860,
+      "unsolicited": false,
+      "message_cancelled": false,
+      "row": {
+        "request_ref": "Rq0123456789AbCdEfGhIj",
+        "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
+        "created_at": 1792364400,
+        "expires_at": 1792969200,
+        "max_files": 3,
+        "max_bytes": 8389625,
+        "state": "open",
+        "reserved_by": null,
+        "reserved_at": null
+      },
+      "request_ref": "Rq0123456789AbCdEfGhIj",
+      "expect": "created"
+    },
+    {
+      "name": "files one plaintext byte over max_bytes",
+      "now": 1792450860,
+      "unsolicited": false,
+      "message_cancelled": false,
+      "row": {
+        "request_ref": "Rq0123456789AbCdEfGhIj",
+        "recipient_id": "rcp-FAKE0001aaaaaaaaaaaa",
+        "created_at": 1792364400,
+        "expires_at": 1792969200,
+        "max_files": 3,
+        "max_bytes": 8389624,
+        "state": "open",
+        "reserved_by": null,
+        "reserved_at": null
+      },
+      "request_ref": "Rq0123456789AbCdEfGhIj",
+      "expect": "request_limit"
+    },
+    {
       "name": "no request_ref while unsolicited_send is off",
       "now": 1792450860,
       "unsolicited": false,
@@ -2046,6 +2084,63 @@
             "5b0f6f0a-1c3d-4e8a-9a41-0d1e2f3a4b5c"
           ],
           "not_found"
+        ],
+        [
+          [
+            "complete",
+            "5b0f6f0a-1c3d-4e8a-9a41-0d1e2f3a4b5c"
+          ],
+          "window_lost"
+        ]
+      ],
+      "final_state": "reserved"
+    },
+    {
+      "name": "a retried create does not keep an idle reservation alive",
+      "steps": [
+        [
+          "create",
+          "5b0f6f0a-1c3d-4e8a-9a41-0d1e2f3a4b5c"
+        ],
+        [
+          "tick",
+          3000
+        ],
+        [
+          "create",
+          "5b0f6f0a-1c3d-4e8a-9a41-0d1e2f3a4b5c"
+        ],
+        [
+          "tick",
+          700
+        ],
+        [
+          "complete",
+          "5b0f6f0a-1c3d-4e8a-9a41-0d1e2f3a4b5c"
+        ]
+      ],
+      "trace": [
+        [
+          [
+            "create",
+            "5b0f6f0a-1c3d-4e8a-9a41-0d1e2f3a4b5c"
+          ],
+          "created"
+        ],
+        [
+          "tick",
+          3000
+        ],
+        [
+          [
+            "create",
+            "5b0f6f0a-1c3d-4e8a-9a41-0d1e2f3a4b5c"
+          ],
+          "same_record"
+        ],
+        [
+          "tick",
+          700
         ],
         [
           [
@@ -7242,7 +7337,7 @@
     ],
     [
       "create",
-      "more files, or more sealed bytes, than the live request allows",
+      "more files, or more bytes (max_bytes is plaintext: sealed file bytes over max_bytes + 16 x chunk_total), than the live request allows",
       422,
       "request_limit"
     ],

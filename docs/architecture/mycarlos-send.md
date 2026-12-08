@@ -107,7 +107,8 @@ random 128-bit handle**, made by CARLOS, never derived from a chart or patient i
 under the name text rules), `need` and `why` (**plain words, 1 to 512 bytes each**, under the body text rules;
 staff keep them to what is needed, since they are shown on the patient's screen and kept in the vault),
 `created_at`, `expires_at` (**at most 30 days** after `created_at`; the default is 7), `max_files` (1 to 10),
-`max_bytes` (1 byte up to the phase's message limit) and `kid` (the clinic signing key). It is **sealed to the
+`max_bytes` (the files' **plaintext** bytes in total, 1 byte up to the phase's message limit; see rule 6 for how
+the portal, which sees only sealed sizes, applies it) and `kid` (the clinic signing key). It is **sealed to the
 device's own key** (see "Sealing": "The upload request's seal") before it reaches the portal, which holds only these fields: `request_ref`, the account,
 `created_at`, `expires_at`, `max_files`, `max_bytes` and the state below.
 
@@ -149,7 +150,9 @@ crashed app cannot hold a window shut.
    against an `open` request reserves it in the same transaction that stores the outer record; `complete`
    turns the reservation into `submitted`; `cancel` before `complete`, or an idle reservation, opens it
    again; withdrawal ends it. The reservation's clock is **`reserved_at`, the time of the last part this
-   send stored** (every accepted part, and the `create`, refresh it).
+   send stored** (every accepted part, and the **first** `create`, set it; a retried `create` sets it only
+   when it takes a lapsed reservation again, and otherwise changes nothing, so retrying `create` never keeps
+   a window held).
 3. **`complete` needs the window.** It succeeds **only while the request is reserved by this message and
    the reservation has not lapsed**. In every other case (the clinic withdrew the request, the reservation
    went idle for more than `reservation_idle_seconds`, another send took the window, or another send already
@@ -176,8 +179,11 @@ crashed app cannot hold a window shut.
    another account's, used, withdrawn, expired or reserved by another send gets **one answer, 404, with the
    same body for all of them**, so a refusal never tells whether the request ever existed. (Two answers do
    say something, and only for a live request of the device's own account, which the device already knows:
-   `422 request_limit` when the send has more files or more sealed bytes than the request allows, and the
-   `200` for the **same** send retried, which is the idempotency rule, not a second window.)
+   `422 request_limit` when the send has more files or more bytes than the request allows, and the
+   `200` for the **same** send retried, which is the idempotency rule, not a second window.) **`max_bytes`
+   counts plaintext.** The portal sees only sealed sizes, each chunk 16 bytes larger, so it allows sealed
+   file bytes up to `max_bytes + 16 × chunk_total`; CARLOS checks the plaintext itself after opening
+   (`request_limit_exceeded`). Files of exactly `max_bytes` therefore pass both.
 7. **`request_ref: null` is refused** (`422 request_required`) unless the clinic's capabilities say
    `unsolicited_send`. That capability **defaults to false, and this version defines no way to turn it on**
    (Q13: proposed, Ben to confirm). It exists so that a later, separately approved decision does not
@@ -302,7 +308,7 @@ revocation channel** for a device that has not seen a revocation.
 | create | same outer record again, after another send took the window or the request ran out | 404 | the one closed-window answer; the message is cancelled and its parts deleted |
 | create | a `request_ref` that is unknown, another account's, used, withdrawn, expired or reserved by another send | 404 | the same answer and body for all of them: it says nothing about whether the request exists |
 | create | `request_ref` null while `unsolicited_send` is false | 422 `request_required` | refused |
-| create | more files, or more sealed bytes, than the live request allows | 422 `request_limit` | refused |
+| create | more files, or more bytes (`max_bytes` is plaintext: sealed file bytes over `max_bytes + 16 × chunk_total`), than the live request allows | 422 `request_limit` | refused |
 | create | same `message_id` from this device, different outer record | 409 `send_conflict` | nothing changed |
 | create | an id this device used and the portal deleted or cancelled (a tombstone), including one cancelled after a lost window at `complete` | 410 `gone` | never recreated: the app starts a new `message_id` |
 | create | `expires_at` in the past | 422 `expired` | refused |
@@ -403,7 +409,8 @@ bytes** (32 for the encapsulated key, 32 for the key, 16 for the tag), unpadded.
 **The portal checks:** the assertion; the ids against the device; the version; the clock (`created_at`
 not more than 300 s ahead, `expires_at` not past); that the **`request_ref` names a live request of this
 device's account** (one 404 for every way a window can be closed or absent, see "Upload requests"), and
-that the files and sealed bytes fit what the request allows; that every attachment's sealed size fits its
+that the files fit what the request allows (its `max_bytes` is plaintext, so sealed file bytes up to
+`max_bytes + 16 × chunk_total`); that every attachment's sealed size fits its
 chunk count (every chunk but the last is full); that the totals add up; the sizes against the capabilities
 and quotas; and, at `complete`, that the parts it holds chain to the heads in the record. It cannot check
 anything inside. **What it learns, stated honestly:** that a message exists, when, for which device,
