@@ -341,6 +341,24 @@ def envelope_aad(message_id, recipient_id, device_key_id, clinic_id):
     )
 
 
+# The upload request travels the other way, clinic to device, sealed exactly as a delivery copy
+# (mycarlos-delivery.md section 3: HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
+# ChaCha20-Poly1305) to each accepted device's X25519 key, under its own `info`, so a request copy
+# can never be opened as a delivery copy or the reverse.
+REQUEST_SEAL_INFO = b"carlos-emr/mycarlos-send/v1 request"
+
+
+def request_aad(request_ref, recipient_id, device_key_id):
+    """The AAD of a request copy's HPKE seal: the routing ids, so the portal cannot move a copy to
+    another device or recipient, or serve it under another request_ref."""
+    return frame(
+        b"mycarlos-send/1 request",
+        request_ref.encode(),
+        recipient_id.encode(),
+        device_key_id.encode(),
+    )
+
+
 def key_aad(message_id, recipient_id, device_key_id, clinic_id, envelope_sha256):
     """The AAD of the HPKE seal of the message's content key to the clinic inbox key."""
     return frame(
@@ -2830,6 +2848,19 @@ def build():
                 "never reads the words; the portal holds only portal_fields, and one window per "
                 "request_ref shared by every copy"
             ),
+            "seal": {
+                "suite": (
+                    "HPKE (RFC 9180) base mode, as a delivery copy: DHKEM(X25519, HKDF-SHA256) "
+                    "0x0020, HKDF-SHA256 0x0001, ChaCha20-Poly1305 0x0003, to the device's X25519 "
+                    "public key; the sealed copy is enc (32 bytes) || ciphertext (tag included)"
+                ),
+                "info": REQUEST_SEAL_INFO.decode("ascii"),
+                "aad": encoded(request_aad(REQUEST_REF, RECIPIENT_ID, DEVICE_KEY_ID)),
+                "plaintext": (
+                    "the request's compact signed form, ASCII: b64url(canonical payload) + '.' + "
+                    "b64url(signature), unpadded"
+                ),
+            },
             "canonical": encoded(request_bytes),
             "signing_input": encoded(request_input),
             "object": request,

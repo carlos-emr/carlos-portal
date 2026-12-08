@@ -106,7 +106,7 @@ under the name text rules), `need` and `why` (**plain words, 1 to 512 bytes each
 staff keep them to what is needed, since they are shown on the patient's screen and kept in the vault),
 `created_at`, `expires_at` (**at most 30 days** after `created_at`; the default is 7), `max_files` (1 to 10),
 `max_bytes` (1 byte up to the phase's message limit) and `kid` (the clinic signing key). It is **sealed to the
-device's own key** before it reaches the portal, which holds only these fields: `request_ref`, the account,
+device's own key** (see "Sealing": "The upload request's seal") before it reaches the portal, which holds only these fields: `request_ref`, the account,
 `created_at`, `expires_at`, `max_files`, `max_bytes` and the state below.
 
 **Every accepted device gets the request.** A patient may have several accepted devices, each its own link
@@ -434,6 +434,20 @@ hash). The envelope and every chunk are sealed with ChaCha20-Poly1305 under the 
 - **AAD:** the framed values in the fixture (`envelope_aad`, `chunk_aad`): they bind the message, the
   attachment, the chunk index and count, and the ids. A chunk moved to another place or message fails to
   open.
+
+**The upload request's seal** (clinic to device, the one thing sealed in that direction). Each copy is sealed
+exactly as a delivery copy (mycarlos-delivery.md, "The seal": HPKE base mode, DHKEM(X25519, HKDF-SHA256),
+HKDF-SHA256, ChaCha20-Poly1305, one message) to that device's X25519 key, with:
+
+- `info` `"carlos-emr/mycarlos-send/v1 request"`: its own, so a request copy never opens as a delivery copy
+  or the reverse;
+- AAD `frame("mycarlos-send/1 request", request_ref, recipient_id, device_key_id)`, each as UTF-8
+  (`request.seal.aad` in the fixture), so the portal cannot move a copy to another device or recipient, or
+  serve it under another `request_ref`;
+- plaintext: the request's ASCII compact signed form `b64url(canonical payload).b64url(signature)`, as for
+  the envelope. The sealed copy is `enc` (32 bytes) followed by the ciphertext (tag included).
+
+The app opens the copy, then verifies the signature and the rules; a copy that does not open is not shown.
 
 **An interrupted send is not resumed across a restart.** The content key is never written to disk, and a
 fixed nonce under a key must never meet two different plaintexts. So a restart, a lock or a crash ends the
