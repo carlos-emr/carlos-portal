@@ -17,8 +17,10 @@
 Ben's decision (4 Dec 2026, Michael's question b on CARLOS #6430): the portal must not show the
 patient a payment request until CARLOS confirms it saved its own record of it. The request table
 gains a nullable `confirmed_at`; every existing request was shown when it was stored, so it is
-backfilled with its `created_at`. A read request must have been confirmed (a CHECK), and the audit
-event-type CHECK is rewritten from the list 0028 left with `payment_request.confirm` added.
+backfilled with its `created_at`, and an INSERT that leaves it out (the old code, while a deploy
+swaps containers) gets the current time from a database default. A read request must have been
+confirmed (a CHECK), and the audit event-type CHECK is rewritten from the list 0028 left with
+`payment_request.confirm` added.
 
 The invoice reference stays unique per clinic among confirmed requests only (a partial index). A
 request CARLOS never confirmed expires unseen, and it must not block that invoice's next request,
@@ -86,8 +88,22 @@ _NEW_EVENT_TYPES = _OLD_EVENT_TYPES.replace(
 
 
 def upgrade() -> None:
-    with op.batch_alter_table(_TABLE) as batch_op:
-        batch_op.add_column(sa.Column("confirmed_at", sa.DateTime(timezone=True), nullable=True))
+    # A deploy migrates before it replaces the web container, so for a short while the old code
+    # still takes CARLOS's creates. Its INSERT leaves this column out, and a NULL would hide that
+    # request from the patient for its whole life: the old code never confirms. The database
+    # default shows it at once, as the old code meant. New code always sends the value (NULL for a
+    # confirm-required create), so the default never applies to it; the model has none on purpose.
+    # SQLite cannot add a column with a non-constant default, so there the batch copies the table.
+    recreate = "always" if op.get_context().dialect.name == "sqlite" else "auto"
+    with op.batch_alter_table(_TABLE, recreate=recreate) as batch_op:
+        batch_op.add_column(
+            sa.Column(
+                "confirmed_at",
+                sa.DateTime(timezone=True),
+                nullable=True,
+                server_default=sa.text("CURRENT_TIMESTAMP"),
+            )
+        )
     # `_TABLE` is a module constant, not input. Every request stored before this was shown at once.
     op.execute(sa.text(f"update {_TABLE} set confirmed_at = created_at"))  # noqa: S608
     with op.batch_alter_table(_TABLE) as batch_op:
