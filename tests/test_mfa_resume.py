@@ -49,7 +49,6 @@ from carlos_patient_portal.models import (
 from carlos_patient_portal.token_keys import PortalTokenKeys
 from tests.support import (
     CSRF_TOKEN_PATTERN,
-    DEVELOPMENT_MFA_CODE_PATTERN,
     MFA_CHALLENGE_TOKEN_PATTERN,
     STRONG_PASSWORD,
     RecordingPortalEmailSender,
@@ -58,6 +57,7 @@ from tests.support import (
     get_csrf_token,
     migrated_development_app,
     non_development_settings_values,
+    sent_mfa_codes,
     sign_in_patient_api_session,
 )
 from tests.test_mycarlos_availability_store import migrated  # noqa: F401
@@ -98,15 +98,22 @@ def form_sign_in(client: TestClient):
     )
 
 
+def _emailed_codes(client: TestClient) -> list[str]:
+    sender = getattr(client.app.state, "test_email_sender", None)
+    return sent_mfa_codes(sender) if getattr(sender, "messages", None) is not None else []
+
+
 def first_sign_in(client: TestClient):
     """The first sign-in: a code is sent and the code page is shown; returns the page and values."""
+    # A development portal prints no code (#135): the code is the one this sign-in emailed, read
+    # from the app's recording sender, or "" where this sign-in emailed none.
+    before = len(_emailed_codes(client))
     response = form_sign_in(client)
     assert response.status_code == 200
     token = MFA_CHALLENGE_TOKEN_PATTERN.search(response.text)
-    code = DEVELOPMENT_MFA_CODE_PATTERN.search(response.text)
-    # The development code line is English text: other languages' pages do not carry it.
     assert token is not None
-    return response, token.group(1), code.group(1) if code is not None else ""
+    codes = _emailed_codes(client)
+    return response, token.group(1), codes[-1] if len(codes) > before else ""
 
 
 def challenge_and_account(app) -> tuple[PatientPortalMfaChallenge, PatientPortalAccount]:
