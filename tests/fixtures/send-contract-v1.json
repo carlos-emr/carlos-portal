@@ -493,7 +493,6 @@
       "media_types",
       "inbox_key_statement",
       "retention_days",
-      "notice",
       "unsolicited_send",
       "upload_requests"
     ],
@@ -501,7 +500,7 @@
       "unsolicited_send": false,
       "upload_requests": true
     },
-    "note": "unsolicited_send false (the default, and the only value this version lets a component turn on) means every send must answer a live upload request; true is reserved for a later, separately approved decision. upload_requests tells the app the clinic issues requests; an app that finds neither a request nor unsolicited_send offers no Send"
+    "note": "unsolicited_send false (the default, and the only value this version lets a component turn on) means every send must answer a live upload request; true is reserved for a later, separately approved decision. upload_requests tells the app the clinic issues requests. The capabilities are NOT signed: in this version the app offers Send only against a live, clinic-signed request, whatever unsolicited_send says, and takes nothing it tells the patient about safety from them (the standing notice is the app's own fixed text; there is no notice field)"
   },
   "admission_answers": {
     "created": [
@@ -7040,7 +7039,7 @@
       "never_means": "that the clinic has collected, filed or read it"
     },
     "withdrawn": {
-      "by": "clinic-signed",
+      "by": "clinic-record; portal-claim on the device",
       "means": "the clinic took the request back before it was used",
       "never_means": "anything about a send that had already finished"
     },

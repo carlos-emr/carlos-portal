@@ -1326,7 +1326,9 @@ REQUEST_STATES = {
         "never_means": "that the clinic has collected, filed or read it",
     },
     "withdrawn": {
-        "by": "clinic-signed",
+        # The clinic's own record for CARLOS; no signed withdrawal reaches the device, which hears
+        # every request state from the portal and shows this one only as "this request is closed".
+        "by": "clinic-record; portal-claim on the device",
         "means": "the clinic took the request back before it was used",
         "never_means": "anything about a send that had already finished",
     },
@@ -1697,7 +1699,6 @@ CAPABILITIES = {
         "media_types",
         "inbox_key_statement",
         "retention_days",
-        "notice",
         "unsolicited_send",
         "upload_requests",
     ],
@@ -1706,7 +1707,10 @@ CAPABILITIES = {
         "unsolicited_send false (the default, and the only value this version lets a component "
         "turn on) means every send must answer a live upload request; true is reserved for a "
         "later, separately approved decision. upload_requests tells the app the clinic issues "
-        "requests; an app that finds neither a request nor unsolicited_send offers no Send"
+        "requests. The capabilities are NOT signed: in this version the app offers Send only "
+        "against a live, clinic-signed request, whatever unsolicited_send says, and takes nothing "
+        "it tells the patient about safety from them (the standing notice is the app's own fixed "
+        "text; there is no notice field)"
     ),
 }
 

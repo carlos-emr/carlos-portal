@@ -29,7 +29,7 @@ proposal.**
 | # | Question | Default in this draft |
 |---|---|---|
 | Q1 | Which platforms send | **Desktop only in v1.** The Android portal client is switched off by design today; phone sending is a separate piece (an issue to enable and review the Android portal client, with its threat-model change) |
-| Q2 | Who owns the inbox | CARLOS **refuses to enable** until an owner group is named; a standing "this is not an emergency line" notice; **no response-time promise** anywhere |
+| Q2 | Who owns the inbox | CARLOS **refuses to enable** until an owner group is named; a standing "this is not an emergency line" notice, fixed text in the app (never from the portal); **no response-time promise** anywhere |
 | Q3 | What the sent record keeps | A **descriptor only** (name, type, size, hash, provenance) for files that did not come from the vault; vault files are referenced by record id |
 | Q4 | Video | **Phase 2**, with the caps in the phase table below; the protocol already carries it |
 | Q5 | Scanning | **Proposed, Ben to confirm: `required`; the backend is to be decided.** A scanner hook on the CARLOS side with `required` and `optional` modes; **required plus scanner down means not filed**. CARLOS has no scanner today, so the hook and its first backend (for example ClamAV, or a command the clinic supplies) are work still to do |
@@ -69,7 +69,9 @@ anything**.
 - **CARLOS:** `patient_portal.mycarlos.send.enabled=false`; it also refuses to enable without an
   owner group (Q2).
 - **myCarlos:** the Send step appears only when the clinic's capabilities say it can receive **and the
-  patient has a live upload request** (unless `unsolicited_send` is on, which this version does not enable).
+  patient has a live, clinic-signed upload request**. **In this version myCarlos never offers a send without
+  one, whatever `unsolicited_send` says**: the capabilities are not signed, so that field alone must never
+  start an upload. Only a later version that also carries the switch signed may read it.
 - **Unsolicited sending** is its own switch, **off**: portal `PATIENT_PORTAL_MYCARLOS_SEND_UNSOLICITED=false`,
   CARLOS `patient_portal.mycarlos.send.unsolicited=false`; both must be on for a null `request_ref` to be
   accepted, and no component of this contract provides a way to turn them on.
@@ -120,14 +122,18 @@ if that device is to answer. The app verifies the signature
 against the link's pinned clinic keys and then the rules above (`check_request` in the reference), and **does
 not show a request that fails**; so a dishonest portal cannot put words in the clinic's mouth.
 
-**States** (kept by the portal; the clinic's system keeps its own copy and is the authority on withdrawal):
+**States** (kept by the portal; the clinic's system keeps its own copy and is the authority on withdrawal).
+**No request state is signed**: the device learns every one of them from the portal (`GET
+/api/mycarlos/upload-requests`), so on the device each is the portal's claim, including `withdrawn`. The app
+shows a request that is not `open` only as "this request is closed", never as a verified clinic action; the
+worst a dishonest portal can do with a state is close a window early, a denial of service like S-17.
 
 | State | By | Means | Never means |
 |---|---|---|---|
 | `open` | portal (claim) | the clinic asked; the window has not been used and has not run out | that the patient has seen it |
 | `reserved` | portal (claim) | one send is uploading against it; no other send can use the window | that anything has reached the clinic |
 | `submitted` | portal (claim) | a send finished uploading against it; the window is used and closed for good | that the clinic has collected, filed or read it |
-| `withdrawn` | clinic (signed) | the clinic took the request back before it was used | anything about a send that had already finished |
+| `withdrawn` | clinic (its own record) for CARLOS; on the device a portal (claim), shown as "this request is closed" | the clinic took the request back before it was used | anything about a send that had already finished |
 | `expired` | portal (claim) | the time ran out before any send used the window | that the patient did anything wrong |
 
 Transitions: `open` to `reserved`, `withdrawn` or `expired`; `reserved` to `open` (released), `submitted` or
@@ -223,7 +229,9 @@ revocation channel** for a device that has not seen a revocation.
   says "this clinic's key could not be checked".
 - The capabilities themselves are **not signed**: a dishonest portal can lower the limits or hide the
   feature, which is a denial of service, never a way to read a message. The app never raises a limit
-  above its own ceilings because the capabilities say so.
+  above its own ceilings because the capabilities say so. For that reason **nothing the patient is told
+  about safety comes from the capabilities**: the standing notice is the app's own fixed text (see "Owner
+  group and notices"), and there is no `notice` capability.
 
 ## Versioning, unknown fields and signed bytes
 
@@ -502,10 +510,10 @@ with the bounded reader.
 
 **Capabilities:** `versions` (`["mycarlos-send/1"]`), `enabled`, `phase`, `max_attachment_bytes`,
 `max_message_bytes`, `max_attachments`, `chunk_size`, `media_types`, `inbox_key_statement` (compact
-signed), `retention_days`, `notice`, **`unsolicited_send`** (**false by default**; true is reserved, see
+signed), `retention_days`, **`unsolicited_send`** (**false by default**; true is reserved, see
 "Upload requests") and **`upload_requests`** (the clinic issues requests). A client that finds no
-capabilities (404) or `enabled: false` does not offer Send, and says why; one that finds
-`unsolicited_send` false offers Send **only against a live request**.
+capabilities (404) or `enabled: false` does not offer Send, and says why; it offers Send **only against a
+live, clinic-signed request**, whatever `unsolicited_send` says (see "Off switches").
 
 **Staff routes (CARLOS only; a staff assertion carrying `portal.upload_request.manage`, which only the
 CARLOS right `_portal.upload_request` can obtain)**, the payment-request and booking-prompt pattern:
@@ -658,7 +666,10 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 - **Owner group and notices (Q2):** the adapter does not start until an owner group is named. CARLOS
   shows the count and age of unreviewed messages. The patient-facing notice is standing text: "This is not
   an emergency line. Staff may not read this for some time." (the wording needs a clinical-safety review);
-  **no response time is promised anywhere**.
+  **no response time is promised anywhere**. The notice is **fixed text in myCarlos**, translated with the
+  app after that review; it is never taken from the portal, which could otherwise change what a patient is
+  told about safety. A clinic-specific notice, if ever wanted, would have to travel signed (for example in
+  the inbox key statement) in a later version.
 
 ## myCarlos: the sent record and what it shows
 

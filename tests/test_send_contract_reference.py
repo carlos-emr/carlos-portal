@@ -442,6 +442,11 @@ def test_unsolicited_sending_is_off_by_default_and_every_send_names_its_request(
     assert caps["defaults"]["unsolicited_send"] is False
     assert {"unsolicited_send", "upload_requests"} <= set(caps["fields"])
     assert "unsolicited_send" in DOC and "defaults to false" in DOC
+    # The capabilities are unsigned: they never carry safety text, and they never start a send.
+    assert "notice" not in caps["fields"]
+    assert "never offers a send without" in DOC and "fixed text in myCarlos" in DOC
+    # No request state reaches the device signed, so none is labelled as clinic-signed there.
+    assert all(state["by"] != "clinic-signed" for state in FIXTURE["request_states"].values())
     for key in ("outer_cases", "envelope_cases"):
         by_name = {case["name"]: case for case in FIXTURE[key]}
         off = by_name["no request_ref while unsolicited_send is off"]
