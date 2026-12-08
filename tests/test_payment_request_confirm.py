@@ -35,7 +35,7 @@ from carlos_patient_portal.models import (
     PatientPortalPaymentRequest,
     utc_now,
 )
-from carlos_patient_portal.payment_requests import confirm_payment_request
+from carlos_patient_portal.payment_requests import confirm_payment_request, create_payment_request
 from tests.support import (
     TEST_JOB_ASSERTION_PUBLIC_KEYRING,
     activate_seeded_patient_account,
@@ -44,6 +44,7 @@ from tests.support import (
     carlos_job_headers,
     development_settings,
 )
+from tests.test_payment_request_refusals_and_race import arguments
 from tests.test_payment_requests import (
     PATH,
     audit_events,
@@ -356,12 +357,35 @@ def test_a_confirm_for_an_invoice_another_confirmed_request_holds_is_a_conflict(
 
 def test_the_service_refuses_a_confirm_window_not_shorter_than_the_ttl() -> None:
     app = payment_app()
+    activate_seeded_patient_account(app, TestClient(app))
+    day = timedelta(days=1)
+    for window in (day, timedelta(0)):
+        with app.state.session_factory() as session:
+            with pytest.raises(
+                ValueError, match="confirm_window must be positive and shorter than ttl"
+            ):
+                create_payment_request(session, **arguments(ttl=day, confirm_window=window))
+    # Just inside the bound is accepted, and stored waiting for the confirm.
+    with app.state.session_factory() as session:
+        created = create_payment_request(
+            session, **arguments(ttl=day, confirm_window=day - timedelta(minutes=1))
+        )
+        session.commit()
+        assert created.created is True
+        assert created.request.confirmed_at is None
+
+
+def test_the_confirm_refuses_a_life_that_is_not_positive() -> None:
+    app = payment_app()
     client = TestClient(app)
     activate_seeded_patient_account(app, client)
     request_id = client.post(
         PATH, headers=headers(), json=request_body(confirm_required=True)
     ).json()["id"]
-    with app.state.session_factory() as session, pytest.raises(ValueError):
+    with (
+        app.state.session_factory() as session,
+        pytest.raises(ValueError, match="ttl must be positive"),
+    ):
         confirm_payment_request(
             session,
             request_id,

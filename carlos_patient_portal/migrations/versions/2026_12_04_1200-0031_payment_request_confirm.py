@@ -18,8 +18,8 @@ Ben's decision (4 Dec 2026, Michael's question b on CARLOS #6430): the portal mu
 patient a payment request until CARLOS confirms it saved its own record of it. The request table
 gains a nullable `confirmed_at`; every existing request was shown when it was stored, so it is
 backfilled with its `created_at`, and an INSERT that leaves it out (the old code, while a deploy
-swaps containers) gets the current time from a database default. A read request must have been confirmed (a CHECK), and the audit
-event-type CHECK is rewritten from the list 0028 left with `payment_request.confirm` added.
+swaps containers) gets the current time from a database default. A read request must have been
+confirmed (a CHECK), and the audit event-type CHECK is rewritten from the list 0028 left with `payment_request.confirm` added.
 
 The invoice reference stays unique per clinic among confirmed requests only (a partial index). A
 request CARLOS never confirmed expires unseen, and it must not block that invoice's next request,
