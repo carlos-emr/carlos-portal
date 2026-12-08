@@ -28,8 +28,8 @@ A producer adapter must provide:
   receipt. Only a valid receipt permits the portal to hard-delete that device's ciphertext copy;
   downloading it does not. Expiry and removal cleanup remain part of the delivery contract.
 - Complete immutable public-key history, monotonic revocation and the additive
-  [link lifecycle contract](mycarlos-link-lifecycle-v1.md). Key replacement proofs are minted
-  once with an explicitly retained predecessor key and reused on retry.
+  [link lifecycle contract](mycarlos-delivery.md#link-lifecycle-v1-additive). Key replacement
+  proofs are minted once with an explicitly retained predecessor key and reused on retry.
 - Independent checks against unchanged shared fixtures, plus an actual FAKE delivery through
   the portal into durable verified device storage and back through receipt/deletion/status.
   Passing serialization fixtures alone does not establish an interoperable producer.

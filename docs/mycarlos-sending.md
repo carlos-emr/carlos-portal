@@ -41,7 +41,7 @@ and name, signed with the new key:
   `device_exists`; and while CARLOS has published no active clinic key, every link is 409
   `clinic_keys_missing`, checked before the code, so the code stays pending and nothing is counted
   (a first link has no earlier pins, so its trust starts with the key list it links with; see
-  [the link lifecycle](architecture/mycarlos-link-lifecycle-v1.md)). On success: the recipient ID (made on the first link), the device key ID, the
+  [the link lifecycle](architecture/mycarlos-delivery.md#link-lifecycle-v1-additive)). On success: the recipient ID (made on the first link), the device key ID, the
   clinic's ID and name, and its key list (`kid`, SubjectPublicKeyInfo, status).
 - **Per caller:** the route has the login limiter's budget in its own bucket, and the reference
   nginx policy adds its own zone and a 4 KiB body limit (`/api/mycarlos/link` and its
@@ -90,7 +90,7 @@ URI; the typed code remains available. Generating a PNG is not proof that the na
 can decode it: exact ASCII, accented, CJK and decomposed-Unicode round trips remain required.
 The reviewed Segno dependency is pinned and hash-locked; it requires no external QR service.
 Key refresh and pending-only response recovery follow the additive
-[link lifecycle v1 contract](architecture/mycarlos-link-lifecycle-v1.md).
+[link lifecycle v1 contract](architecture/mycarlos-delivery.md#link-lifecycle-v1-additive).
 Other EMRs can implement a configured producer adapter under the
 [interoperability requirements](architecture/producer-interoperability.md); a generic
 EMR adapter is not already implemented by this change.
