@@ -528,7 +528,9 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="Organization",
-            resource_id=str(organization["id"]),
+            # The `_id` asked for, as the Practitioner search records it (stored only when it has
+            # an issued id's shape); a search without one, under the clinic's own organization.
+            resource_id=resource_id or str(organization["id"]),
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )
