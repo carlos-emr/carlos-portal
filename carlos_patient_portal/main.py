@@ -1041,8 +1041,12 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             if payment_requests_on:
                 new_message_count += count_unread_requests_for_account(session, account_id)
         documents_tile: DocumentsTileViewModel | None = None
-        # The clinic's Documents tile switch: off shows no tile at all and reads no count.
-        documents_tile_on = switches[PortalModule.DOCUMENTS_TILE]
+        # The clinic's Documents tile switch: off shows no tile at all and reads no count. The live
+        # tile links to the myCarlos page, which is off with linking and pickup, so that switch
+        # hides it too (and the greyed "Future" one, which would promise what is off).
+        documents_tile_on = (
+            switches[PortalModule.DOCUMENTS_TILE] and switches[PortalModule.MYCARLOS_LINK_PICKUP]
+        )
         if (
             active_module == "dashboard"
             and documents_tile_on

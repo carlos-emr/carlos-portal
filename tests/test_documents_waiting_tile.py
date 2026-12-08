@@ -275,17 +275,23 @@ def test_with_delivery_or_the_mailbox_off_the_greyed_future_tile_stays(overrides
     assert "<span>Future</span>" in page
 
 
+@pytest.mark.parametrize(
+    "switched_off", [PortalModule.DOCUMENTS_TILE, PortalModule.MYCARLOS_LINK_PICKUP]
+)
 @pytest.mark.parametrize("features_on", [True, False])
-def test_with_the_clinic_switch_off_no_documents_tile_shows(features_on, monkeypatch) -> None:
-    """The clinic's Documents tile switch: off shows neither the live tile nor the greyed "Future"
-    one (which would promise what the clinic turned off), whatever the deployment's flags, and
-    reads no device or count at all (not read and then hidden)."""
+def test_with_the_clinic_switch_off_no_documents_tile_shows(
+    features_on, switched_off, monkeypatch
+) -> None:
+    """The clinic's Documents tile switch, or its myCarlos linking and pickup (the page the tile
+    links to): off shows neither the live tile nor the greyed "Future" one (which would promise
+    what the clinic turned off), whatever the deployment's flags, and reads no device or count at
+    all (not read and then hidden)."""
     flags = {"mycarlos_delivery_enabled": features_on, "mycarlos_mailbox_enabled": features_on}
     app = migrated_development_app(**flags)
     client, account_id = signed_in(app)
     if features_on:
         add_copy(app, add_device(app, account_id))
-    switches = {**all_modules_on(), PortalModule.DOCUMENTS_TILE: False}
+    switches = {**all_modules_on(), switched_off: False}
     app.state.module_switch_reader = lambda: switches
     reads: list[str] = []
     # The device spy answers "has a device", so the route would go on to read the count.
