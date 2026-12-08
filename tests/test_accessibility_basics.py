@@ -536,14 +536,12 @@ def test_high_contrast_is_black_and_white_with_strong_borders_like_mycarlos() ->
     )
     assert palette["on-accent"].lower() == "#000000"
     assert palette["focus-ring"].lower() == "#00ffff"
-    assert palette["warn-border"].lower() == "#ffff00"
     # Every text pair is at least 7:1 (WCAG AAA), and borders, the ring and the accent 3:1.
     for text in TEXT_TOKENS:
         for surface in SURFACES:
             ratio = _contrast(palette[text], palette[surface])
             assert ratio >= 7.0, f"high contrast: {text} on {surface} is {ratio:.2f}:1"
     for text, background in [
-        ("warn-text", "warn-bg"),
         ("error-text", "error-bg"),
         ("success-text", "success-bg"),
         ("on-accent", "carlos-blue"),

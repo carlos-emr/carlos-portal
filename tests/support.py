@@ -38,6 +38,7 @@ from carlos_patient_portal.models import (
     PatientPortalMfaChallenge,
     utc_now,
 )
+from carlos_patient_portal.outbound_messages import DEFAULT_OUTBOUND_LOCALE
 from carlos_patient_portal.sms_delivery import PortalSmsDeliveryError, PortalSmsSender
 from carlos_patient_portal.staff_identity import staff_request_hash
 from carlos_patient_portal.system_jobs import (
@@ -508,19 +509,23 @@ class RecordingPortalEmailSender:
         recipient: str,
         code: str,
         expires_in_seconds: int,
+        locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
+        # Same signature as PortalEmailSender: a sign-in in another language passes `locale`.
         if self.app is not None:
             with self.app.state.session_factory() as session:
                 self.challenge_was_committed = (
                     session.scalar(select(PatientPortalMfaChallenge.id)) is not None
                 )
-        self.messages.append(
-            {
-                "recipient": recipient,
-                "code": code,
-                "expires_in_seconds": expires_in_seconds,
-            }
-        )
+        message: dict[str, object] = {
+            "recipient": recipient,
+            "code": code,
+            "expires_in_seconds": expires_in_seconds,
+        }
+        # Recorded only when it is not the default: English sign-ins record what they did before.
+        if locale != DEFAULT_OUTBOUND_LOCALE:
+            message["locale"] = locale
+        self.messages.append(message)
         if self.fail:
             raise PortalEmailDeliveryError("simulated delivery failure")
 

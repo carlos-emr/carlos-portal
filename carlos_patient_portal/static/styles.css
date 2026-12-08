@@ -92,9 +92,6 @@
   --text: #e5e7eb;
   --text-soft: #c8cdd8;
   --focus-ring: #ffd166;
-  --warn-text: #ffe9a6;
-  --warn-bg: #3a2e0a;
-  --warn-border: #8a6d1a;
   --error-text: #ffc9c9;
   --error-bg: #3a1519;
   --error-border: #8a3a42;
@@ -142,9 +139,6 @@
   --text: #ffffff;
   --text-soft: #ffffff;
   --focus-ring: #00ffff;
-  --warn-text: #ffffff;
-  --warn-bg: #000000;
-  --warn-border: #ffff00;
   --error-text: #ff9b9b;
   --error-bg: #000000;
   --error-border: #ff9b9b;
