@@ -30,7 +30,7 @@ would show the first to the patient and cannot hold the second. With every reque
 partial index already held each invoice once, so the full unique index can be restored.
 
 Revision ID: 0031_payment_request_confirm
-Revises: 0030_signup_invite_unique
+Revises: 0036_wipe_spent_invite_proofs
 Create Date: 2026-12-04 12:00:00+00:00
 """
 
@@ -41,7 +41,7 @@ from alembic import context, op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
     "revision": "0031_payment_request_confirm",
-    "down_revision": "0030_signup_invite_unique",
+    "down_revision": "0036_wipe_spent_invite_proofs",
     "branch_labels": None,
     "depends_on": None,
 }

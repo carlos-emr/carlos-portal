@@ -417,7 +417,8 @@ def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_
     url = f"sqlite+pysqlite:///{tmp_path / 'confirm.db'}"
     config = alembic_config_for_tests()
     config.set_main_option("sqlalchemy.url", url)
-    command.upgrade(config, "0030_signup_invite_unique")
+    # 0036 (spent invite proofs) is the revision before this one.
+    command.upgrade(config, "0036_wipe_spent_invite_proofs")
     engine = create_engine(url)
     created = utc_now() - timedelta(days=1)
     try:
@@ -454,7 +455,7 @@ def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_
                 {"at": created},
             )
         with pytest.raises(RuntimeError, match="confirm audit events"):
-            command.downgrade(config, "0030_signup_invite_unique")
+            command.downgrade(config, "0036_wipe_spent_invite_proofs")
         with engine.begin() as connection:
             connection.execute(
                 text(
@@ -467,12 +468,12 @@ def test_the_migration_backfills_existing_requests_and_refuses_a_downgrade_over_
                 text("update patient_portal_payment_requests set confirmed_at = null")
             )
         with pytest.raises(RuntimeError, match="unconfirmed payment request"):
-            command.downgrade(config, "0030_signup_invite_unique")
+            command.downgrade(config, "0036_wipe_spent_invite_proofs")
         with engine.begin() as connection:
             connection.execute(
                 text("update patient_portal_payment_requests set confirmed_at = created_at")
             )
-        command.downgrade(config, "0030_signup_invite_unique")
+        command.downgrade(config, "0036_wipe_spent_invite_proofs")
         columns = {
             c["name"] for c in inspect(engine).get_columns("patient_portal_payment_requests")
         }
