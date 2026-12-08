@@ -187,15 +187,20 @@ def _blocks_while_lock_is_held(metrics: PortalOperationalMetrics, operation) -> 
     lock would finish at once and this would return False. (A racing-threads test alone could pass
     by luck, because the interpreter rarely switches threads inside these short updates.)
     """
+    started = threading.Event()
     finished = threading.Event()
 
     def run() -> None:
+        started.set()
         operation()
         finished.set()
 
     with metrics._lock:
         worker = threading.Thread(target=run, daemon=True)
         worker.start()
+        # Only a worker that has started can show the operation waiting: one never scheduled in
+        # time would also leave `finished` unset, and a lockless operation would pass.
+        assert started.wait(5), "the worker thread never started"
         finished_while_held = finished.wait(LOCK_WAIT_SECONDS)
     worker.join(timeout=5)
     assert finished.is_set(), "the operation never finished after the lock was released"
