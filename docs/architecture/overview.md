@@ -72,8 +72,8 @@ Each flow is CARLOS calling the portal; the portal never calls CARLOS.
   `booking_offers.py`, `booking_choices.py`).
 - **Payment requests.** CARLOS asks a patient to pay an amount it recorded. A request created with
   `confirm_required` stays hidden until CARLOS confirms it saved its own record, and one never
-  confirmed expires unseen. The portal takes no payment and holds no card data
-  (`payment_requests.py`, `routes/payment_requests_internal.py`).
+  confirmed expires unseen. The portal takes no payment and holds no card data. See
+  [Payment requests](../payment-requests.md).
 - **Unlock secrets.** CARLOS escrows the passphrase for an encrypted email or PDF; the patient sees
   it only after CARLOS publishes it (`unlock_secrets.py`).
 - **Contact changes.** A patient's verified email or phone change waits for CARLOS staff review
@@ -86,8 +86,8 @@ Each flow is CARLOS calling the portal; the portal never calls CARLOS.
 
 A clinic can turn parts of the portal off. Every route belongs to one module, or to the always-on
 set, in `modules.py`. A module that is off answers as an unknown path would. On main, nothing
-stores a clinic's switches yet, so every module reads as on. The [route map](route-map.md#modules)
-explains the gate.
+stores a clinic's switches yet, so every module reads as on. [The module gate](module-gate.md)
+explains it, and the [route map](route-map.md) lists each route's module.
 
 ## Data and audit
 

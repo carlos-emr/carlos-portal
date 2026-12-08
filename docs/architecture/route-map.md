@@ -36,7 +36,8 @@ While a module is off, its patient- and device-facing routes answer exactly as a
 does (the same 404 page, JSON body or FHIR OperationOutcome). The `/internal/carlos/...` routes
 of a module are classified but not gated. On main today nothing stores a clinic's switches yet, so
 every module reads as on; the clinic switches, the internal routes' own "module off" answer and
-navigation that hides an off module are later steps (see the `modules.py` docstring).
+navigation that hides an off module are later steps. [The module gate](module-gate.md) explains
+it in full.
 
 The Module column below gives the `PortalModule` value, or "always on".
 

@@ -16,6 +16,9 @@ Reference:
 - [Architecture overview](architecture/overview.md): the processes, who calls the portal, what it
   sends, and what changed since the runtime decision.
 - [Route map](architecture/route-map.md): every route, the module it belongs to and its handler.
+- [The module gate](architecture/module-gate.md): the clinic modules, what "off" looks like, and
+  how to classify a new route.
+- [Payment requests](payment-requests.md): the lifecycle, from create and confirm to paid.
 - [The CARLOS internal API](carlos-internal-api.md): the routes CARLOS and its jobs call.
 - [Invites, activation, sign-up and the patient API](patient-api.md).
 - [Sending to myCarlos](mycarlos-sending.md) and the
