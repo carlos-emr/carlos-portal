@@ -167,6 +167,33 @@ def test_an_id_this_portal_issues_is_still_stored_as_it_was_asked_for() -> None:
     ]
 
 
+def test_a_number_is_stored_only_as_a_document_id_and_an_empty_search_id_as_the_marker() -> None:
+    app = migrated_development_app()
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    headers = bearer_headers(sign_in_patient_api_session(client))
+    number = "1234567890"  # the shape of a health card number, and of a document's number
+
+    for path in (
+        f"/fhir/Patient/{number}",
+        f"/fhir/Practitioner/{number}",
+        f"/fhir/Organization/{number}",
+        f"/fhir/Patient?_id={number}",
+        f"/fhir/Practitioner?_id={number}",
+        f"/fhir/Organization?_id={number}",
+    ):
+        client.get(path, headers=headers)
+    client.get(f"/fhir/DocumentReference?_id={number}", headers=headers)
+    # An empty `_id` was asked for: it is not recorded as the clinic's or the patient's own id.
+    client.get("/fhir/Organization?_id=", headers=headers)
+    client.get("/fhir/Practitioner?_id=", headers=headers)
+
+    assert (
+        fhir_read_ids(app)
+        == [UNRECOGNIZED_AUDIT_RESOURCE_ID] * 6 + [number] + [UNRECOGNIZED_AUDIT_RESOURCE_ID] * 2
+    )
+
+
 # --------------------------------------------------------------------------------------------
 # L5 and L6: the body is counted as it arrives
 # --------------------------------------------------------------------------------------------
