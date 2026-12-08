@@ -320,12 +320,8 @@ def test_an_off_route_answers_exactly_like_a_never_registered_one(module):
     gated_app = production_app()
     gated_app.state.module_switch_reader = off(module)
     unknown_app = production_app()
-    owned = [
-        r for r in gated_app.router.routes if off_with(r, module)
-    ]
-    unknown_app.router.routes[:] = [
-        r for r in unknown_app.router.routes if not off_with(r, module)
-    ]
+    owned = [r for r in gated_app.router.routes if off_with(r, module)]
+    unknown_app.router.routes[:] = [r for r in unknown_app.router.routes if not off_with(r, module)]
     if module in (PortalModule.PATIENT_SEND_REQUESTED, PortalModule.PATIENT_SEND_ANY_TIME):
         assert owned == [], "a send route exists now: drop this exception"
         return
@@ -359,12 +355,8 @@ def test_an_off_route_spelled_oddly_answers_like_a_never_registered_one(module):
     gated_app = production_app()
     gated_app.state.module_switch_reader = off(module)
     unknown_app = production_app()
-    owned = [
-        r for r in gated_app.router.routes if off_with(r, module)
-    ]
-    unknown_app.router.routes[:] = [
-        r for r in unknown_app.router.routes if not off_with(r, module)
-    ]
+    owned = [r for r in gated_app.router.routes if off_with(r, module)]
+    unknown_app.router.routes[:] = [r for r in unknown_app.router.routes if not off_with(r, module)]
     gated = TestClient(gated_app, base_url=HOST, follow_redirects=False)
     unknown = TestClient(unknown_app, base_url=HOST, follow_redirects=False)
     for route in owned:
@@ -418,7 +410,9 @@ def test_a_shared_route_is_off_only_when_every_module_it_serves_is(gate_app, swi
 def test_a_module_switched_back_on_answers_again():
     app = production_app()
     client = TestClient(app, base_url=HOST, follow_redirects=False)
-    app.state.module_switch_reader = off(PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS)
+    app.state.module_switch_reader = off(
+        PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS
+    )
     assert client.get("/portal/messages").status_code == 404
     app.state.module_switch_reader = all_modules_on
     # Unauthenticated: the page's own answer, the redirect to sign in, not the router's 404 (and
