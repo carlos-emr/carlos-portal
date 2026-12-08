@@ -26,5 +26,8 @@ Reference:
 - [Interoperability](interoperability.md) and
   [producer interoperability](architecture/producer-interoperability.md).
 - [Why the portal is a separate Python service](architecture/patient-portal-runtime.md).
+- [Decisions](decisions.md): the decisions on record, one line each, with where they are written.
+- [Open work](open-work.md): what is built but off, known limits, open questions, and the pull
+  requests in flight.
 - [Product spec](product-spec.md).
 - [APNs key operations](apns-key-operations.md).
