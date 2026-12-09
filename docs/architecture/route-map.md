@@ -159,6 +159,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/internal/carlos/booking-prompts/{prompt_id}/withdraw` | `clinic_messages` | `internal_routes.py` `internal_withdraw_booking_prompt` |
 | GET | `/internal/carlos/contact-reviews` | always on | `internal_routes.py` `internal_list_contact_reviews` |
 | POST | `/internal/carlos/contact-reviews/{review_request_id}/decision` | always on | `internal_routes.py` `internal_review_contact_update` |
+| GET | `/internal/carlos/email-footer-attempts` | always on | `footer_audit_routes.py` `list_email_footer_attempts` |
 | POST | `/internal/carlos/invites/{invite_id}/commit-delivery` | always on | `internal_routes.py` `internal_commit_invite_delivery` |
 | POST | `/internal/carlos/invites/{invite_id}/resend` | always on | `internal_routes.py` `internal_resend_invite` |
 | POST | `/internal/carlos/invites/{invite_id}/resend/prepare` | always on | `internal_routes.py` `internal_prepare_invite_resend` |
