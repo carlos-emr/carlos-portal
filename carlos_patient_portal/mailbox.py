@@ -33,7 +33,10 @@ from sqlalchemy import Select, and_, case, delete, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from carlos_patient_portal.mailbox_codec import (
+    DAY_SECONDS,
+    FALLBACK_HOLD_SECONDS,
     LONG_MAX,
+    MAX_HOLD_SECONDS,
     MailboxRefusal,
     Upload,
     json_bytes,
@@ -74,6 +77,7 @@ class MailboxLimits:
     device_downloads_per_minute: int = 60
     device_receipts_per_minute: int = 120
     clinic_sync_pages_per_minute: int = 120
+    hold_days: int = 30
 
 
 DEFAULT_MAILBOX_LIMITS = MailboxLimits()
@@ -150,6 +154,31 @@ def mailbox_lock(
         session.add(device_quota)
         session.flush()
     return LockedMailbox(account, device, recipient, clinic, account_quota, device_quota)
+
+
+def device_max_hold(hold_days: int | None) -> int:
+    """The longest copy a device takes, from the `hold` of its listing (in days, None if absent).
+
+    Without `hold` it is a build from before the hold: 7 days. A value over 90 days is cut to 90
+    (the longest any copy may be); a shorter one is taken as said, never rounded up."""
+    if hold_days is None:
+        return FALLBACK_HOLD_SECONDS
+    return min(hold_days * DAY_SECONDS, MAX_HOLD_SECONDS)
+
+
+def record_device_hold(m: LockedMailbox, hold_days: int | None) -> None:
+    """Record what this device's own signed listing says it takes, raising or lowering it.
+
+    Keyed by the authenticated device (its row is locked by `mailbox_lock`), never by a device named
+    in a parameter: a new phone saying 90 days must not widen what an old phone is sent."""
+    max_hold = device_max_hold(hold_days)
+    if m.device_quota.max_hold_seconds != max_hold:
+        m.device_quota.max_hold_seconds = max_hold
+
+
+def hold_limit(m: LockedMailbox, limits: MailboxLimits) -> int:
+    """The longest copy this device may be sent: the clinic's hold, cut to what the device takes."""
+    return min(limits.hold_days * DAY_SECONDS, m.device_quota.max_hold_seconds)
 
 
 def next_sequence(row: MailboxClinic | MailboxDevice, name: str) -> int:
@@ -395,6 +424,14 @@ def admit_upload(
         }, 200
     if value["created_at"] > now + 30 or value["expires_at"] <= now:
         raise MailboxRefusal("invalid_delivery")
+    # A copy that would outlive what this device takes is refused, not stored: the device would
+    # refuse it at pickup, and the clinic's hold caps every device. A repeat of a stored copy is
+    # answered above, whatever the device has said since.
+    if value["expires_at"] - value["created_at"] > hold_limit(m, limits):
+        # Its own code, so CARLOS can tell "longer than this clinic or device holds" from a
+        # malformed copy. A CARLOS from before the hold reads an unknown code as portal_failure,
+        # still terminal.
+        raise MailboxRefusal("hold_exceeded")
     for row, max_bytes, max_copies in (
         (m.device_quota, limits.device_bytes, limits.device_copies),
         (m.account_quota, limits.account_bytes, limits.account_copies),
@@ -829,14 +866,11 @@ class MailboxBacklog:
         }
 
 
-DAY_SECONDS = 86400
-
-
 def summarize_mailbox_backlog(session: Session, *, now: int) -> MailboxBacklog:
     """Read-only totals over every clinic on this portal; it takes no lock and writes nothing.
 
     - waiting: copies not yet picked up, expired or removed, and the oldest one's creation time;
-    - expiring_within_24h: waiting copies whose 7-day life ends within the next day, not yet past
+    - expiring_within_24h: waiting copies whose hold ends within the next day, not yet past
       it (the patient's last chance);
     - overdue_unswept: waiting copies already past their expiry that the expiry sweep has not
       ended yet (any for long means the sweep is not running);
@@ -845,9 +879,9 @@ def summarize_mailbox_backlog(session: Session, *, now: int) -> MailboxBacklog:
     - unacked_events: events CARLOS has not collected yet (above each clinic's `acked_through`),
       and the oldest one's time.
     Three aggregate queries over indexed columns (`status`, and the unique
-    `(clinic_id, sequence)`). The waiting copies are bounded by their 7-day life and the expired
-    ones by the terminal-copy retention, so neither count grows without limit; measured at about
-    60 ms in all on SQLite with 100,000 copies and 100,000 events (see PR #171).
+    `(clinic_id, sequence)`). The waiting copies are bounded by their life (90 days at most) and
+    the expired ones by the terminal-copy retention, so neither count grows without limit; measured
+    at about 60 ms in all on SQLite with 100,000 copies and 100,000 events (see PR #171).
     """
     # One pass over the waiting copies (the status index), not one query per figure: a range on
     # `expires_at` alone would also walk every terminal copy still kept as a tombstone.

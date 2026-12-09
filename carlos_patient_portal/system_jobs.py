@@ -40,12 +40,16 @@ JOB_DEVICE_APPROVAL_SYNC = "device-approval-sync"
 # Spelled out rather than imported from internal_routes, which imports this module.
 PERMISSION_BOOKING_PROMPT_SYNC = "portal.booking_prompt.sync"
 PERMISSION_REPORT_PAID = "portal.payment.report_paid"
+# The hourly job's late confirm that CARLOS saved a payment request, so the patient may see it.
+PERMISSION_CONFIRM_SAVED = "portal.payment.confirm"
 PERMISSION_SIGNUP_MANAGE = "portal.signup.manage"
 PERMISSION_INVITE_MANAGE = "portal.invite.manage"
 PERMISSION_CLINIC_KEYS_PUBLISH = "portal.mycarlos.clinic_keys.publish"
 PERMISSION_DELIVERY_UPLOAD = "portal.mycarlos.delivery.upload"
 PERMISSION_DELIVERY_EVENTS_READ = "portal.mycarlos.delivery.events.read"
 PERMISSION_DELIVERY_EVENTS_ACK = "portal.mycarlos.delivery.events.ack"
+# Hold design, stage 3: CARLOS reads each device's longest copy before it seals one.
+PERMISSION_DELIVERY_HOLDS_READ = "portal.mycarlos.delivery.holds.read"
 
 PERMISSION_APPROVAL_REQUESTS_READ = "portal.mycarlos.device_approval.requests.read"
 PERMISSION_APPROVAL_CHALLENGES_PUBLISH = "portal.mycarlos.device_approval.challenges.publish"
@@ -85,7 +89,7 @@ SYSTEM_JOBS: Mapping[str, SystemJob] = MappingProxyType(
         JOB_PAYMENT_SETTLEMENT: SystemJob(
             name=JOB_PAYMENT_SETTLEMENT,
             display_name="Clinic payment settlement",
-            permissions=frozenset({PERMISSION_REPORT_PAID}),
+            permissions=frozenset({PERMISSION_REPORT_PAID, PERMISSION_CONFIRM_SAVED}),
         ),
         JOB_BOOKING_SYNC: SystemJob(
             name=JOB_BOOKING_SYNC,
@@ -121,6 +125,7 @@ SYSTEM_JOBS: Mapping[str, SystemJob] = MappingProxyType(
                     PERMISSION_DELIVERY_UPLOAD,
                     PERMISSION_DELIVERY_EVENTS_READ,
                     PERMISSION_DELIVERY_EVENTS_ACK,
+                    PERMISSION_DELIVERY_HOLDS_READ,
                 }
             ),
         ),
@@ -133,10 +138,12 @@ JOB_ONLY_PERMISSIONS = APPROVAL_PERMISSIONS | frozenset(
     {
         PERMISSION_BOOKING_PROMPT_SYNC,
         PERMISSION_REPORT_PAID,
+        PERMISSION_CONFIRM_SAVED,
         PERMISSION_SIGNUP_MANAGE,
         PERMISSION_CLINIC_KEYS_PUBLISH,
         PERMISSION_DELIVERY_UPLOAD,
         PERMISSION_DELIVERY_EVENTS_READ,
         PERMISSION_DELIVERY_EVENTS_ACK,
+        PERMISSION_DELIVERY_HOLDS_READ,
     }
 )

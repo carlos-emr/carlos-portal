@@ -1,5 +1,11 @@
 # Real-data readiness record
 
+- **Covers:** the checks a clinic deployment must pass, with evidence, before it holds real patient
+  information.
+- **For:** operators and the clinic's approvers.
+- **Source of truth:** this record; `carlos-patient-portal-preflight` automates part of it.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 Complete this record for each clinic deployment before any real patient information is created,
 imported, or transmitted. Attach evidence to the clinic's change record; a checked box without a
 test result, ticket, or named approver is not evidence.

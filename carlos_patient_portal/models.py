@@ -12,6 +12,20 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The portal's tables and the fixed vocabularies they allow.
+
+Owns every SQLAlchemy model: accounts, sessions, MFA challenges, reset tokens, email-change
+requests, invites, sign-up requests, unlock secrets, booking prompts with their offered times and
+choices, payment requests, outbound deliveries, audit events, the shared assertion-nonce table,
+and the myCarlos device, key and mailbox tables. It also owns the constants for event types,
+statuses, lengths and vocabularies. The vocabularies are closed lists enforced by check
+constraints, so a prompt or a payment request is built from fixed values, never staff free text,
+and carries no clinical detail. Patient credentials (session, MFA, reset and invite tokens) and
+identity proofs are stored only as hashes or ciphertext.
+Changing a vocabulary or a column needs an Alembic migration under `migrations/`, and
+`database.check_database_schema_current` refuses to run against a schema that is not at its head.
+"""
+
 from datetime import UTC, date, datetime
 
 from sqlalchemy import (
@@ -54,6 +68,7 @@ AUDIT_EVENT_BOOKING_PROMPT_READ = "booking_prompt.read"
 AUDIT_EVENT_BOOKING_PROMPT_RESULT = "booking_prompt.result"
 AUDIT_EVENT_BOOKING_PROMPT_WITHDRAW = "booking_prompt.withdraw"
 AUDIT_EVENT_PAYMENT_REQUEST_CREATE = "payment_request.create"
+AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM = "payment_request.confirm"
 AUDIT_EVENT_PAYMENT_REQUEST_LIST = "payment_request.list"
 AUDIT_EVENT_PAYMENT_REQUEST_PAID = "payment_request.paid"
 AUDIT_EVENT_PAYMENT_REQUEST_READ = "payment_request.read"
@@ -1563,13 +1578,28 @@ class PatientPortalPaymentRequest(Base):
             "(status = 'paid' and paid_at is not null) or (status != 'paid' and paid_at is null)",
             name="ck_pp_payment_requests_paid_fields",
         ),
+        # The patient never sees an unconfirmed request, so one cannot have been read.
+        CheckConstraint(
+            "status != 'read' or confirmed_at is not null",
+            name="ck_pp_payment_requests_read_was_confirmed",
+        ),
         Index(
             "ux_pp_payment_requests_clinic_operation",
             "clinic_id",
             "operation_id",
             unique=True,
         ),
-        Index("ux_pp_payment_requests_clinic_invoice_ref", "clinic_id", "invoice_ref", unique=True),
+        # One shown request per invoice. An unconfirmed request is outside the index, so one that
+        # expired unseen (CARLOS never confirmed it) does not block the invoice's next request;
+        # create_payment_request refuses a second request while any other one still stands.
+        Index(
+            "ux_pp_payment_requests_clinic_invoice_ref",
+            "clinic_id",
+            "invoice_ref",
+            unique=True,
+            postgresql_where=text("confirmed_at is not null"),
+            sqlite_where=text("confirmed_at is not null"),
+        ),
         Index(
             "ix_pp_payment_requests_clinic_patient_created",
             "clinic_id",
@@ -1619,6 +1649,10 @@ class PatientPortalPaymentRequest(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When CARLOS confirmed it saved the request; until then the patient does not see it (Ben,
+    # 4 Dec 2026: "the portal waits to notify"). Set at creation for a CARLOS that does not ask to
+    # confirm, so older clients keep today's behaviour.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     withdrawn_by: Mapped[str | None] = mapped_column(
         String(MAX_BOOKING_PROMPT_ACTOR_LENGTH),
         nullable=True,
@@ -1953,6 +1987,7 @@ class PatientPortalAuditEvent(Base):
                 "'booking_prompt.read', 'booking_prompt.withdraw', "
                 "'booking_prompt.offer', 'booking_prompt.choice', 'booking_prompt.result', "
                 "'booking_prompt.decline', "
+                "'payment_request.confirm', "
                 "'payment_request.create', 'payment_request.list', 'payment_request.paid', "
                 "'payment_request.read', 'payment_request.withdraw', "
                 "'unlock_secret.create', 'unlock_secret.list', 'unlock_secret.read', "

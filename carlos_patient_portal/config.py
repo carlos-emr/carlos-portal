@@ -12,8 +12,23 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Runtime configuration: the `PATIENT_PORTAL_*` environment and the policy it must satisfy.
+
+`Settings` is the web process's configuration. `OutboxSettings` is the reduced set the delivery
+worker may hold. `MigrationDatabaseSettings` is the database URL alone, for migrations. Parsing
+lives here: the keyrings (outbox, unlock-secret, staff and job Ed25519 public keys) and the
+booking locations. So does every start-up refusal. Outside development the portal requires its
+own secrets (each at least the production minimum length), the internal API token, MFA, SMTP with
+STARTTLS and an HTTPS public URL, an HTTPS SMS webhook if one is set, distinct runtime, schema-owner
+and maintenance database roles, and an explicit opt-in before audit retention drops below the
+default. A development-only setting outside development is refused by name, never by value. These
+checks run at every process start and in production preflight, so a misconfigured deployment
+fails before it touches patient data.
+"""
+
 import json
 import re
+import tempfile
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64DecodeError
 from email.utils import parseaddr
@@ -100,7 +115,7 @@ MIN_AUDIT_RETENTION_DAYS = 30
 # allowlist entry can match an IPv6 literal in either form. The only pattern that would match is the
 # literal "[", which would accept every IPv6 host and is therefore not an option. Keeping the entry
 # implied IPv6 probes were supported when they always received 400. An IPv6-only probe must target a
-# hostname (or the canonical public host) rather than an address literal; see README.
+# hostname (or the canonical public host) rather than an address literal; see docs/configuration.md.
 DEFAULT_PROBE_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 DEFAULT_CLINIC_ID = "default"
 DEFAULT_CLINIC_NAME = "Your clinic"
@@ -349,6 +364,10 @@ class Settings(BaseSettings):
     # A payment request disappears from the patient's messages after this long unpaid; a paid one
     # stays as a record of payment.
     payment_request_ttl_days: int = Field(default=90, ge=1, le=366)
+    # How long a request CARLOS asked to confirm waits, unseen by the patient, for CARLOS's confirm
+    # that it saved the request. Never confirmed, it expires silently. The default covers two of
+    # CARLOS's hourly reconciliation runs after a failed immediate confirm.
+    payment_request_confirm_window_minutes: int = Field(default=180, ge=60, le=1440)
     # How the clinic wants to be paid (for example an Interac e-Transfer address, or "at the front
     # desk"), shown with every payment request as plain text. The clinic's own words: no markup,
     # escaped where shown. Unset, a request tells the patient to contact the clinic.
@@ -409,6 +428,12 @@ class Settings(BaseSettings):
     mycarlos_mailbox_device_downloads_per_minute: int = Field(default=60, ge=1)
     mycarlos_mailbox_device_receipts_per_minute: int = Field(default=120, ge=1)
     mycarlos_mailbox_clinic_sync_pages_per_minute: int = Field(default=120, ge=1)
+    # The clinic's hold (the hold-length design, stage 2): how long a sealed copy may wait for a
+    # device that says it takes that long. A device that says less, or nothing (7 days), is held
+    # to its own. Until the module settings are stored, this env setting is the clinic's.
+    # The floor is 7 days until stage 3 ships: today's CARLOS seals every copy for 7 days, so a
+    # shorter hold would refuse them all. Stage 3 (CARLOS writes the hold per device) lowers it.
+    mycarlos_mailbox_hold_days: int = Field(default=30, ge=7, le=90)
     public_base_url: str | None = Field(default=None, max_length=2048)
     # Linked from every page footer as the "Source code" offer AGPL-3.0 section 13 requires. Never
     # optional: the offer must be present on every page, so a blank value fails startup.
@@ -494,6 +519,12 @@ class Settings(BaseSettings):
     email_footer_ca_file: str | None = None
     email_footer_timeout_seconds: int = Field(default=5, ge=1, le=10)
     email_footer_audit_directory: str | None = None
+    # Development only (#135). A development portal prints no sign-in code and returns none; with
+    # no SMTP host it writes each outgoing email to this private file instead (default: a file in
+    # the system temp directory), so a developer and the browser checks can read it. Set the
+    # first to false to turn that off; the path is refused outside development.
+    development_mail_outbox: bool = True
+    development_mail_outbox_path: Path | None = None
     sms_webhook_url: str | None = Field(default=None, max_length=2048)
     sms_webhook_token: SecretStr | None = None
     sms_sender_id: str = Field(default="CARLOS", min_length=1, max_length=32)
@@ -1408,7 +1439,15 @@ class Settings(BaseSettings):
                 "PATIENT_PORTAL_SMTP_FROM_ADDRESS is required when PATIENT_PORTAL_SMTP_HOST is set"
             )
 
+    @property
+    def resolved_development_mail_outbox_path(self) -> Path:
+        return self.development_mail_outbox_path or (
+            Path(tempfile.gettempdir()) / "patient-portal-development-mail.jsonl"
+        )
+
     def validate_smtp_transport(self) -> None:
+        if not self.is_development and self.development_mail_outbox_path is not None:
+            raise ValueError("PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH is only for development")
         if not self.is_development and self.smtp_host is not None:
             if not self.smtp_starttls:
                 raise ValueError("PATIENT_PORTAL_SMTP_STARTTLS must be enabled outside development")
@@ -1556,6 +1595,15 @@ class Settings(BaseSettings):
                 "PATIENT_PORTAL_CLINIC_NAME must be explicitly configured outside development"
             )
 
+    def validate_payment_request_policy(self) -> None:
+        # The confirm extends an unconfirmed request from the window to the full life, so the
+        # window must be shorter; otherwise every request CARLOS asks to confirm is refused.
+        if self.payment_request_confirm_window_minutes >= self.payment_request_ttl_days * 1440:
+            raise ValueError(
+                "PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES must be shorter than "
+                "PATIENT_PORTAL_PAYMENT_REQUEST_TTL_DAYS"
+            )
+
     def validate_session_policy(self) -> None:
         if self.session_idle_timeout_seconds > self.session_ttl_seconds:
             raise ValueError(
@@ -1673,6 +1721,7 @@ class Settings(BaseSettings):
         self.validate_database_transport_policy()
         self.validate_clinic_policy()
         self.validate_session_policy()
+        self.validate_payment_request_policy()
         self.validate_apns_policy()
         return self
 

@@ -1,5 +1,12 @@
 # Production deployment
 
+- **Covers:** deploying one clinic's portal: the image, the environment files, the database roles,
+  migrations, preflight, upgrades and rollback.
+- **For:** operators.
+- **Source of truth:** `scripts/production-deploy`, the `*.env.example` files in this folder,
+  `carlos_patient_portal/deploy/` and `carlos_patient_portal/preflight.py`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 This deployment runs one clinic's portal as two long-lived processes: the FastAPI web service and
 the durable outbound-message worker. They use separate environment files so the worker does not
 receive web-only identity, audit, internal-API, SMS, or unlock-secret credentials. A one-shot
