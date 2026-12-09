@@ -12,6 +12,20 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Runtime configuration: the `PATIENT_PORTAL_*` environment and the policy it must satisfy.
+
+`Settings` is the web process's configuration. `OutboxSettings` is the reduced set the delivery
+worker may hold. `MigrationDatabaseSettings` is the database URL alone, for migrations. Parsing
+lives here: the keyrings (outbox, unlock-secret, staff and job Ed25519 public keys) and the
+booking locations. So does every start-up refusal. Outside development the portal requires its
+own secrets (each at least the production minimum length), the internal API token, MFA, SMTP with
+STARTTLS and an HTTPS public URL, an HTTPS SMS webhook if one is set, distinct runtime, schema-owner
+and maintenance database roles, and an explicit opt-in before audit retention drops below the
+default. A development-only setting outside development is refused by name, never by value. These
+checks run at every process start and in production preflight, so a misconfigured deployment
+fails before it touches patient data.
+"""
+
 import json
 import re
 import tempfile
@@ -101,7 +115,7 @@ MIN_AUDIT_RETENTION_DAYS = 30
 # allowlist entry can match an IPv6 literal in either form. The only pattern that would match is the
 # literal "[", which would accept every IPv6 host and is therefore not an option. Keeping the entry
 # implied IPv6 probes were supported when they always received 400. An IPv6-only probe must target a
-# hostname (or the canonical public host) rather than an address literal; see README.
+# hostname (or the canonical public host) rather than an address literal; see docs/configuration.md.
 DEFAULT_PROBE_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 DEFAULT_CLINIC_ID = "default"
 DEFAULT_CLINIC_NAME = "Your clinic"
