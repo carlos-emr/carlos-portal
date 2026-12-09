@@ -86,8 +86,9 @@ def register_footer_audit_routes(
             raise HTTPException(status_code=422, detail="audit date is invalid") from None
         # No current-footer retrieval on historical reads. This is the same durable
         # volume used by web and outbox; the derived worker credential cannot read it.
+        # The development outbox's default directory included, so its records can be read too.
         store = FooterAuditStore(
-            runtime.settings.email_footer_audit_directory, runtime.settings.clinic_id
+            runtime.settings.resolved_email_footer_audit_directory, runtime.settings.clinic_id
         )
         try:
             result = store.list_attempts(day=day, limit=limit, before=before)

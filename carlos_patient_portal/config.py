@@ -1445,6 +1445,25 @@ class Settings(BaseSettings):
             Path(tempfile.gettempdir()) / "patient-portal-development-mail.jsonl"
         )
 
+    @property
+    def resolved_email_footer_audit_directory(self) -> str | None:
+        """Where the clinic footer audit is kept: the configured directory, if any.
+
+        Unconfigured, only a development portal whose mail goes to the development outbox (no SMTP
+        host) has a default, `patient-portal-development-footer-audit` in the system temp
+        directory, so its sign-in codes still reach the outbox with their audit record. Mail that
+        leaves the machine never uses it: a development SMTP sender, like production, needs the
+        configured directory.
+        """
+        if self.email_footer_audit_directory is not None:
+            return self.email_footer_audit_directory
+        if self.is_development and self.smtp_host is None and self.development_mail_outbox:
+            # Resolved, because the audit store refuses a directory reached through a link.
+            return str(
+                Path(tempfile.gettempdir()).resolve() / "patient-portal-development-footer-audit"
+            )
+        return None
+
     def validate_smtp_transport(self) -> None:
         if not self.is_development and self.development_mail_outbox_path is not None:
             raise ValueError("PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH is only for development")

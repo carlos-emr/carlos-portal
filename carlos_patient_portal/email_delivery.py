@@ -519,6 +519,23 @@ class SmtpPortalEmailSender:
             _footer_skipped(skipped)
 
 
+def _development_footer_audit_directory(settings: Settings) -> str | None:
+    """The outbox's footer audit directory, creating the development default if it is used.
+
+    The default is a fixed name in the shared temp directory, so it is created private here and
+    a directory already there is used only if it is this user's and private: the audit store
+    checks both on every use and refuses the email otherwise. A directory that cannot be made is
+    refused the same way, at the first email.
+    """
+    directory = settings.resolved_email_footer_audit_directory
+    if directory is not None and settings.email_footer_audit_directory is None:
+        try:
+            os.mkdir(directory, mode=0o700)
+        except OSError:
+            pass
+    return directory
+
+
 class DevelopmentOutboxEmailSender:
     """Development only: writes each outgoing email to a private file instead of sending it.
 
@@ -552,7 +569,7 @@ class DevelopmentOutboxEmailSender:
         self._footer_audit = (
             footer_audit
             if footer_audit is not None
-            else FooterAuditStore(settings.email_footer_audit_directory, settings.clinic_id)
+            else FooterAuditStore(_development_footer_audit_directory(settings), settings.clinic_id)
         )
 
     def _record(

@@ -22,6 +22,8 @@ footer audit record. FAKE branding and synthetic recipients only.
 
 import json
 import logging
+import stat
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,10 +34,11 @@ from carlos_patient_portal.email_delivery import (
     DevelopmentOutboxEmailSender,
     PortalEmailDeliveryError,
     PortalEmailFooterUnavailableError,
+    build_portal_email_sender,
 )
 from carlos_patient_portal.footer_audit import FooterAuditStore
 from tests.footer_support import FakeFooterProvider, fake_footer
-from tests.support import development_settings
+from tests.support import development_settings, production_settings
 
 RECIPIENT = "fake.patient@example.test"
 # (method, the outbox line's kind, the footer audit's kind, arguments)
@@ -211,15 +214,85 @@ def test_a_write_that_fails_records_the_attempt_as_failed(outbox, tmp_path):
     assert attempt["status"] == "failed"
 
 
-def test_an_unconfigured_development_portal_has_no_footerless_outbox(tmp_path):
-    # No footer URL and no audit directory: the outbox is no bypass of the footer. Not even a
-    # sign-in code is written, as an SMTP sender refuses it with the same settings.
-    path = tmp_path / "outbox.jsonl"
-    sender = DevelopmentOutboxEmailSender(
-        development_settings(development_mail_outbox=True, development_mail_outbox_path=path)
+@pytest.fixture
+def temp_directory(tmp_path, monkeypatch):
+    """The system temp directory, moved, as `tempfile` reads it."""
+    moved = tmp_path / "system-temp"
+    moved.mkdir()
+    monkeypatch.setenv("TMPDIR", str(moved))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    return moved
+
+
+DEFAULT_AUDIT = "patient-portal-development-footer-audit"
+
+
+def unconfigured_outbox(tmp_path: Path):
+    # No footer URL and no audit directory: a development portal as it starts with no settings.
+    return development_settings(
+        development_mail_outbox=True, development_mail_outbox_path=tmp_path / "outbox.jsonl"
     )
+
+
+def test_an_unconfigured_outbox_keeps_its_audit_in_a_private_temp_folder(tmp_path, temp_directory):
+    settings = unconfigured_outbox(tmp_path)
+    sender = build_portal_email_sender(settings)
+    assert isinstance(sender, DevelopmentOutboxEmailSender)
+    folder = temp_directory / DEFAULT_AUDIT
+    assert settings.resolved_email_footer_audit_directory == str(folder.resolve())
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+    # No footer source: a sign-in code still reaches the outbox, saying why it has no footer,
+    # with its audit record; every other email is refused, as over SMTP.
+    sender.send_code(recipient=RECIPIENT, code="FAKE-code", expires_in_seconds=600)
+    with pytest.raises(PortalEmailFooterUnavailableError):
+        sender.send_contact_change_notice(recipient=RECIPIENT)
+
+    (record,) = lines(settings.resolved_development_mail_outbox_path)
+    assert (record["kind"], record["code"], record["footer_skipped"]) == (
+        "mfa_code",
+        "FAKE-code",
+        "config",
+    )
+    (attempt,) = attempts(FooterAuditStore(str(folder.resolve()), settings.clinic_id))
+    assert (attempt["kind"], attempt["status"], attempt["footer_skipped"]) == (
+        "mfa",
+        "accepted",
+        "config",
+    )
+
+
+def test_a_default_folder_that_is_not_private_is_refused(tmp_path, temp_directory):
+    # The name is fixed in a shared directory: one left open (or made by another user) is
+    # never written to, and nothing reaches the outbox.
+    folder = temp_directory / DEFAULT_AUDIT
+    folder.mkdir(mode=0o755)
+    folder.chmod(0o755)
+    settings = unconfigured_outbox(tmp_path)
+    sender = build_portal_email_sender(settings)
 
     with pytest.raises(PortalEmailDeliveryError):
         sender.send_code(recipient=RECIPIENT, code="FAKE-code", expires_in_seconds=600)
 
-    assert not path.exists()
+    assert lines(settings.resolved_development_mail_outbox_path) == []
+    assert list(folder.iterdir()) == []
+
+
+def test_only_the_development_outbox_has_a_default_audit_folder(tmp_path, temp_directory):
+    configured = tmp_path / "configured-audit"
+    assert development_settings(
+        development_mail_outbox=True, email_footer_audit_directory=str(configured)
+    ).resolved_email_footer_audit_directory == str(configured)
+    # Mail that leaves the machine needs the configured directory, development or not.
+    assert (
+        development_settings(
+            development_mail_outbox=True, smtp_host="fake-smtp.internal"
+        ).resolved_email_footer_audit_directory
+        is None
+    )
+    assert (
+        development_settings(development_mail_outbox=False).resolved_email_footer_audit_directory
+        is None
+    )
+    assert production_settings().resolved_email_footer_audit_directory is None
+    assert not (temp_directory / DEFAULT_AUDIT).exists()

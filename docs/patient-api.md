@@ -349,8 +349,11 @@ in the system temp directory, or `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH`; 
 development, and the file is never part of an answer or a page. The outbox is portal email like
 any other: each line carries the current clinic footer (`footer`), or, for a sign-in code or a
 password reset during a footer outage, why it has none (`footer_skipped`), and takes the same
-footer audit record as SMTP ([clinic email footer](clinic-email-footer.md)). With no footer source
-or no footer audit directory configured it is refused as SMTP would be. The database
+footer audit record as SMTP ([clinic email footer](clinic-email-footer.md)). Its audit record is
+kept in `PATIENT_PORTAL_EMAIL_FOOTER_AUDIT_DIRECTORY`, or, unset, in a private
+`patient-portal-development-footer-audit` folder in the system temp directory. With no footer source
+configured, sign-in codes and resets still reach the outbox (`footer_skipped: "config"`) and every
+other email is refused, as over SMTP. The database
 stores keyed hashes of MFA codes, reset tokens, and session tokens. Sign-in, MFA, reset, lockout,
 unlock, and logout write audit events.
 
