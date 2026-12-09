@@ -48,6 +48,8 @@ PERMISSION_CLINIC_KEYS_PUBLISH = "portal.mycarlos.clinic_keys.publish"
 PERMISSION_DELIVERY_UPLOAD = "portal.mycarlos.delivery.upload"
 PERMISSION_DELIVERY_EVENTS_READ = "portal.mycarlos.delivery.events.read"
 PERMISSION_DELIVERY_EVENTS_ACK = "portal.mycarlos.delivery.events.ack"
+# Hold design, stage 3: CARLOS reads each device's longest copy before it seals one.
+PERMISSION_DELIVERY_HOLDS_READ = "portal.mycarlos.delivery.holds.read"
 
 PERMISSION_APPROVAL_REQUESTS_READ = "portal.mycarlos.device_approval.requests.read"
 PERMISSION_APPROVAL_CHALLENGES_PUBLISH = "portal.mycarlos.device_approval.challenges.publish"
@@ -123,6 +125,7 @@ SYSTEM_JOBS: Mapping[str, SystemJob] = MappingProxyType(
                     PERMISSION_DELIVERY_UPLOAD,
                     PERMISSION_DELIVERY_EVENTS_READ,
                     PERMISSION_DELIVERY_EVENTS_ACK,
+                    PERMISSION_DELIVERY_HOLDS_READ,
                 }
             ),
         ),
@@ -141,5 +144,6 @@ JOB_ONLY_PERMISSIONS = APPROVAL_PERMISSIONS | frozenset(
         PERMISSION_DELIVERY_UPLOAD,
         PERMISSION_DELIVERY_EVENTS_READ,
         PERMISSION_DELIVERY_EVENTS_ACK,
+        PERMISSION_DELIVERY_HOLDS_READ,
     }
 )
