@@ -206,6 +206,9 @@ def parse_fhir_numeric_id(resource_id: str) -> int:
 # Practitioner), the same as the patient reference a search without `_id` is audited under
 # ("Patient/portal-..."), and a document's database number.
 ISSUED_FHIR_ID = re.compile(r"(?:Patient/)?portal-[0-9a-f]{56}|[1-9][0-9]{0,18}")
+# Only a document has a numeric id. For any other resource a typed number is not an id this portal
+# issued, and could be a health card number, so its audit row gets the marker instead.
+ISSUED_FHIR_HASH_ID = re.compile(r"(?:Patient/)?portal-[0-9a-f]{56}")
 UNRECOGNIZED_AUDIT_RESOURCE_ID = "unrecognized"
 
 
@@ -226,7 +229,8 @@ def record_fhir_access(
     # What is stored is also plain ASCII and well inside the 128-character column, so it can never
     # break the column's length check either (an audit write that raises would turn a clean 404
     # into a 500).
-    if resource_id is not None and not ISSUED_FHIR_ID.fullmatch(resource_id):
+    issued_id = ISSUED_FHIR_ID if resource_type == "DocumentReference" else ISSUED_FHIR_HASH_ID
+    if resource_id is not None and not issued_id.fullmatch(resource_id):
         resource_id = UNRECOGNIZED_AUDIT_RESOURCE_ID
     record_audit_event(
         session,
@@ -293,7 +297,9 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="Patient",
-            resource_id=str(patient["id"]),
+            # The `_id` asked for, as the Organization and Practitioner searches record it (a typed
+            # number gets the marker); a search without one, under the patient's own id.
+            resource_id=resource_id if resource_id is not None else str(patient["id"]),
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )
@@ -419,7 +425,7 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="DocumentReference",
-            resource_id=resource_id or patient_reference,
+            resource_id=resource_id if resource_id is not None else patient_reference,
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )
@@ -528,7 +534,10 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="Organization",
-            resource_id=str(organization["id"]),
+            # The `_id` asked for, as the Practitioner search records it (stored only when it has
+            # an issued id's shape; an empty one is kept as asked, so it gets the marker); a
+            # search without one, under the clinic's own organization.
+            resource_id=resource_id if resource_id is not None else str(organization["id"]),
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )
@@ -636,7 +645,7 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="Practitioner",
-            resource_id=resource_id or fhir_patient_reference(account),
+            resource_id=resource_id if resource_id is not None else fhir_patient_reference(account),
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )

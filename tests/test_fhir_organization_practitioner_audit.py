@@ -129,29 +129,29 @@ def row_for(
     )
 
 
-def test_an_organization_search_is_audited_under_the_clinics_own_organization() -> None:
+def test_an_organization_search_is_audited_under_the_id_it_asked_for() -> None:
     app, client, headers = signed_in_patient()
     own = build_fhir_organization_id(CLINIC)
+    asked = build_fhir_organization_id("clinic-b")
 
     plain = client.get("/fhir/Organization", headers=headers)
-    # A search for an id that is not this clinic's finds nothing, and the row still names the
-    # clinic's own organization, not the id the caller typed.
-    other = client.get(
-        "/fhir/Organization",
-        params={"_id": build_fhir_organization_id("clinic-b")},
-        headers=headers,
-    )
+    # A search for an id that is not this clinic's finds nothing; its row names the id asked for,
+    # as a Practitioner search's does, so the trail shows what was looked up.
+    other = client.get("/fhir/Organization", params={"_id": asked}, headers=headers)
 
     assert (plain.json()["total"], other.json()["total"]) == (1, 0)
-    expected = row_for(
-        app,
-        event_type="fhir.search",
-        outcome="success",
-        resource_type="Organization",
-        resource_id=own,
-        reason="search",
-    )
-    assert fhir_rows(app) == [expected, expected]
+
+    def expected(resource_id: str) -> tuple:
+        return row_for(
+            app,
+            event_type="fhir.search",
+            outcome="success",
+            resource_type="Organization",
+            resource_id=resource_id,
+            reason="search",
+        )
+
+    assert fhir_rows(app) == [expected(own), expected(asked)]
 
 
 def test_an_organization_read_of_the_clinics_own_organization_is_audited_as_a_read() -> None:

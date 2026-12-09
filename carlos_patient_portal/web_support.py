@@ -1157,6 +1157,7 @@ def portal_template_context(
     email_passwords: EmailPasswordDashboardViewModel | None = None,
     messages: MessagesViewModel | None = None,
     new_message_count: int = 0,
+    messages_tile_on: bool = True,
     documents_tile: DocumentsTileViewModel | None = None,
     documents_tile_on: bool = True,
     mycarlos: MyCarlosViewModel | None = None,
@@ -1200,6 +1201,7 @@ def portal_template_context(
         clinic_contact_for_help(settings) if active_module == "help" else None
     )
     context["new_message_count"] = new_message_count
+    context["messages_tile_on"] = messages_tile_on
     context["new_messages_label"] = plural_text(
         text, "messages_new_count", new_message_count, locale
     ).format(count=new_message_count)
