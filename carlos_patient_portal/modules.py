@@ -199,8 +199,10 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.payment_requests_internal:internal_create_payment_request": _PAYMENTS,
     "routes.payment_requests_internal:internal_list_payment_requests": _PAYMENTS,
     "routes.payment_requests_internal:internal_withdraw_payment_request": _PAYMENTS,
+    "routes.payment_requests_internal:internal_confirm_payment_request": _PAYMENTS,
     "routes.payment_requests_internal:internal_mark_payment_request_paid": _PAYMENTS,
     "routes.payment_requests_internal:internal_report_paid_operation": _PAYMENTS,
+    "routes.payment_requests_internal:internal_report_confirmed_operation": _PAYMENTS,
     # myCarlos linking and pickup, including the routes outside its path prefixes.
     "internal_routes:internal_publish_clinic_keys": _MYCARLOS,
     "internal_routes:internal_list_mycarlos_devices": _MYCARLOS,
@@ -221,6 +223,7 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.mycarlos_mailbox:download": _MYCARLOS,
     "routes.mycarlos_mailbox:receipt": _MYCARLOS,
     "routes.mycarlos_mailbox:anchors": _MYCARLOS,
+    "routes.mycarlos_mailbox:device_holds": _MYCARLOS,
     "routes.mycarlos_approval:requests": _MYCARLOS,
     "routes.mycarlos_approval:approvals": _MYCARLOS,
     "routes.mycarlos_approval:codes": _MYCARLOS,
