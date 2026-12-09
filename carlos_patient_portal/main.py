@@ -1029,6 +1029,8 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 error=message_error,
                 messages_on=messages_on,
                 payment_requests_on=payment_requests_on,
+                # The choice and decline routes are this module's: off, no times are offered.
+                self_booking_on=switches[PortalModule.SELF_BOOKING],
             )
         new_message_count = 0
         if active_module == "dashboard":
@@ -1039,8 +1041,12 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             if payment_requests_on:
                 new_message_count += count_unread_requests_for_account(session, account_id)
         documents_tile: DocumentsTileViewModel | None = None
-        # The clinic's Documents tile switch: off shows no tile at all and reads no count.
-        documents_tile_on = switches[PortalModule.DOCUMENTS_TILE]
+        # The clinic's Documents tile switch: off shows no tile at all and reads no count. The live
+        # tile links to the myCarlos page, which is off with linking and pickup, so that switch
+        # hides it too (and the greyed "Future" one, which would promise what is off).
+        documents_tile_on = (
+            switches[PortalModule.DOCUMENTS_TILE] and switches[PortalModule.MYCARLOS_LINK_PICKUP]
+        )
         if (
             active_module == "dashboard"
             and documents_tile_on
@@ -1083,6 +1089,8 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 email_passwords=email_passwords,
                 messages=messages,
                 new_message_count=new_message_count,
+                # The messages page lists both (modules.SHARED_ROUTE_MODULES): off only with both.
+                messages_tile_on=messages_on or payment_requests_on,
                 documents_tile=documents_tile,
                 documents_tile_on=documents_tile_on,
                 mycarlos=mycarlos,

@@ -68,6 +68,7 @@ from carlos_patient_portal.models import (
     PatientPortalOutboundDelivery,
     utc_now,
 )
+from carlos_patient_portal.modules import PortalModule
 from carlos_patient_portal.outbound_messages import booking_prompt_update_email_message
 from carlos_patient_portal.system_jobs import JOB_BOOKING_SYNC
 from tests.support import (
@@ -597,6 +598,57 @@ def test_patient_sees_the_offered_times_in_the_clinic_time_zone() -> None:
     }
     # No inline script or style: the page keeps the strict CSP.
     assert "<script>" not in opened.text and "style=" not in opened.text
+
+
+def test_with_self_booking_off_an_offer_shows_no_times_and_says_to_contact_the_clinic() -> None:
+    app, patient, prompt_id = patient_with_offer()
+    app.state.module_switch_reader = lambda: {
+        module: module != PortalModule.SELF_BOOKING for module in PortalModule
+    }
+
+    opened = open_message(patient, prompt_id)
+
+    # The choice and decline routes are off with the module, so nothing on the page posts to them.
+    assert 'type="radio" name="slot"' not in opened.text
+    assert f"/portal/messages/{prompt_id}/choice" not in opened.text
+    assert f"/portal/messages/{prompt_id}/decline" not in opened.text
+    assert ">None of these work</button>" not in opened.text
+    assert "Appointments cannot be booked in this portal." in opened.text
+
+
+def test_with_self_booking_off_a_declined_offer_keeps_its_closed_state() -> None:
+    app, patient, prompt_id = patient_with_offer()
+    assert decline(patient, prompt_id).status_code == 303
+    app.state.module_switch_reader = lambda: {
+        module: module != PortalModule.SELF_BOOKING for module in PortalModule
+    }
+
+    page = open_message(patient, prompt_id)
+
+    # Times were offered and turned down: the page still says that, not that none were offered.
+    assert "To book, contact Example Clinic." in page.text
+    assert 'name="slot"' not in page.text
+    assert "Appointments cannot be booked in this portal." not in page.text
+
+
+def test_with_self_booking_off_an_open_offer_with_nothing_left_keeps_its_closed_state() -> None:
+    app = booking_app()
+    patient = TestClient(app)
+    browser_sign_in_seeded_patient(app, patient)
+    prompt_id = create_prompt(app, offered_slots=[slot("carlos:slot:1", FIRST)])
+    assert pick(app, patient, prompt_id).status_code == 303
+    assert report(app, prompt_id, only_choice(app).id, "slot_unavailable").status_code == 200
+    app.state.module_switch_reader = lambda: {
+        module: module != PortalModule.SELF_BOOKING for module in PortalModule
+    }
+
+    page = open_message(patient, prompt_id)
+
+    # Still open, but its only time was taken: the closed state and its notice, as with it on.
+    assert "That time was just taken. Please contact the clinic." in page.text
+    assert "To book, contact Example Clinic." in page.text
+    assert 'name="slot"' not in page.text
+    assert "Appointments cannot be booked in this portal." not in page.text
 
 
 def test_a_time_sent_in_utc_is_shown_in_clinic_time() -> None:

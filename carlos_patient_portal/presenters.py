@@ -367,8 +367,13 @@ def assemble_booking_offer(
     timezone_name: str,
     locale: str,
     booking_phone: str | None = None,
+    self_booking_on: bool = True,
 ) -> BookingOfferViewModel:
-    """The booking part of one opened prompt: the times to pick, the wait, or the booked time."""
+    """The booking part of one opened prompt: the times to pick, the wait, or the booked time.
+
+    With the clinic's self-booking off, the choice and decline routes are switched off with it, so
+    an open prompt offers no times: it says to contact the clinic, as one that never offered any.
+    A booked time or a pick already waiting for CARLOS is still shown; neither posts anything."""
 
     def slot_text(
         slot: PatientPortalBookingOfferedSlot | PatientPortalBookingChoice,
@@ -438,6 +443,10 @@ def assemble_booking_offer(
     }.get(closed_unanswered, (None, None))
     taken_notice = text[pick_again_key] if pick_again_key else None
     slots = current_offered_slots(session, prompt.id, now=now) if open_for_choice else []
+    # Self-booking off changes only a prompt with times left to pick: the choice and decline routes
+    # are off, so it says to contact the clinic. One with nothing left keeps its closed state below.
+    if slots and not self_booking_on:
+        return BookingOfferViewModel(state=BOOKING_VIEW_CONTACT)
     if slots:
         slot_views = []
         for slot in slots:
@@ -558,6 +567,7 @@ def assemble_messages(
     error: str | None = None,
     messages_on: bool = True,
     payment_requests_on: bool = True,
+    self_booking_on: bool = True,
 ) -> MessagesViewModel:
     """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's.
 
@@ -606,6 +616,7 @@ def assemble_messages(
                 timezone_name=timezone_name,
                 locale=locale,
                 booking_phone=booking_phone,
+                self_booking_on=self_booking_on,
             ),
         )
         if selected_prompt is not None
