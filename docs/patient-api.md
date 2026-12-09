@@ -290,6 +290,8 @@ is refused on every route.
   merged) creates `patient_portal_signup_card_attempts`
   and seeds it from the stored-request audit events of the last 30 days, so the per-card limit is
   not reset by the upgrade. Its downgrade drops the table, after which the per-card count starts from zero.
+  Stop every web worker of the old version before upgrading: mixed versions are not supported (an old
+  worker's stored requests make no counter row, and its audit rows would carry card hashes again).
 - Migration `0033_blank_signup_card_hashes` sets `resource_type` and `resource_id` to NULL
   on the earlier `signup.request`, `signup.claim` and `signup.result` events that carried a card
   hash (`signup_health_card`). It changes audit history and nothing else: every event keeps its

@@ -20,11 +20,16 @@ default). The keyed hash is not salted per row: with the database and the audit 
 card number can be confirmed against it.
 
 Upgrade creates `patient_portal_signup_card_attempts`: one row per stored request, holding only
-the clinic, the card's keyed hash and when. The application deletes rows once they leave the
+the clinic, the card's keyed hash and when. The application deletes rows soon after they leave the
 per-card window. Upgrade seeds it from the stored-request audit events of the last 30 days (the
-longest window the settings allow), so the limit is not reset by the upgrade; cleanup then deletes
-whatever is older than the configured window. From this revision on, audit rows name a request by
-its id and carry no card hash. Rows written before it keep theirs; 0033 blanks them.
+longest window the settings allow), each with its event's own time, so the limit is not reset by
+the upgrade. From this revision on, audit rows name a request by its id and carry no card hash.
+Rows written before it keep theirs; 0033 blanks them.
+
+Deploy with no older worker running: stop every web worker of the old version before this
+upgrade, and start only workers of this version after it. Mixed versions are not supported. An
+old worker would write stored requests that make no counter row, so new workers would not count
+them, and would write card hashes into audit rows after 0033 has blanked the earlier ones.
 
 Downgrade drops the table. The code before this revision counts audit events again, which from
 here on carry no card hash, so after a downgrade the per-card limit starts again from zero.

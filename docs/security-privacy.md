@@ -51,8 +51,11 @@ counted from audit events in the database, so every worker shares them.
 **What is stored.** Tokens and codes are stored as hashes. Outbox rows, unlock secrets and push
 tokens are encrypted under keyrings that can be rotated. Identity proofs are wiped once nothing
 will check them again. myCarlos documents are ciphertext the portal cannot read. Client addresses
-and sign-up health card numbers in audit events are keyed hashes
-(`PATIENT_PORTAL_AUDIT_HASH_SECRET`, `audit.hash_sensitive_reference`).
+in audit events are keyed hashes (`PATIENT_PORTAL_AUDIT_HASH_SECRET`,
+`audit.hash_sensitive_reference`). Sign-up health card numbers are not in the audit trail: the
+per-card limit counts a separate table that holds the card's keyed hash only while it can count
+(the window plus one hour, at most 30 days plus one hour), and migration 0033 blanked the hashes
+that sign-up audit rows held before it.
 
 **What is never written out.**
 
