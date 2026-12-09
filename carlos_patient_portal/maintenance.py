@@ -12,6 +12,23 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Operational maintenance behind `carlos-patient-portal-maintenance`.
+
+Owns the jobs an operator or scheduler runs:
+- audit retention: count and prune rows past `PATIENT_PORTAL_AUDIT_RETENTION_DAYS`, in batches;
+- an ordered JSON export batch for an append-only external audit sink;
+- cleanup of expired transient auth rows;
+- wiping identity proofs nothing will check again;
+- clearing booking data the moment it is no longer needed;
+- the outbox summary;
+- backup and restore of a file-backed SQLite database (development and demos only; production
+  runs PostgreSQL and uses its own backups).
+
+Everything works in bounded batches, so one run never holds a long lock. The SQLite copy is atomic
+and fsynced, opens the source read-only, and refuses to overwrite a target unless asked. Commands
+and their output are `cli`.
+"""
+
 import logging
 import os
 import sqlite3

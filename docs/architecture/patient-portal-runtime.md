@@ -1,5 +1,12 @@
 # Patient Portal Runtime — why the portal is a separate Python service
 
+- **Covers:** the decision to build the portal as a separate Python service beside CARLOS, and its
+  amendments.
+- **For:** reviewers and maintainers weighing a change to that decision.
+- **Source of truth:** this decision record. What has changed since it was written is in the
+  [architecture overview](overview.md#what-changed-since-the-runtime-decision-4-nov-2026).
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 **Status:** accepted for the MVP / pilot, open to revisit before general availability
 **Applies to:** this repository
 **Written:** 2026-08-13, from the implementation in
@@ -106,7 +113,7 @@ Accepted costs, stated plainly:
   database engines, two backup/restore procedures, two sets of security advisories.
 - Portal dependency advisories are release-blocking, not routine — the service handles credentials
   and the AES-256-GCM keys that protect patient passphrases. `cryptography` in particular is called
-  out in `README.md`.
+  out in [Local setup, "Dependency decisions"](../setup.md#dependency-decisions).
 - The clinic/deployment operator owns SMTP/SMS delivery, database and backup alerting, restore
   drills, and incident response; CARLOS maintainers own application regressions and migration
   compatibility. Runbooks must name both before pilot traffic.
@@ -213,7 +220,8 @@ These belong in this document but cannot be reconstructed from the code:
 
 ## See also
 
-- `README.md` — configuration, operations, and the current pilot-blocker list
+- [The documentation index](../index.md): setup, configuration and operations, and the per-clinic
+  [real-data readiness record](../../deploy/REAL_DATA_READINESS.md)
 - [CARLOS layer naming policy](https://github.com/carlos-emr/carlos/blob/develop/docs/architecture/layer-names.md)
   — the naming policy the portal's `*ViewModel`, `*ViewModelAssembler`, and service modules follow
 

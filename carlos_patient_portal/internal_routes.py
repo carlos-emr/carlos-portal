@@ -12,6 +12,21 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The CARLOS-facing internal API under `/internal/carlos/`.
+
+Registers the routes CARLOS calls: invites, account status and unlock, unlock secrets, contact
+review, booking prompts and their sync, sign-up results, payment requests, and myCarlos device and
+key routes when those are enabled. None are registered unless the internal API token is set. Each
+call needs the service Bearer token plus a signed assertion: a staff assertion for a provider's
+action, or a job assertion for a CARLOS background job. Each route declares its one caller and
+permission through `tag_caller_policy`, so a new route without that decision fails the build. A
+job-only permission on a person's assertion is refused on every route. An unauthenticated call or
+a refused job gets the same 404 as a missing route, so nothing reveals which routes exist. Every
+failed call is audited by its route template, never its raw path or query, since those hold values
+the caller chose. Verification of the assertions themselves is `staff_identity` and
+`job_identity`; the work behind each route is in the service modules.
+"""
+
 import logging
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass

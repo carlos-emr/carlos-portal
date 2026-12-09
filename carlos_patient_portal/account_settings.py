@@ -12,6 +12,19 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""A signed-in patient's own account settings, and the staff review of contact changes.
+
+Owns the password change, the email and phone changes and their confirmations, the MFA method, and
+the queue of verified contact changes that CARLOS staff review before syncing the chart. A change
+of password, MFA method or contact details needs the current password first (step-up). A changed
+email or phone moves only after its new destination proves ownership, a one-time link to the new
+address or a code to the new phone, and the current address gets the notice. Email and phone are
+recovery and MFA destinations, so a completed change revokes the account's sessions and pending
+reset links, and a locked or disabled account cannot have them moved. Tokens are looked up within
+the owning clinic's runtime only. The staff review records CARLOS's chart-sync decision against
+the exact revision it was shown, and never undoes the contact the patient verified.
+"""
+
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta

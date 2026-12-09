@@ -1,5 +1,12 @@
 # Patient portal product spec
 
+- **Covers:** what the portal does and does not do for patients and clinics, and its open product
+  decisions.
+- **For:** product owners, reviewers and contributors.
+- **Source of truth:** this spec; the code follows it, and a change to either lands in the same
+  pull request.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 > Moved here from issue #6 on 15 Oct 2026, so the spec can change in the same pull requests as the code. The discussion history (the 16 comments carried over from carlos-emr/carlos#3207) stays in #6. The architecture decision record is [`architecture/patient-portal-runtime.md`](architecture/patient-portal-runtime.md).
 
 ## Current product spec
