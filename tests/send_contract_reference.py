@@ -833,7 +833,7 @@ def check_times(created_at, expires_at, now):
 def check_request_ref(value, anytime):
     """A send names the upload request it answers: 22 characters of base64url, the clinic's own
     random handle. `null` (a message without a request) is refused (request_required) unless the
-    clinic's any-time switch is on (module `mycarlos_send_anytime`, capability `anytime_send`,
+    clinic's any-time switch is on (module `patient_send_any_time`, capability `anytime_send`,
     off by default and off with no stored value)."""
     if value is None:
         return None if anytime else "request_required"
@@ -1274,8 +1274,8 @@ def portal_admit(
 ):
     """What the portal does with a create (POST /sends) for the request it names. `row` is the
     portal's own row for that request_ref, or None. `requested` and `anytime` are the clinic's two
-    switches as the portal reads them (modules `mycarlos_send_requested`, default on, and
-    `mycarlos_send_anytime`, default off). Returns one of: created, same_record, request_required,
+    switches as the portal reads them (modules `patient_send_requested`, default on, and
+    `patient_send_any_time`, default off). Returns one of: created, same_record, request_required,
     request_limit, not_found.
 
     With the requested switch off, every send that names a request gets the one closed-window 404,
@@ -1561,13 +1561,13 @@ RULES = {
     "request_required": (
         "a send that answers a request names its live request_ref in its outer record and, sealed, "
         "in its signed envelope, and the two must be equal; a null request_ref is an any-time "
-        "message, accepted only while the clinic's any-time switch (mycarlos_send_anytime) is on, "
+        "message, accepted only while the clinic's any-time switch (patient_send_any_time) is on, "
         "which it is not by default nor with no stored value, and otherwise refused "
         "(request_required); an any-time message lands in the shared clinic queue"
     ),
     "two_clinic_switches": (
-        "the clinic's two switches are independent modules: mycarlos_send_requested (default on) "
-        "and mycarlos_send_anytime (default off, also with no stored value), each under the "
+        "the clinic's two switches are independent modules: patient_send_requested (default on) "
+        "and patient_send_any_time (default off, also with no stored value), each under the "
         "deployment ceiling; capabilities report them as requested_send and anytime_send. Off "
         "never deletes: every route of the module answers as a closed window, uploads in progress "
         "are lost at their next part or complete, a staff create is 409 module_disabled, and a "
@@ -2001,9 +2001,9 @@ CAPABILITIES = {
     ],
     "defaults": {"requested_send": True, "anytime_send": False},
     "note": (
-        "the clinic's two switches (Q13). requested_send (module mycarlos_send_requested, true by "
+        "the clinic's two switches (Q13). requested_send (module patient_send_requested, true by "
         "default): the clinic issues upload requests and accepts their answers, so the app offers "
-        "Send against a live, clinic-signed request. anytime_send (module mycarlos_send_anytime, "
+        "Send against a live, clinic-signed request. anytime_send (module patient_send_any_time, "
         "false by default and with no stored value): the app also offers a new message without a "
         "request; a portal that reports it falsely gets only a signed refused from the clinic. "
         "With both false the app offers nothing and says the clinic is not accepting messages. The "
@@ -2015,7 +2015,7 @@ CAPABILITIES = {
 # The clinic's two switches, as portal modules (carlos-portal #96: the deployment ceiling AND the
 # clinic's switch give the effective state). `default` is the clinic's switch with no stored value.
 MODULES = {
-    "mycarlos_send_requested": {
+    "patient_send_requested": {
         "capability": "requested_send",
         "default": True,
         "plain_words": "Patients may answer the clinic's upload requests",
@@ -2024,7 +2024,7 @@ MODULES = {
             "is the one closed-window 404; rows are kept and expire on their own schedule"
         ),
     },
-    "mycarlos_send_anytime": {
+    "patient_send_any_time": {
         "capability": "anytime_send",
         "default": False,
         "plain_words": "Patients may send at any time",

@@ -514,9 +514,9 @@ def test_two_clinic_switches_answering_requests_on_and_sending_any_time_off_by_d
     assert "unsolicited_send" not in caps["fields"]
     assert DOC.count("unsolicited_send") == 1  # only the revision note that retires it
     modules = FIXTURE["modules"]
-    assert set(modules) == {"mycarlos_send_requested", "mycarlos_send_anytime"}
-    assert modules["mycarlos_send_requested"]["default"] is True
-    assert modules["mycarlos_send_anytime"]["default"] is False
+    assert set(modules) == {"patient_send_requested", "patient_send_any_time"}
+    assert modules["patient_send_requested"]["default"] is True
+    assert modules["patient_send_any_time"]["default"] is False
     for key, module in modules.items():
         assert f"`{key}`" in DOC and module["capability"] in caps["fields"], key
         assert module["plain_words"] in DOC, key
