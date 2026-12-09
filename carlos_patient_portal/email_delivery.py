@@ -34,7 +34,7 @@ import stat
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from html import escape
-from typing import Protocol
+from typing import Literal, Protocol
 
 from carlos_patient_portal.clinic_footer import (
     FOOTER_FAILURE_REASONS,
@@ -46,6 +46,7 @@ from carlos_patient_portal.clinic_footer import (
 from carlos_patient_portal.config import Settings
 from carlos_patient_portal.footer_audit import (
     FOOTER_SKIPPABLE_KINDS,
+    FooterAuditAttempt,
     FooterAuditStore,
     FooterAuditUnavailableError,
 )
@@ -67,7 +68,6 @@ PORTAL_EMAIL_DELIVERY_ERROR_MESSAGE = "portal email delivery failed"
 # The footer's own reasons, plus: the audit record couldn't be written, or the MIME message
 # couldn't be built around the footer.
 EMAIL_FOOTER_FAILURE_REASONS = FOOTER_FAILURE_REASONS | {"audit", "message"}
-logger = logging.getLogger(__name__)
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,45 @@ def _footer_skipped(reason: str) -> None:
     logger.warning(
         "Portal email sent without footer: clinic footer unavailable (reason=%s)", reason
     )
+
+
+def _current_footer(
+    provider: ClinicFooterProvider, *, footer_optional: bool
+) -> tuple[ClinicFooterSnapshot | None, str | None]:
+    """The clinic footer for one new email, or why there is none.
+
+    Returns `(footer, None)`, or `(None, reason)` when the email may go without it. Every sender
+    takes the footer here, so the SMTP sender and the development outbox refuse and skip by the
+    same rules: an unavailable footer refuses the email (PortalEmailFooterUnavailableError) unless
+    `footer_optional` (a sign-in code or a password reset, D138), when it goes out without one and
+    the fixed, data-free reason is returned.
+    """
+    try:
+        return provider.snapshot(), None
+    except (ClinicFooterUnavailableError, OSError, ValueError) as failure:
+        if isinstance(failure, ClinicFooterUnavailableError):
+            skipped = failure.reason
+        else:
+            skipped = "transport" if isinstance(failure, OSError) else "content"
+        if not footer_optional:
+            raise _footer_failure(skipped) from None
+        return None, skipped
+
+
+def _prepare_footer_audit(
+    audit: FooterAuditStore,
+    footer: ClinicFooterSnapshot | None,
+    kind: str,
+    skipped: str | None,
+) -> FooterAuditAttempt:
+    """The durable audit record of one email before it leaves; no record, no email (any sender)."""
+    try:
+        if footer is not None:
+            return audit.prepare(footer, kind)
+        # Only reached with footer_optional; `skipped` holds the fixed reason.
+        return audit.prepare_skipped(kind, str(skipped))
+    except (FooterAuditUnavailableError, OSError, ValueError):
+        raise _footer_failure("audit") from None
 
 
 class PortalEmailSender(Protocol):
@@ -391,17 +430,7 @@ class SmtpPortalEmailSender:
         # This is the NEW-send preparation boundary. The same immutable value goes into both
         # MIME alternatives, the inline attachment and durable audit. Each stage that can stop
         # the email names itself in a fixed, data-free reason (see _footer_failure).
-        footer: ClinicFooterSnapshot | None = None
-        skipped: str | None = None
-        try:
-            footer = self._footer_provider.snapshot()
-        except (ClinicFooterUnavailableError, OSError, ValueError) as failure:
-            if isinstance(failure, ClinicFooterUnavailableError):
-                skipped = failure.reason
-            else:
-                skipped = "transport" if isinstance(failure, OSError) else "content"
-            if not footer_optional:
-                raise _footer_failure(skipped) from None
+        footer, skipped = _current_footer(self._footer_provider, footer_optional=footer_optional)
         try:
             if footer is not None:
                 body = message.get_content().rstrip()
@@ -437,14 +466,7 @@ class SmtpPortalEmailSender:
             message.as_bytes()
         except (OSError, ValueError):
             raise _footer_failure("message") from None
-        try:
-            if footer is not None:
-                attempt = self._footer_audit.prepare(footer, kind)
-            else:
-                # Only reached with footer_optional; `skipped` holds the fixed reason.
-                attempt = self._footer_audit.prepare_skipped(kind, str(skipped))
-        except (FooterAuditUnavailableError, OSError, ValueError):
-            raise _footer_failure("audit") from None
+        attempt = _prepare_footer_audit(self._footer_audit, footer, kind, skipped)
         submission_started = False
         accepted = False
         outcome = "failed"
@@ -506,34 +528,90 @@ class DevelopmentOutboxEmailSender:
     JSON object per line (`at`, `kind`, `recipient`, and the code or link the message carries),
     appended to a file only its owner can read, never followed through a link. It is built only
     by `build_portal_email_sender` in development, and refuses to be built anywhere else.
+
+    It is portal email like any other: each one goes through the same clinic-footer step as SMTP
+    (`_current_footer` and `_prepare_footer_audit`), so it carries the current footer (`footer`, its
+    plain text) or, for a sign-in code or a password reset during a footer outage, the fixed reason
+    it has none (`footer_skipped`); every other email is refused without the footer, and every one
+    without its durable audit record, exactly as SMTP refuses them.
     """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        footer_provider: ClinicFooterProvider | None = None,
+        footer_audit: FooterAuditStore | None = None,
+    ) -> None:
         if not settings.is_development:
             raise ValueError("the development mail outbox is only for development")
         self.path = settings.resolved_development_mail_outbox_path
+        self._footer_provider = (
+            footer_provider if footer_provider is not None else HttpsClinicFooterProvider(settings)
+        )
+        self._footer_audit = (
+            footer_audit
+            if footer_audit is not None
+            else FooterAuditStore(settings.email_footer_audit_directory, settings.clinic_id)
+        )
 
-    def _record(self, kind: str, recipient: str, **fields: object) -> None:
+    def _record(
+        self,
+        kind: str,
+        recipient: str,
+        *,
+        footer_kind: str,
+        footer_optional: bool = False,
+        **fields: object,
+    ) -> None:
+        """Append one email, with its footer, after its footer audit record is prepared.
+
+        `footer_kind` is the email's kind as the footer audit names it (the SMTP sender's), and
+        `footer_optional` is set only for a sign-in code and a password reset, as for SMTP.
+        """
+        if footer_optional and footer_kind not in FOOTER_SKIPPABLE_KINDS:
+            raise ValueError("only sign-in codes and password resets may go without the footer")
+        footer, skipped = _current_footer(self._footer_provider, footer_optional=footer_optional)
+        attempt = _prepare_footer_audit(self._footer_audit, footer, footer_kind, skipped)
+        footer_fields: dict[str, object] = (
+            {"footer": footer.plain} if footer is not None else {"footer_skipped": skipped}
+        )
         line = json.dumps(
-            {"at": datetime.now(UTC).isoformat(), "kind": kind, "recipient": recipient, **fields},
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "kind": kind,
+                "recipient": recipient,
+                **fields,
+                **footer_fields,
+            },
             separators=(",", ":"),
         )
+        outcome: Literal["accepted", "failed"] = "failed"
         try:
-            descriptor = os.open(
-                self.path,
-                os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
-                0o600,
-            )
-        except OSError as exc:
-            # A link in place of the file (O_NOFOLLOW), a directory, no permission.
-            raise PortalEmailDeliveryError(PORTAL_EMAIL_DELIVERY_ERROR_MESSAGE) from exc
-        try:
-            self._require_private_file(descriptor)
-            os.write(descriptor, (line + "\n").encode("utf-8"))
-        except OSError as exc:
-            raise PortalEmailDeliveryError(PORTAL_EMAIL_DELIVERY_ERROR_MESSAGE) from exc
+            try:
+                descriptor = os.open(
+                    self.path,
+                    os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
+                )
+            except OSError as exc:
+                # A link in place of the file (O_NOFOLLOW), a directory, no permission.
+                raise PortalEmailDeliveryError(PORTAL_EMAIL_DELIVERY_ERROR_MESSAGE) from exc
+            try:
+                self._require_private_file(descriptor)
+                os.write(descriptor, (line + "\n").encode("utf-8"))
+            except OSError as exc:
+                raise PortalEmailDeliveryError(PORTAL_EMAIL_DELIVERY_ERROR_MESSAGE) from exc
+            finally:
+                os.close(descriptor)
+            outcome = "accepted"
         finally:
-            os.close(descriptor)
+            try:
+                self._footer_audit.record_outcome(attempt, outcome)
+            except Exception:
+                logger.warning("Portal email footer outcome was not recorded")
+        if skipped is not None:
+            _footer_skipped(skipped)
 
     def _require_private_file(self, descriptor: int) -> None:
         """Refuse a file that is not ours alone: the 0600 of `os.open` holds only when it made it.
@@ -567,7 +645,15 @@ class DevelopmentOutboxEmailSender:
         expires_in_seconds: int,
         locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
-        self._record("mfa_code", recipient, code=code, expires_in_seconds=expires_in_seconds)
+        self._record(
+            "mfa_code",
+            recipient,
+            footer_kind="mfa",
+            # Sign-in must keep working during a footer outage (D138), as over SMTP.
+            footer_optional=True,
+            code=code,
+            expires_in_seconds=expires_in_seconds,
+        )
 
     def send_password_reset(
         self,
@@ -579,7 +665,13 @@ class DevelopmentOutboxEmailSender:
         locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
         self._record(
-            "password_reset", recipient, reset_url=reset_url, expires_in_seconds=expires_in_seconds
+            "password_reset",
+            recipient,
+            footer_kind="password_reset",
+            # A password reset must keep working during a footer outage (D138), as over SMTP.
+            footer_optional=True,
+            reset_url=reset_url,
+            expires_in_seconds=expires_in_seconds,
         )
 
     def send_contact_change_notice(
@@ -589,7 +681,7 @@ class DevelopmentOutboxEmailSender:
         message_id: str | None = None,
         locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
-        self._record("contact_change_notice", recipient)
+        self._record("contact_change_notice", recipient, footer_kind="contact_change")
 
     def send_booking_prompt_notice(
         self,
@@ -599,7 +691,12 @@ class DevelopmentOutboxEmailSender:
         message_id: str | None = None,
         locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
-        self._record("booking_prompt_notice", recipient, sign_in_url=sign_in_url)
+        self._record(
+            "booking_prompt_notice",
+            recipient,
+            footer_kind="booking_prompt",
+            sign_in_url=sign_in_url,
+        )
 
     def send_booking_prompt_update_notice(
         self,
@@ -609,7 +706,12 @@ class DevelopmentOutboxEmailSender:
         message_id: str | None = None,
         locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
-        self._record("booking_prompt_update_notice", recipient, sign_in_url=sign_in_url)
+        self._record(
+            "booking_prompt_update_notice",
+            recipient,
+            footer_kind="booking_prompt_update",
+            sign_in_url=sign_in_url,
+        )
 
     def send_email_change_confirmation(
         self,
@@ -622,6 +724,7 @@ class DevelopmentOutboxEmailSender:
         self._record(
             "email_change_confirmation",
             recipient,
+            footer_kind="email_change_confirmation",
             confirmation_url=confirmation_url,
             expires_in_seconds=expires_in_seconds,
         )
@@ -629,7 +732,9 @@ class DevelopmentOutboxEmailSender:
     def send_email_change_requested_notice(
         self, *, recipient: str, locale: str = DEFAULT_OUTBOUND_LOCALE
     ) -> None:
-        self._record("email_change_requested_notice", recipient)
+        self._record(
+            "email_change_requested_notice", recipient, footer_kind="email_change_requested"
+        )
 
 
 def build_portal_email_sender(settings: Settings) -> PortalEmailSender | None:

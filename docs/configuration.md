@@ -567,7 +567,7 @@ feature or credential is absent until it is given.
 
 | Variable | Type | Default | Range | What it does |
 |---|---|---|---|---|
-| `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX` | `bool` | `true` |  | Development only, with no SMTP host: append each email (code or link included, one JSON line each) to a private local file instead of sending it (#135). `false` turns it off; an explicit `true` is refused outside development. |
+| `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX` | `bool` | `true` |  | Development only, with no SMTP host: append each email (code or link included, one JSON line each) to a private local file instead of sending it (#135). Each email carries the clinic footer and its footer audit record as over SMTP, so the `PATIENT_PORTAL_EMAIL_FOOTER_*` settings apply. `false` turns it off; an explicit `true` is refused outside development. |
 | `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH` | `Path \| None` | unset |  | Where that file is; unset, `patient-portal-development-mail.jsonl` in the system temp directory. An existing file is written only if it is a regular file of the portal's user with no group or other permission. Refused outside development. |
 | `PATIENT_PORTAL_EMAIL_FOOTER_AUDIT_DIRECTORY` | `str \| None` | unset |  | Absolute private directory (mode 0700) for the durable footer evidence of each send ([clinic email footer](clinic-email-footer.md)). Required with an SMTP host outside development. |
 | `PATIENT_PORTAL_EMAIL_FOOTER_CA_FILE` | `str \| None` | unset |  | Absolute path to a CA bundle for the footer endpoint; unset, the system trust store. |

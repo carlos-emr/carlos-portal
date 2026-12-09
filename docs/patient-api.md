@@ -346,7 +346,11 @@ written to only if it is a regular file of the portal's user with no group or ot
 `patient-portal-development-mail.jsonl`
 in the system temp directory, or `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH`; set
 `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX=false` to turn that off. The path is refused outside
-development, and the file is never part of an answer or a page. The database
+development, and the file is never part of an answer or a page. The outbox is portal email like
+any other: each line carries the current clinic footer (`footer`), or, for a sign-in code or a
+password reset during a footer outage, why it has none (`footer_skipped`), and takes the same
+footer audit record as SMTP ([clinic email footer](clinic-email-footer.md)). With no footer source
+or no footer audit directory configured it is refused as SMTP would be. The database
 stores keyed hashes of MFA codes, reset tokens, and session tokens. Sign-in, MFA, reset, lockout,
 unlock, and logout write audit events.
 

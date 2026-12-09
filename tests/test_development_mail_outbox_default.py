@@ -18,6 +18,7 @@ from carlos_patient_portal.email_delivery import (
     DevelopmentOutboxEmailSender,
     build_portal_email_sender,
 )
+from tests.footer_support import trust_fake_footer
 from tests.support import (
     STRONG_PASSWORD,
     activate_seeded_patient_account,
@@ -26,6 +27,13 @@ from tests.support import (
 
 OUTBOX_NAME = "patient-portal-development-mail.jsonl"
 REPOSITORY = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def trusted_clinic_footer(monkeypatch, tmp_path):
+    # The outbox takes the clinic footer like SMTP; here it is configured, with fake branding,
+    # and its audit directory is kept apart from the moved temp directory.
+    trust_fake_footer(monkeypatch, tmp_path / "footer-audit")
 
 
 @pytest.fixture
