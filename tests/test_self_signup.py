@@ -33,6 +33,7 @@ from carlos_patient_portal.models import (
 )
 from carlos_patient_portal.routes.signup import hold_response_floor
 from carlos_patient_portal.self_signup import (
+    SIGNUP_CARD_PURGE_MARGIN,
     SIGNUP_OUTCOME_RATE_LIMITED,
     SIGNUP_OUTCOME_STORED,
     SIGNUP_REASON_CLIENT_RATE_LIMITED,
@@ -577,17 +578,17 @@ def test_only_stored_requests_count_and_the_window_slides() -> None:
     # The refusal added no counter row: a refusal never counts, so a flood cannot keep the
     # patient out.
     assert len(card_attempts(app)) == 1
-    # A day later the stored request has left the window.
+    # A day and the purge margin later the stored request has left the window, and the margin.
     with app.state.session_factory.begin() as session:
         session.execute(
             update(PatientPortalSignupCardAttempt).values(
-                created_at=utc_now() - timedelta(days=1, minutes=1)
+                created_at=utc_now() - timedelta(days=1, minutes=1) - SIGNUP_CARD_PURGE_MARGIN
             )
         )
     sign_up(client_at(app, "203.0.113.32"))
 
     assert len(stored_requests(app)) == 2
-    # The next submission deleted the row that had left the window, and added its own.
+    # The next submission deleted the row that had left both, and added its own.
     assert len(card_attempts(app)) == 1
 
 

@@ -89,10 +89,17 @@ SIGNUP_ADMISSION_LOCK_ID = 0x43505349474E5550
 # Each submission also deletes up to this many expired requests, so a TTL is kept even between
 # cleanup-transient-auth runs. The work does not depend on what was typed.
 SIGNUP_PURGE_BATCH_SIZE = 100
-# The longest per-card window the settings allow (self_signup_health_card_window_seconds). Cleanup
-# called without the configured window keeps counter rows this long, so it never deletes one that
-# could still count.
+# The longest per-card window the settings allow (self_signup_health_card_window_seconds). The
+# cleanup job keeps counter rows this long plus SIGNUP_CARD_PURGE_MARGIN, whatever window it is
+# configured with, so no worker's window, however set, loses a row it still counts.
 MAX_SIGNUP_HEALTH_CARD_WINDOW = timedelta(days=30)
+# A counter row is deleted only this long after it left a window. A submission reads its clock
+# after it holds the admission lock, so two submissions on one clock never purge past each other;
+# the margin covers what that cannot: another host's clock running ahead, and a cleanup that does
+# not take the lock. Rows are safe while (how far a deleting clock runs ahead of a counting one) +
+# (how long a counting submission waited before it read its clock, which is zero after the lock)
+# stays under this margin.
+SIGNUP_CARD_PURGE_MARGIN = timedelta(hours=1)
 
 
 class SignupQueueFullError(Exception):
@@ -333,7 +340,8 @@ def purge_signup_card_attempts(
 ) -> int:
     """Delete up to `batch_size` counter rows created before `before`; return how many.
 
-    `before` is the start of the per-card window: an older row can no longer count, so it goes.
+    Callers pass the start of a per-card window less SIGNUP_CARD_PURGE_MARGIN: an older row can no
+    longer count, wherever its counting clock stands, so it goes.
     """
     outside_window = PatientPortalSignupCardAttempt.created_at < before
     attempt_ids = list(
@@ -429,12 +437,14 @@ def submit_signup_request(  # NOSONAR
     audited by its request id; no audit row carries the card's hash. Raises SignupQueueFullError
     when the backlog is full; the caller rolls back so the advisory lock is released at once.
     """
-    current_time = now or utc_now()
-    health_card_since = current_time - policy.health_card_window
     if session.get_bind().dialect.name == "postgresql":
         session.execute(select(func.pg_advisory_xact_lock(SIGNUP_ADMISSION_LOCK_ID)))
+    # The clock is read only once the lock is held: a submission that waited behind another never
+    # counts from an earlier time than the one before it purged from.
+    current_time = now or utc_now()
+    health_card_since = current_time - policy.health_card_window
     purge_expired_signup_requests(session, now=current_time)
-    purge_signup_card_attempts(session, before=health_card_since)
+    purge_signup_card_attempts(session, before=health_card_since - SIGNUP_CARD_PURGE_MARGIN)
     backlog = session.scalar(
         select(func.count(PatientPortalSignupRequest.id)).where(
             pending_signup_request_predicate(current_time)
