@@ -348,7 +348,11 @@ def purge_signup_card_attempts(
         session.scalars(
             select(PatientPortalSignupCardAttempt.id)
             .where(outside_window)
-            .order_by(PatientPortalSignupCardAttempt.id)
+            # The order of ix_pp_signup_card_attempts_created, so the batch is read from that index
+            # and nothing is scanned when no row has expired (this runs under the admission lock).
+            .order_by(
+                PatientPortalSignupCardAttempt.created_at, PatientPortalSignupCardAttempt.id
+            )
             .limit(batch_size)
         )
     )

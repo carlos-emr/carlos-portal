@@ -1953,11 +1953,11 @@ class PatientPortalSignupCardAttempt(Base):
     """One stored sign-up request, as the per-card limit counts it: the card's keyed hash and when.
 
     The limit used to count `signup.request` audit events by the card hash in `resource_id`, which
-    kept that hash for the whole audit retention. A row here lives little longer than it can still
-    count: each submission deletes rows older than its per-card window plus a margin
-    (SIGNUP_CARD_PURGE_MARGIN), and `cleanup-transient-auth` deletes rows older than the longest
-    window the settings allow plus that margin. It holds nothing else, so the audit trail can say
-    a request was stored without saying whose card it was.
+    kept that hash for the whole audit retention. A row here lives at most the longest window the
+    settings allow plus a margin (SIGNUP_CARD_PURGE_MARGIN), the age at which
+    `cleanup-transient-auth` deletes it; each submission deletes rows older than its own per-card
+    window plus the margin, so on a portal that takes sign-ups they go sooner. It holds nothing
+    else, so the audit trail can say a request was stored without saying whose card it was.
     """
 
     __tablename__ = "patient_portal_signup_card_attempts"
