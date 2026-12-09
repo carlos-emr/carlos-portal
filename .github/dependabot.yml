@@ -1,0 +1,28 @@
+# Dependabot: keep the SHA-pinned GitHub Actions in .github/workflows current.
+#
+# Every action in this repository is pinned to a full commit SHA (supply-chain
+# hygiene), which means nothing bumps them unless something opens a PR. This
+# config does that for the github-actions ecosystem only. Updates are grouped
+# into one PR per month because every Dependabot PR costs a full CI run; container
+# image digests (the PostgreSQL service image, the Dockerfile base images) stay
+# manual. Python and npm dependencies stay on their hash-pinned lock files.
+#
+# Dependabot rewrites the pinned SHA and the trailing "# vX.Y.Z" comment.
+# Copied from CARLOS EMR's configuration, without its "type: dependencies" label,
+# which this repository does not have.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Wait a week before proposing a newly published version: a freshly cut
+    # action release can be yanked or found malicious in its first days.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
