@@ -68,11 +68,12 @@ the mailbox, cannot open it, and deletes it once the device picks it up or it ex
 
 ## Development mail outbox
 
-On main: not yet; added by open pull request #140. With no SMTP host, a development portal would
-write its email to a local file instead of sending it (`PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX`,
-`PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH`). Main already refuses an explicit `true` for that
-setting outside development. Code: `config.py`
-(`validate_no_development_settings_outside_development`).
+With no SMTP host, a development portal writes each email to a private local file instead of
+sending it (#135): `patient-portal-development-mail.jsonl` in the system temp directory, or
+`PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH`; `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX=false` turns
+it off. Outside development the path and an explicit `true` are refused (the default and `false` stay
+valid). Code: `email_delivery.py`
+(`DevelopmentOutboxEmailSender`), `config.py`.
 
 ## Identity proof
 

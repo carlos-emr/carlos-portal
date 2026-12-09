@@ -336,9 +336,17 @@ curl -X POST http://127.0.0.1:8090/auth/password-reset/complete \
   -d '{"reset_token": "<reset_token>", "new_password": "Changed1!word"}'
 ```
 
-Development responses include `development_mfa_code` and `development_reset_token` only when needed
-for local testing. Production responses do not expose raw MFA codes or reset tokens. Configured SMTP
-delivers MFA codes and one-time password-reset links without storing their raw values. The database
+No response, in any environment, carries a raw MFA code or reset token (#135): a development portal
+does not print them on its pages or return them from the API either. Configured SMTP delivers MFA
+codes and one-time password-reset links without storing their raw values; for local testing point
+`PATIENT_PORTAL_SMTP_HOST` (and `PATIENT_PORTAL_SMTP_PORT`) at a test inbox and read the code or the
+link there. A development portal with no SMTP host sends nothing: it appends each email (the code
+or link included, one JSON line each) to a file only its owner can read (a file that already exists is
+written to only if it is a regular file of the portal's user with no group or other permission),
+`patient-portal-development-mail.jsonl`
+in the system temp directory, or `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH`; set
+`PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX=false` to turn that off. The path is refused outside
+development, and the file is never part of an answer or a page. The database
 stores keyed hashes of MFA codes, reset tokens, and session tokens. Sign-in, MFA, reset, lockout,
 unlock, and logout write audit events.
 

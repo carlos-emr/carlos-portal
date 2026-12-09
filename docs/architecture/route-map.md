@@ -179,6 +179,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/internal/carlos/patients/{demographic_no}/invites` | always on | `internal_routes.py` `internal_create_invite` |
 | POST | `/internal/carlos/patients/{demographic_no}/invites/prepare` | always on | `internal_routes.py` `internal_prepare_invite` |
 | POST | `/internal/carlos/patients/{demographic_no}/mycarlos/deliveries` | `mycarlos_link_pickup` | `routes/mycarlos_mailbox.py` `upload` |
+| GET | `/internal/carlos/patients/{demographic_no}/mycarlos/device-holds` | `mycarlos_link_pickup` | `routes/mycarlos_mailbox.py` `device_holds` |
 | GET | `/internal/carlos/patients/{demographic_no}/mycarlos/devices` | `mycarlos_link_pickup` | `internal_routes.py` `internal_list_mycarlos_devices` |
 | POST | `/internal/carlos/patients/{demographic_no}/mycarlos/devices/{device_key_id}/remove` | `mycarlos_link_pickup` | `internal_routes.py` `internal_remove_mycarlos_device` |
 | POST | `/internal/carlos/patients/{demographic_no}/payment-confirmations` | `payment_requests` | `routes/payment_requests_internal.py` `internal_report_confirmed_operation` |

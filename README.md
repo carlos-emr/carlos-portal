@@ -67,8 +67,8 @@ Green portal CI does not by itself prove that staff can reach these actions from
 ## Five-minute standalone demo
 
 This starts only the patient portal with disposable SQLite data. It does not require CARLOS,
-PostgreSQL, SMTP, or an SMS provider. SQLite and the on-page MFA code are development conveniences;
-do not use this configuration for patient data or a pilot deployment.
+PostgreSQL, SMTP, or an SMS provider. SQLite and the development mail file are development
+conveniences; do not use this configuration for patient data or a pilot deployment.
 
 From the repository root, run the following block in one shell with Python 3.11 or 3.12:
 
@@ -96,7 +96,10 @@ Open <http://127.0.0.1:8090/> and sign in with:
 
 - Username: `CarlosPatient`
 - Password: `Nectar` + `-Sparrow` + `-Quartz` + `-87!` (concatenate without spaces)
-- MFA: use the development code displayed on the verification page
+- MFA: the portal prints no code (#135). With no SMTP host a development portal writes the email to
+  a private file, `patient-portal-development-mail.jsonl` in the system temp directory (set
+  `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH` to move it): read the newest `"kind":"mfa_code"` line.
+  With `PATIENT_PORTAL_SMTP_HOST` set, read the message at your test inbox instead.
 
 The seeded account has twelve sample email-password records. Stop the server with `Ctrl+C`. The
 database is stored under the temporary directory printed by `echo "$PORTAL_DEMO_DIRECTORY"`; remove
