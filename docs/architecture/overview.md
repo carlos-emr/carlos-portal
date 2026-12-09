@@ -118,7 +118,8 @@ it was last edited:
   minutes), a keep-alive while the page is in use, and a blanked page when time is up.
 - A Preferences tab with appearance (System, Light, Dark, High contrast) and language, dark mode
   and forced-colours support, and optional clinic contact details on the Help page.
-- No patient value in an HL7 error or a FHIR audit row; bounded body reads on the staff and job
-  API.
+- No patient value in an HL7 error; no resource content or caller-typed id in a FHIR audit row
+  (the row still identifies the patient, so it is patient data); bounded body reads on the staff
+  and job API.
 - Finished invites' identity proofs are wiped.
 - The Merkle core of a clinic transparency log (`merkle_log.py`). It is not wired to anything yet.

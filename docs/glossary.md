@@ -49,7 +49,8 @@ internal API (`/internal/carlos/...`); the portal never calls CARLOS or reads it
 
 A CARLOS background process with no person behind it: `booking-sync`, `payment-settlement`,
 `signup-poll`, `key-publish`, `delivery-sync` or `device-approval-sync`. Each CARLOS job signs its
-calls with a job assertion and holds exactly one permission. The list is code, not configuration.
+calls with a job assertion that claims exactly one permission; the job itself may hold several
+(see the job table in the internal API guide). The list is code, not configuration.
 Code: `system_jobs.py`, `job_identity.py`.
 
 ## Confirm window

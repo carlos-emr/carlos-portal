@@ -79,10 +79,12 @@ one another permission, is a reviewed code change:
 
 | Job | Shown as | May hold | Routes |
 | --- | --- | --- | --- |
-| `payment-settlement` | Clinic payment settlement | `portal.payment.report_paid` | reports a previously recorded payment for an existing request |
+| `payment-settlement` | Clinic payment settlement | `portal.payment.report_paid`, `portal.payment.confirm` | reports a previously recorded payment for an existing request; `POST /internal/carlos/patients/{demographic_no}/payment-confirmations` (CARLOS has saved its own record) |
 | `booking-sync` | Clinic booking | `portal.booking_prompt.sync` | the two booking sync endpoints |
-| `signup-poll` | Patient self sign-up | `portal.signup.manage`, `portal.invite.manage` | the four sign-up request endpoints (claim, result, and the request's own invite: prepare and commit); the staff invite routes still take staff only |
+| `signup-poll` | Patient self sign-up | `portal.signup.manage`, `portal.invite.manage` | the six sign-up request endpoints under `/internal/carlos/signup-requests/`: `claim`, `{id}/result`, and the request's own invite: `invite/prepare`, `invite/commit-delivery`, `invite/resend` and `invite/resend/commit-delivery`; the staff invite routes still take staff only |
 | `key-publish` | Clinic signing keys | `portal.mycarlos.clinic_keys.publish` | `PUT /internal/carlos/mycarlos/clinic-keys`, only while Send to myCarlos is on |
+| `delivery-sync` | Clinic document delivery | `portal.mycarlos.delivery.upload`, `portal.mycarlos.delivery.events.read`, `portal.mycarlos.delivery.events.ack` | `POST /internal/carlos/patients/{demographic_no}/mycarlos/deliveries`, `GET /internal/carlos/mycarlos/delivery-events`, `POST /internal/carlos/mycarlos/delivery-events/ack` |
+| `device-approval-sync` | Clinic device approval | the seven `portal.mycarlos.device_approval.*` permissions | `GET /internal/carlos/mycarlos/device-approval-requests`, `device-approvals` and `device-approval-codes`; `PUT .../device-approval-requests/{request_id}/challenge`, `.../decision` and `.../codes/{attempt}/consumed` |
 
 A job call carries the same Bearer service token and, instead of the staff header, an
 `X-CARLOS-Job-Assertion`: the same compact `<payload>.<signature>` Ed25519 format, signed with

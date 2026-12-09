@@ -56,7 +56,11 @@ and sign-up health card numbers in audit events are keyed hashes
 
 **What is never written out.**
 
-- No patient value in an HL7 or FHIR error, or in a FHIR audit row.
+- No patient value in an HL7 or FHIR error.
+- No resource content in a FHIR audit row, and no id the caller typed unless it has the shape of an
+  id this portal issues (anything else is stored as `unrecognized`). The row does identify the
+  patient: it holds their username, account id and demographic number, so audit rows and their
+  exports are patient data and need the same access control.
 - No rejected configuration value in a start-up error: settings validation hides its input.
 - The HTTP access log is off outside development.
 - Refusals of staff, job and device calls carry fixed texts, never request details.
@@ -88,8 +92,9 @@ clinic-scoped, permission-checked, idempotent password in `pending` state using 
 After CARLOS successfully encrypts and sends the message it calls
 `/internal/carlos/unlock-secrets/{id}/publish`; send failure calls
 `/internal/carlos/unlock-secrets/{id}/revoke`. Patient and FHIR surfaces expose only published
-records. The caller supplies a service Bearer token plus
-authenticated CARLOS provider ID, display name, clinic ID, and permission headers. Stable provider
+records. The caller sends its service Bearer token and a signed staff assertion
+(`X-CARLOS-Staff-Assertion`) that carries the CARLOS provider, clinic and permissions; the portal
+checks the signature, and plain provider or permission headers are not accepted. Stable provider
 IDs and target secret IDs are retained in the audit trail.
 
 The normal internal API never accepts caller-supplied plaintext. Generated values use the PR #3135

@@ -89,9 +89,9 @@ Installed wheel deployments can run packaged migrations without a source checkou
 carlos-patient-portal-migrate
 ```
 
-This PR adds the portal foundation, initial staff invite table, initial patient account table, and
-initial audit event table. It also adds portal-owned session, MFA challenge, password reset token,
-and encrypted unlock-secret tables.
+The first migrations created the portal foundation: the staff invite, patient account and audit
+event tables, and the portal-owned session, MFA challenge, password reset token and encrypted
+unlock-secret tables. Later migrations, some of which guard their downgrades, follow.
 
 Migration `0005_pending_email_confirmation` refuses to downgrade while pending email-change
 requests or email-change audit events exist, so a rollback cannot silently discard evidence that a

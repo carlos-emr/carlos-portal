@@ -427,8 +427,8 @@ more than a line are explained at the start of this page, including
 Which process reads what:
 
 - **The web process** reads all of them (`Settings`).
-- **The outbox worker** (`OutboxSettings`) reads the same settings but refuses to start if it is
-  given a credential it has no use for: `MAINTENANCE_DATABASE_URL`, `IDENTITY_PROOF_SECRET`,
+- **The outbox worker** (`OutboxSettings`) reads the same settings but, outside development,
+  refuses to start if it is given a credential it has no use for: `MAINTENANCE_DATABASE_URL`, `IDENTITY_PROOF_SECRET`,
   `AUDIT_HASH_SECRET`, `UNLOCK_SECRET_ENCRYPTION_SECRET`, `UNLOCK_SECRET_ENCRYPTION_KEYRING`,
   `INTERNAL_HEALTH_TOKEN`, `INTERNAL_API_TOKEN`, `INTERNAL_API_TOKEN_PREVIOUS`, `DEV_ADMIN_TOKEN`,
   `SMS_WEBHOOK_URL` and `SMS_WEBHOOK_TOKEN`. Give it its own environment file
@@ -565,7 +565,7 @@ feature or credential is absent until it is given.
 | `PATIENT_PORTAL_SMS_TIMEOUT_SECONDS` | `int` | `10` | 1–60 | SMS webhook timeout. |
 | `PATIENT_PORTAL_SMS_WEBHOOK_URL` | `str \| None` | unset |  | The SMS provider webhook. Unset, SMS is off. |
 | `PATIENT_PORTAL_SMTP_FROM_ADDRESS` | `str \| None` | unset |  | Sender address for portal mail. |
-| `PATIENT_PORTAL_SMTP_HOST` | `str \| None` | unset |  | SMTP relay. Unset in development, mail goes to the development outbox file. |
+| `PATIENT_PORTAL_SMTP_HOST` | `str \| None` | unset |  | SMTP relay. Unset, the portal sends no email (outside development it refuses to start without one). A development outbox file for this case is in open pull request #140, not on main. |
 | `PATIENT_PORTAL_SMTP_PASSWORD` | `SecretStr \| None` | unset |  | SMTP password; set together with the user, or neither. |
 | `PATIENT_PORTAL_SMTP_PORT` | `int` | `25` | 1–65535 | SMTP port. |
 | `PATIENT_PORTAL_SMTP_STARTTLS` | `bool` | `false` |  | Use STARTTLS. Must be on outside development when an SMTP host is set. |

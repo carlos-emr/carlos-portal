@@ -83,8 +83,11 @@ python -m tests.delivery_contract_reference
 
 ## Rules that must never break
 
-- **No patient data in logs, errors or audit text.** No patient value goes in an HL7 or FHIR error
-  or a FHIR audit row. Settings validation hides rejected input. Refusals carry fixed texts. Client
+- **No patient data in logs, errors or audit text.** No patient value goes in an HL7 or FHIR error.
+  A FHIR audit row stores no resource content and no id the caller typed unless it has the shape
+  of an id this portal issues, but it does identify the patient (username, account id, demographic
+  number), so audit rows and their exports are patient data. Settings validation hides rejected
+  input. Refusals carry fixed texts. Client
   addresses and health card numbers in audit events are keyed hashes. See
   [Security and privacy](docs/security-privacy.md).
 - **Every route belongs to a portal module.** A new route needs its `ROUTE_MODULES` entry in
