@@ -252,7 +252,6 @@ def test_removal_commits_before_waiting_upload_cannot_create_or_resurrect_blob(p
                 device_key_id=device.device_key_id,
                 removed_by="staff",
                 now=datetime.fromtimestamp(NOW, tz=UTC),
-                mailbox_enabled=True,
             )
             pending = pool.submit(late_upload)
             assert connected.wait(5)

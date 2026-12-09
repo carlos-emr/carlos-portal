@@ -12,6 +12,19 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The FHIR R4 and HL7 v2.5.1 shapes of the patient identity this portal holds.
+
+Builds and validates the FHIR R4 resources served under `/fhir` (Patient, Organization,
+Practitioner, DocumentReference, OperationOutcome, the search Bundle and the CapabilityStatement)
+with `fhir.resources`. It also builds the HL7 v2.5.1 ADT A04 patient registration, checked against
+the packaged CARLOS conformance profile in `interop_profiles/`. The scope is deliberately narrow:
+the identity data this slice owns, not a general exchange server. Names, display text and
+identifiers are refused if they hold control characters. Profile errors describe a field's shape,
+never its value, so a validation message cannot carry a patient's details. Authentication and the
+patient scope of each read belong to the routes that call this module (`fhir`, `web_support`);
+the portal's FHIR access is a portal session, not SMART on FHIR.
+"""
+
 import json
 import re
 from collections.abc import Callable

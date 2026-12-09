@@ -12,6 +12,17 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The database engine, sessions, and the schema-version check.
+
+Owns `create_portal_engine` (pool sizes and every timeout, PostgreSQL's statement and lock
+timeouts, its search path, and READ COMMITTED pinned, which the booking writers rely on), the
+session factory, `session_scope`, and the start-up checks. `check_database_schema_current` refuses
+a database that is not at the packaged Alembic head, so code and schema never run out of step.
+Sessions do not expire objects on commit: handlers control their own transactions and read ids
+after commit, and an implicit reload there would block the event loop. Which drivers and roles a
+production deployment may use is decided in `config`; the tables are in `models`.
+"""
+
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path

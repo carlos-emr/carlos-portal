@@ -12,6 +12,16 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Sending the portal's SMS codes through the deployment's SMS gateway.
+
+`WebhookPortalSmsSender` posts a provider-neutral JSON message to the configured webhook with a
+Bearer token. `build_portal_sms_sender` returns None when no webhook is set. `config` requires the
+URL and token together, no credentials or query in the URL, and HTTPS outside development; HTTPS
+uses the default SSL context. The gateway's response is read up to a fixed size and no further.
+Every failure raises the same generic `PortalSmsDeliveryError`, so neither the phone number nor
+the gateway's reply reaches patient-visible text. The message text comes from `outbound_messages`.
+"""
+
 import json
 import ssl
 from http.client import HTTPConnection, HTTPException, HTTPSConnection

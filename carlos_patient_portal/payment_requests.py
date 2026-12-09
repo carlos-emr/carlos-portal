@@ -45,6 +45,7 @@ from carlos_patient_portal.models import (
     AUDIT_ACTOR_TYPE_PATIENT,
     AUDIT_ACTOR_TYPE_STAFF,
     AUDIT_ACTOR_TYPE_SYSTEM,
+    AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM,
     AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
     AUDIT_EVENT_PAYMENT_REQUEST_LIST,
     AUDIT_EVENT_PAYMENT_REQUEST_PAID,
@@ -182,15 +183,31 @@ def _request_for_operation(
     )
 
 
-def _request_for_invoice(
-    session: Session, *, clinic_id: str, invoice_ref: str
-) -> PatientPortalPaymentRequest | None:
-    return session.scalar(
-        select(PatientPortalPaymentRequest).where(
+def _expired_unseen(request: PatientPortalPaymentRequest, now: datetime) -> bool:
+    """CARLOS never confirmed it and its window passed: the patient never saw it, and never will."""
+    return (
+        request.confirmed_at is None
+        and request.status == PAYMENT_REQUEST_STATUS_SENT
+        and payment_request_state(request, now=now) == PAYMENT_REQUEST_STATE_EXPIRED
+    )
+
+
+def _invoice_in_use(session: Session, *, clinic_id: str, invoice_ref: str, now: datetime) -> bool:
+    """Whether another request for the invoice still stands.
+
+    A request that expired unseen does not count: without this, a CARLOS that missed the confirm
+    window (down, or its own save failed) could never send that invoice to the patient again.
+    Every other request does, whatever its state, as before.
+    """
+    requests = session.scalars(
+        select(PatientPortalPaymentRequest)
+        .where(
             PatientPortalPaymentRequest.clinic_id == clinic_id,
             PatientPortalPaymentRequest.invoice_ref == invoice_ref,
         )
+        .with_for_update()
     )
+    return any(not _expired_unseen(request, now) for request in requests)
 
 
 def _retry_result(
@@ -231,6 +248,7 @@ def create_payment_request(
     ttl: timedelta,
     timezone_name: str = "UTC",
     lookup_only: bool = False,
+    confirm_window: timedelta | None = None,
     today: date | None = None,
     now: datetime | None = None,
 ) -> CreatedPaymentRequest:
@@ -239,6 +257,12 @@ def create_payment_request(
     Retrying the same operation returns the same request and writes nothing more. The same
     operation, or the same invoice reference, with different values is refused. A patient without
     an active account gets nothing stored, so CARLOS can tell staff to contact them another way.
+
+    With ``confirm_window`` (CARLOS asked to confirm), the request is stored unconfirmed: the
+    patient does not see it until CARLOS confirms it saved its own record
+    (:func:`confirm_payment_request`, :func:`report_confirmed_operation`), and if no confirm comes
+    within the window it expires unseen. Without it, the request is confirmed at once, as for a
+    CARLOS from before the confirm. A retry returns the stored request either way.
 
     "Today" for the due date is the date in the clinic's time zone (``timezone_name``), not UTC:
     after about 19:00 in Ontario the UTC date is already tomorrow, and a due date of today must
@@ -261,6 +285,8 @@ def create_payment_request(
         raise ValueError("tax_cents must be between 0 and amount_cents")
     if ttl <= timedelta(0):
         raise ValueError("ttl must be positive")
+    if confirm_window is not None and not timedelta(0) < confirm_window < ttl:
+        raise ValueError("confirm_window must be positive and shorter than ttl")
     normalized_clinic_id = normalize_clinic_id(clinic_id)
     normalized_operation_id = _normalize_operation_id(operation_id)
     normalized_invoice_ref = _normalize_invoice_ref(invoice_ref)
@@ -297,12 +323,10 @@ def create_payment_request(
     if due_on > first_day + timedelta(days=MAX_DUE_DAYS_AHEAD):
         raise ValueError("due_on must be from today to a year ahead")
     # One request per invoice reference: a different operation for the same reference is a second
-    # request for the same invoice, which staff withdraw and resend rather than stack.
-    if (
-        _request_for_invoice(
-            session, clinic_id=normalized_clinic_id, invoice_ref=normalized_invoice_ref
-        )
-        is not None
+    # request for the same invoice, which staff withdraw and resend rather than stack. One that
+    # expired unseen is not a request the patient has, so it does not stand in the way.
+    if _invoice_in_use(
+        session, clinic_id=normalized_clinic_id, invoice_ref=normalized_invoice_ref, now=now
     ):
         raise PaymentRequestOperationConflictError()
 
@@ -325,7 +349,9 @@ def create_payment_request(
         created_by_id=normalized_created_by_id,
         created_at=now,
         due_on=due_on,
-        expires_at=now + ttl,
+        # Unconfirmed, the request lives only for the confirm window; the confirm extends it to ttl.
+        expires_at=now + (confirm_window if confirm_window is not None else ttl),
+        confirmed_at=None if confirm_window is not None else now,
     )
     try:
         with session.begin_nested():
@@ -502,14 +528,113 @@ def report_paid_operation(
     )
 
 
+def confirm_payment_request(
+    session: Session,
+    request_id: int,
+    *,
+    clinic_id: str,
+    confirmed_by: str,
+    confirmed_by_id: str | None,
+    ttl: timedelta,
+    now: datetime | None = None,
+) -> PatientPortalPaymentRequest:
+    """CARLOS saved its record of the request: from now on the patient sees it.
+
+    Idempotent: confirming again changes nothing. A withdrawn, paid or expired request is returned
+    unchanged and stays unseen; CARLOS reads its state from the answer and, for an expired one,
+    sends a new request.
+    """
+    normalized_clinic_id = normalize_clinic_id(clinic_id)
+    normalized_actor = normalize_staff_actor(confirmed_by)
+    normalized_actor_id = normalize_staff_actor_id(confirmed_by_id, normalized_actor)
+    request = _locked_request(session, request_id, normalized_clinic_id)
+    return _confirm_locked_request(
+        session, request, normalized_actor, normalized_actor_id, ttl, None, now
+    )
+
+
+def report_confirmed_operation(
+    session: Session,
+    principal: JobPrincipal,
+    *,
+    demographic_no: int,
+    operation_id: str,
+    invoice_ref: str,
+    request_id: int | None,
+    ttl: timedelta,
+    now: datetime | None = None,
+) -> PatientPortalPaymentRequest:
+    """The hourly job's confirm of a request CARLOS saved: matched like a settlement report."""
+    request = _request_for_operation(
+        session, clinic_id=principal.clinic_id, operation_id=operation_id
+    )
+    if (
+        request is None
+        or request.demographic_no != demographic_no
+        or request.invoice_ref != invoice_ref
+        or (request_id is not None and request.id != request_id)
+    ):
+        raise PaymentRequestNotFoundError()
+    return _confirm_locked_request(
+        session, request, principal.display_name, principal.actor_id, ttl, principal, now
+    )
+
+
+def _confirm_locked_request(
+    session: Session,
+    request: PatientPortalPaymentRequest,
+    actor: str,
+    actor_id: str | None,
+    ttl: timedelta,
+    job: JobPrincipal | None,
+    now: datetime | None,
+) -> PatientPortalPaymentRequest:
+    if ttl <= timedelta(0):
+        raise ValueError("ttl must be positive")
+    now = now or utc_now()
+    if request.confirmed_at is not None or request.status in _STATUSES_THAT_DO_NOT_EXPIRE:
+        return request
+    if payment_request_state(request, now=now) == PAYMENT_REQUEST_STATE_EXPIRED:
+        return request
+    try:
+        with session.begin_nested():
+            request.confirmed_at = now
+            request.expires_at = now + ttl
+            session.flush()
+    except IntegrityError:
+        # Confirming would show a second request for an invoice another confirmed request holds
+        # (the partial unique index). Create refuses that, so only a race reaches here.
+        session.refresh(request)
+        raise PaymentRequestStateConflictError() from None
+    record_audit_event(
+        session,
+        event_type=AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM,
+        outcome=AUDIT_OUTCOME_SUCCESS,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM if job else AUDIT_ACTOR_TYPE_STAFF,
+        actor=actor,
+        actor_id=actor_id,
+        clinic_id=request.clinic_id,
+        assertion_key_id=job.key_id if job else None,
+        assertion_id=job.assertion_id if job else None,
+        demographic_no=request.demographic_no,
+        account_id=request.account_id,
+        resource_type="payment_request",
+        resource_id=str(request.id),
+    )
+    return request
+
+
 def record_unmatched_settlement(
     session: Session,
     principal: JobPrincipal,
     *,
     demographic_no: int,
     operation_id: str,
+    event_type: str = AUDIT_EVENT_PAYMENT_REQUEST_PAID,
 ) -> None:
     """Leave a trace of a signed report that settled nothing, so probing with a job key shows.
+
+    ``event_type`` names the report: a settlement (paid, the default) or a late confirm.
 
     The caller answers the same uniform 404 as before; this only adds the audit row. It stores
     the job, its key and nonce, the clinic, the patient and the operation id the report named,
@@ -517,7 +642,7 @@ def record_unmatched_settlement(
     """
     record_audit_event(
         session,
-        event_type=AUDIT_EVENT_PAYMENT_REQUEST_PAID,
+        event_type=event_type,
         outcome=AUDIT_OUTCOME_FAILURE,
         actor_type=AUDIT_ACTOR_TYPE_SYSTEM,
         actor=principal.display_name,
@@ -568,10 +693,12 @@ def _visible_to_account(account_id: int, now: datetime) -> tuple[ColumnElement[b
     """Which of an account's requests the patient sees.
 
     A sent or read request before its expiry, and a paid one (for a record of payment) for as long
-    as the portal keeps it; a withdrawn or expired unpaid one drops out.
+    as the portal keeps it; a withdrawn or expired unpaid one drops out. Nothing CARLOS has not
+    confirmed is ever shown, whatever its state.
     """
     return (
         PatientPortalPaymentRequest.account_id == account_id,
+        PatientPortalPaymentRequest.confirmed_at.is_not(None),
         (PatientPortalPaymentRequest.status == PAYMENT_REQUEST_STATUS_PAID)
         | (
             PatientPortalPaymentRequest.status.in_(

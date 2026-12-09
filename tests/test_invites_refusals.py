@@ -38,6 +38,7 @@ from carlos_patient_portal.invites import (
     prepare_resend_invite,
     resend_invite,
     revoke_invite,
+    wipe_identity_proof,
 )
 from carlos_patient_portal.models import (
     INVITE_STATUS_PENDING,
@@ -277,6 +278,7 @@ def test_a_preparation_that_is_no_longer_prepared_cannot_be_activated(factory) -
         invite.encrypted_invite_token = None
         invite.invite_token_nonce = None
         invite.invite_token_key_id = None
+        wipe_identity_proof(invite)  # as every real supersede does (ck_pp_invites_proof_wiped_...)
         session.flush()
         with pytest.raises(InvitePreparationConflictError):
             activate(session, invite)
@@ -299,6 +301,7 @@ def test_a_resend_preparation_is_not_activated_when_its_original_is_no_longer_pe
         original, _ = create_service_invite(session)
         prepared, _ = resend_prepare(session, original.id)
         original.status = "superseded"
+        wipe_identity_proof(original)
         session.flush()
         with pytest.raises(InvitePreparationConflictError):
             activate(session, prepared)

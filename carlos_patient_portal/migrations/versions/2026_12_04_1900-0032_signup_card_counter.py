@@ -29,11 +29,11 @@ its id and carry no card hash. Rows written before it keep theirs; 0033 blanks t
 Downgrade drops the table. The code before this revision counts audit events again, which from
 here on carry no card hash, so after a downgrade the per-card limit starts again from zero.
 
-0031 is reserved for payment confirmation. Until that lands this revises 0030; whichever lands
-later points its down_revision at the line's head.
+Written to revise 0030; 0036, 0031 and 0037 landed first, so this revises the line's head at the
+time of merging, 0037. The number stays 0032: revision ids are names, the chain is the order.
 
 Revision ID: 0032_signup_card_counter
-Revises: 0030_signup_invite_unique
+Revises: 0037_mycarlos_hold_length
 Create Date: 2026-12-04 19:00:00+00:00
 """
 
@@ -45,7 +45,7 @@ from alembic import op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
     "revision": "0032_signup_card_counter",
-    "down_revision": "0030_signup_invite_unique",
+    "down_revision": "0037_mycarlos_hold_length",
     "branch_labels": None,
     "depends_on": None,
 }

@@ -49,7 +49,6 @@ from carlos_patient_portal.models import (
 from carlos_patient_portal.token_keys import PortalTokenKeys
 from tests.support import (
     CSRF_TOKEN_PATTERN,
-    DEVELOPMENT_MFA_CODE_PATTERN,
     MFA_CHALLENGE_TOKEN_PATTERN,
     STRONG_PASSWORD,
     RecordingPortalEmailSender,
@@ -58,6 +57,7 @@ from tests.support import (
     get_csrf_token,
     migrated_development_app,
     non_development_settings_values,
+    sent_mfa_codes,
     sign_in_patient_api_session,
 )
 from tests.test_mycarlos_availability_store import migrated  # noqa: F401
@@ -65,14 +65,24 @@ from tests.test_mycarlos_availability_store import migrated  # noqa: F401
 PENDING_COOKIE = web_support.MFA_PENDING_COOKIE_NAME
 
 
-def full_cooldown_retry_after(refused) -> str:
-    """The refusal's Retry-After, right after the one send: the whole 60 s cooldown.
+@pytest.fixture
+def frozen_sign_in_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Holds the sign-in's clock at one instant, so the send and the refusal share it.
 
-    It is counted from the clock at the refusal, so a slow runner can be a second past the send
-    (59 on a 41-minute CI run); anything else is a real change.
+    The cooldown is counted from the clock at the refusal; on a real clock a slow runner can be a
+    second past the send (59 on a 41-minute CI run). Frozen, the refusal is exactly at the send.
+    """
+    instant = utc_now()
+    monkeypatch.setattr(auth, "utc_now", lambda: instant)
+
+
+def full_cooldown_retry_after(refused) -> str:
+    """The refusal's Retry-After, at the instant of the one send: the whole 60 s cooldown.
+
+    Callers use `frozen_sign_in_clock`.
     """
     seconds = refused.headers["retry-after"]
-    assert seconds in {"59", "60"}
+    assert seconds == "60"
     return seconds
 
 
@@ -88,15 +98,22 @@ def form_sign_in(client: TestClient):
     )
 
 
+def _emailed_codes(client: TestClient) -> list[str]:
+    sender = getattr(client.app.state, "test_email_sender", None)
+    return sent_mfa_codes(sender) if getattr(sender, "messages", None) is not None else []
+
+
 def first_sign_in(client: TestClient):
     """The first sign-in: a code is sent and the code page is shown; returns the page and values."""
+    # A development portal prints no code (#135): the code is the one this sign-in emailed, read
+    # from the app's recording sender, or "" where this sign-in emailed none.
+    before = len(_emailed_codes(client))
     response = form_sign_in(client)
     assert response.status_code == 200
     token = MFA_CHALLENGE_TOKEN_PATTERN.search(response.text)
-    code = DEVELOPMENT_MFA_CODE_PATTERN.search(response.text)
-    # The development code line is English text: other languages' pages do not carry it.
     assert token is not None
-    return response, token.group(1), code.group(1) if code is not None else ""
+    codes = _emailed_codes(client)
+    return response, token.group(1), codes[-1] if len(codes) > before else ""
 
 
 def challenge_and_account(app) -> tuple[PatientPortalMfaChallenge, PatientPortalAccount]:
@@ -203,6 +220,7 @@ def test_resuming_resets_no_limit_and_does_not_extend_the_challenge() -> None:
         assert len(list(session.scalars(select(PatientPortalMfaChallenge)))) == 1
 
 
+@pytest.mark.usefixtures("frozen_sign_in_clock")
 def test_without_the_cookie_the_refusal_and_retry_after_are_unchanged() -> None:
     sender = RecordingPortalEmailSender()
     app = migrated_development_app(email_sender=sender)
@@ -221,6 +239,7 @@ def test_without_the_cookie_the_refusal_and_retry_after_are_unchanged() -> None:
 
 
 @pytest.mark.parametrize("stale", ["expired", "cancelled", "unknown_token"])
+@pytest.mark.usefixtures("frozen_sign_in_clock")
 def test_a_stale_cookie_keeps_the_refusal_and_is_cleared(stale: str) -> None:
     sender = RecordingPortalEmailSender()
     app = migrated_development_app(email_sender=sender)
@@ -291,6 +310,62 @@ def test_another_accounts_challenge_or_method_is_not_resumed() -> None:
     assert resumed.resumed_sent_at == challenge.created_at
 
 
+def test_a_challenge_its_account_can_no_longer_receive_is_not_resumed() -> None:
+    """The challenge itself still matches (same account, method, pending, unexpired), but the
+    delivery it would resume is no longer one the account may use: nothing is resumed.
+
+    This pins the function's own answer only (`None`, with the challenge left as it was). That the
+    route then keeps its cooldown refusal rather than a code page is not asserted here."""
+    app = migrated_development_app(session_secret="t" * 32)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    _page, token, _code = first_sign_in(client)
+    challenge, account = challenge_and_account(app)
+    assert challenge.delivery_method == "email"
+    session_secret = app.state.settings.session_secret
+    assert session_secret is not None
+    secret = PortalTokenKeys.derive(session_secret.get_secret_value()).mfa
+    now = utc_now().astimezone(UTC)
+
+    def resume(*, allow_email: bool):
+        # `account` is the row loaded before the account is disabled below, and stays that way on
+        # purpose: resuming only reads its id, and the delivery check re-reads the account by the
+        # challenge's own account_id, so the disabled state is what the last assertion exercises.
+        with app.state.session_factory() as session:
+            return auth.resume_pending_mfa_challenge(
+                session,
+                account,
+                delivery_method="email",
+                challenge_token=token,
+                challenge_token_secret=secret,
+                allow_email=allow_email,
+                now=now,
+            )
+
+    assert resume(allow_email=True) is not None
+    # Email codes switched off since the code was sent: the email challenge is not offered again.
+    assert resume(allow_email=False) is None
+    # The account was disabled since: nothing is resumed, even with email codes allowed.
+    with app.state.session_factory() as session, session.begin():
+        stored = session.get(PatientPortalAccount, account.id)
+        assert stored is not None
+        stored.status = "disabled"
+        stored.disabled_at = utc_now()
+        stored.disabled_by = "FAKE staff"
+    assert resume(allow_email=True) is None
+    # Resuming is read-only: the challenge is still pending, and its expiry, guess budget and code
+    # are unchanged, as is the send reservation on the account (the fields the neighbouring
+    # "resets no limit" test pins end to end).
+    after, after_account = challenge_and_account(app)
+    assert after.id == challenge.id
+    assert after.status == challenge.status
+    assert after.expires_at == challenge.expires_at
+    assert after.failed_attempts == challenge.failed_attempts
+    assert after.code_hash == challenge.code_hash
+    assert after_account.failed_mfa_count == account.failed_mfa_count
+    assert after_account.last_mfa_email_sent_at == account.last_mfa_email_sent_at
+
+
 def test_the_resume_is_audited_as_its_own_outcome_without_secrets() -> None:
     app = migrated_development_app()
     client = TestClient(app)
@@ -322,6 +397,7 @@ def test_the_resume_is_audited_as_its_own_outcome_without_secrets() -> None:
         assert secret not in row
 
 
+@pytest.mark.usefixtures("frozen_sign_in_clock")
 def test_a_json_client_is_never_resumed_and_ignores_the_cookie() -> None:
     sender = RecordingPortalEmailSender()
     app = migrated_development_app(email_sender=sender)
@@ -366,8 +442,9 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     script = ScriptDirectory.from_config(config)
     (head,) = script.get_heads()
     # 0028 (payment requests) follows 0027 on the one line, then 0029 and 0030 (the sign-up
-    # invite), 0032 (the sign-up card counter) and 0033 (blanked audit card hashes); this test is
-    # about 0027 itself.
+    # invite), 0036 (spent invite proofs), 0031 (payment request confirm), 0037 (the mailbox hold
+    # length), then 0032 (the sign-up card counter) and 0033 (blanked audit card hashes); this test
+    # is about 0027 itself.
     assert head == "0033_blank_signup_card_hashes"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None

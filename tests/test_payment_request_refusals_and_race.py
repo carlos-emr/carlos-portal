@@ -151,7 +151,7 @@ def test_a_retry_that_loses_the_insert_returns_the_request_that_won(app, monkeyp
     winner = first_request(app)
     before = counts(app)
     calls = miss_once(monkeypatch, "_request_for_operation")
-    monkeypatch.setattr(payment_requests, "_request_for_invoice", lambda session, **kwargs: None)
+    monkeypatch.setattr(payment_requests, "_invoice_in_use", lambda session, **kwargs: False)
     with app.state.session_factory() as session:
         retried = create_payment_request(session, **arguments())
         # The savepoint took the failed insert back: the caller's transaction still commits.
@@ -166,7 +166,7 @@ def test_a_lost_insert_with_other_values_or_only_the_same_invoice_is_a_conflict(
 ) -> None:
     first_request(app)
     before = counts(app)
-    monkeypatch.setattr(payment_requests, "_request_for_invoice", lambda session, **kwargs: None)
+    monkeypatch.setattr(payment_requests, "_invoice_in_use", lambda session, **kwargs: False)
     # The same operation with another amount: the row that won does not match, so it is refused.
     miss_once(monkeypatch, "_request_for_operation")
     with app.state.session_factory() as session:

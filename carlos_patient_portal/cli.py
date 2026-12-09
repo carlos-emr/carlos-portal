@@ -12,6 +12,24 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The packaged command-line entry points.
+
+Each function here is a console script in `pyproject.toml`:
+- `carlos-patient-portal-migrate`: Alembic upgrade;
+- `-preflight`: validate the live configuration and database before accepting patient data;
+- `-deployment-probe`: secret-free release-policy and database identity for orchestration;
+- `-maintenance`: audit prune and export, transient-row cleanup, unlock-secret re-encryption,
+  outbox status, SQLite backup and restore, and the Argon2 capacity benchmark;
+- `-outbox-worker`: the durable outbound-delivery worker.
+
+The commands do the argument handling and output; the work is in `maintenance`, `database` and
+`delivery_outbox`. Output is read by operators and deployment tooling, so it never carries a
+secret, a database URL or exception text that might hold one: a failure names only its error type.
+The worker and its health check load `OutboxSettings`, a reduced secret set, never the web
+settings. The worker survives transient database faults; it exits only for configuration faults
+found before its loop starts.
+"""
+
 import json
 import logging
 from argparse import ArgumentParser
@@ -633,6 +651,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"lapsed_booking_choices={cleanup_result.lapsed_booking_choices} "
                     f"signup_requests={cleanup_result.signup_requests} "
                     f"signup_card_attempts={cleanup_result.signup_card_attempts} "
+                    f"invite_proofs={cleanup_result.invite_proofs} "
                     f"total={cleanup_result.total}"
                 )
                 return

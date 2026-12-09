@@ -19,9 +19,6 @@
   --text: #1f2937;
   --text-soft: #4b5563;
   --focus-ring: #8a5a00;
-  --warn-text: #513a00;
-  --warn-bg: #fff8db;
-  --warn-border: #dcc46d;
   --error-text: #7a1f1f;
   --error-bg: #fff1f1;
   --error-border: #e3a8a8;
@@ -55,9 +52,6 @@
     --text: #e5e7eb;
     --text-soft: #c8cdd8;
     --focus-ring: #ffd166;
-    --warn-text: #ffe9a6;
-    --warn-bg: #3a2e0a;
-    --warn-border: #8a6d1a;
     --error-text: #ffc9c9;
     --error-bg: #3a1519;
     --error-border: #8a3a42;
@@ -98,9 +92,6 @@
   --text: #e5e7eb;
   --text-soft: #c8cdd8;
   --focus-ring: #ffd166;
-  --warn-text: #ffe9a6;
-  --warn-bg: #3a2e0a;
-  --warn-border: #8a6d1a;
   --error-text: #ffc9c9;
   --error-bg: #3a1519;
   --error-border: #8a3a42;
@@ -148,9 +139,6 @@
   --text: #ffffff;
   --text-soft: #ffffff;
   --focus-ring: #00ffff;
-  --warn-text: #ffffff;
-  --warn-bg: #000000;
-  --warn-border: #ffff00;
   --error-text: #ff9b9b;
   --error-bg: #000000;
   --error-border: #ff9b9b;
@@ -383,18 +371,6 @@ button.text-tab:focus-visible {
   text-decoration: none;
 }
 
-.development-link {
-  margin: 0 0 12px;
-  padding: 8px 10px;
-  color: var(--warn-text);
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-  border-radius: 4px;
-  font-size: 0.75rem;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
 h1 {
   margin: 0 0 12px;
   color: var(--brand-text);
@@ -410,6 +386,16 @@ h2 {
 .form-stack {
   display: grid;
   gap: 12px;
+}
+
+.auth-panel .form-stack,
+.settings-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.auth-panel .form-stack :is(input, select),
+.settings-form :is(input, select) {
+  min-width: 0;
 }
 
 .form-stack label {
@@ -538,13 +524,23 @@ h2 {
 }
 
 .date-of-birth-parts {
-  display: grid;
-  grid-template-columns: 4.5em minmax(0, 1fr) 6em;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .date-of-birth-parts label {
+  flex: 1 1 4.75rem;
+  min-width: 0;
   font-weight: normal;
+}
+
+.date-of-birth-parts label:first-child {
+  flex: 0 1 4.5rem;
+}
+
+.date-of-birth-parts label:last-child {
+  flex: 0 1 6rem;
 }
 
 .date-of-birth-parts input,
@@ -1017,6 +1013,7 @@ a.module-tile:focus-visible {
 
 .settings-sections {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   max-width: 720px;
   margin-top: 18px;
@@ -1024,6 +1021,7 @@ a.module-tile:focus-visible {
 
 .settings-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
@@ -1475,6 +1473,30 @@ a.module-tile:focus-visible {
 
   .pagination-bar {
     justify-content: space-between;
+  }
+}
+
+/* At narrow widths relative to the reader's default text, let whole labels reflow. */
+@media (max-width: 18em) {
+  .module-nav {
+    align-items: stretch;
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .module-link {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .segmented-control-three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .segmented-control-three .segmented-option + .segmented-option {
+    border-left: 0;
+    border-top: 1px solid var(--border-control);
   }
 }
 

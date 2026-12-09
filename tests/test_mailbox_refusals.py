@@ -126,6 +126,8 @@ def test_a_device_get_that_carries_a_body_is_not_found(http_mailbox):
         "accept=",  # an empty list of kinds
         "accept=Reading-Aid/1",  # a kind name must be lower case
         "accept=reading-aid/1,reading-aid/1",  # a repeated kind
+        "hold=0d",  # a hold of no days is malformed (a well-formed unknown one is accepted)
+        "hold=90d&hold=90d",  # a repeated hold
     ],
 )
 def test_a_delivery_listing_refuses_a_cursor_it_did_not_issue(http_mailbox, query):
