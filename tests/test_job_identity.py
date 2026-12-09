@@ -169,6 +169,7 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "portal.mycarlos.delivery.upload",
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",
+        "portal.mycarlos.delivery.holds.read",
     }
     assert SYSTEM_JOBS["payment-settlement"].permissions == {
         "portal.payment.report_paid",
@@ -183,6 +184,7 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "portal.mycarlos.delivery.upload",
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",
+        "portal.mycarlos.delivery.holds.read",
         "portal.mycarlos.device_approval.requests.read",
         "portal.mycarlos.device_approval.challenges.publish",
         "portal.mycarlos.device_approval.approvals.read",

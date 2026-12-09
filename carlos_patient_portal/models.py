@@ -12,6 +12,20 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The portal's tables and the fixed vocabularies they allow.
+
+Owns every SQLAlchemy model: accounts, sessions, MFA challenges, reset tokens, email-change
+requests, invites, sign-up requests, unlock secrets, booking prompts with their offered times and
+choices, payment requests, outbound deliveries, audit events, the shared assertion-nonce table,
+and the myCarlos device, key and mailbox tables. It also owns the constants for event types,
+statuses, lengths and vocabularies. The vocabularies are closed lists enforced by check
+constraints, so a prompt or a payment request is built from fixed values, never staff free text,
+and carries no clinical detail. Patient credentials (session, MFA, reset and invite tokens) and
+identity proofs are stored only as hashes or ciphertext.
+Changing a vocabulary or a column needs an Alembic migration under `migrations/`, and
+`database.check_database_schema_current` refuses to run against a schema that is not at its head.
+"""
+
 from datetime import UTC, date, datetime
 
 from sqlalchemy import (

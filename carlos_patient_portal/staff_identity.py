@@ -12,6 +12,23 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Authenticating CARLOS and the provider behind an internal API call.
+
+Owns the two checks every staff call to `/internal/carlos/` passes.
+- **The service token** is compared in constant time against every accepted token, as bytes, so
+  an odd header byte fails closed instead of raising.
+- **The provider assertion** is a compact `<payload>.<signature>` signed with Ed25519 under a key
+  from the configured keyring. Issuer and audience are fixed, and its lifetime is at most two
+  minutes with bounded clock skew. In production it is bound to the exact request: a length-framed
+  SHA-256 of method, path, query and body.
+
+Each assertion's nonce is recorded once in a table shared with job and myCarlos device assertions,
+so a replay fails on every portal worker. A verified assertion yields a `StaffPrincipal` with the
+provider, the clinic and a normalized permission set. Refusals are the generic errors defined
+here, so a caller learns nothing from the failure text. Which permission each route needs is in
+`internal_routes`; job assertions are `job_identity`.
+"""
+
 import json
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64DecodeError

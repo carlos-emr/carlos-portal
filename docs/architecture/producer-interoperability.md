@@ -1,5 +1,12 @@
 # Producer interoperability
 
+- **Covers:** what a clinic system other than CARLOS must do to send documents to myCarlos through
+  the portal.
+- **For:** EMR integrators.
+- **Source of truth:** the [delivery contract](mycarlos-delivery.md) and its shared fixtures under
+  `tests/fixtures/`.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 This protocol connects a configured clinic system, a portal and patient devices. CARLOS is the
 first producer implementation. Other EMRs can implement an adapter to the documented, versioned
 [delivery contract](mycarlos-delivery.md) and its shared byte fixtures. This does not mean a
@@ -28,8 +35,8 @@ A producer adapter must provide:
   receipt. Only a valid receipt permits the portal to hard-delete that device's ciphertext copy;
   downloading it does not. Expiry and removal cleanup remain part of the delivery contract.
 - Complete immutable public-key history, monotonic revocation and the additive
-  [link lifecycle contract](mycarlos-link-lifecycle-v1.md). Key replacement proofs are minted
-  once with an explicitly retained predecessor key and reused on retry.
+  [link lifecycle contract](mycarlos-delivery.md#link-lifecycle-v1-additive). Key replacement
+  proofs are minted once with an explicitly retained predecessor key and reused on retry.
 - Independent checks against unchanged shared fixtures, plus an actual FAKE delivery through
   the portal into durable verified device storage and back through receipt/deletion/status.
   Passing serialization fixtures alone does not establish an interoperable producer.

@@ -12,6 +12,17 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Request and response bodies for the patient-facing JSON APIs and the development admin API.
+
+Owns the Pydantic models for invites, activation, self sign-up, login, MFA, password reset,
+sessions, logout, the development email-password records, and the admin account view. Request
+models forbid unknown fields and apply the same normalization the service layer uses, so a body
+that would fail later fails here with a 422 instead. Passwords, dates of birth, emails and other
+proof fields are excluded from the model's repr, so they never reach a log line or traceback. The
+rules behind each field (lengths, username and password policy, identity proof shape) come from
+`credentials`, `identity` and `models`, not from this module.
+"""
+
 from datetime import date, datetime
 from typing import Literal
 
@@ -178,7 +189,6 @@ class LoginResponse(BaseModel):
     mfa_challenge_token: str | None = None
     mfa_delivery_method: MfaDeliveryMethod | None = None
     session_token: str | None = None
-    development_mfa_code: str | None = None
 
 
 class MfaVerifyRequest(BaseModel):
@@ -204,7 +214,6 @@ class MfaChallengeResponse(BaseModel):
     status: Literal["mfa_required"]
     mfa_challenge_token: str
     mfa_delivery_method: MfaDeliveryMethod
-    development_mfa_code: str | None = None
 
 
 class PasswordResetRequest(BaseModel):
@@ -216,7 +225,6 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetRequestResponse(BaseModel):
     status: Literal["reset_requested"]
-    development_reset_token: str | None = None
 
 
 class PasswordResetCompleteRequest(BaseModel):

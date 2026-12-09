@@ -222,6 +222,7 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.mycarlos_mailbox:download": _MYCARLOS,
     "routes.mycarlos_mailbox:receipt": _MYCARLOS,
     "routes.mycarlos_mailbox:anchors": _MYCARLOS,
+    "routes.mycarlos_mailbox:device_holds": _MYCARLOS,
     "routes.mycarlos_approval:requests": _MYCARLOS,
     "routes.mycarlos_approval:approvals": _MYCARLOS,
     "routes.mycarlos_approval:codes": _MYCARLOS,
