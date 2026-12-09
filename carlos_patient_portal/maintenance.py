@@ -199,9 +199,7 @@ def export_audit_events(
     field_names = tuple(column.name for column in PatientPortalAuditEvent.__table__.columns)
     return [
         {
-            field_name: (
-                value.isoformat() if isinstance(value, datetime) else value
-            )
+            field_name: (value.isoformat() if isinstance(value, datetime) else value)
             for field_name in field_names
             if (value := getattr(event, field_name)) is not None
         }
@@ -238,9 +236,7 @@ def cleanup_transient_auth_rows(
         .exists()
     )
     settled_outbox_predicate = and_(
-        PatientPortalOutboundDelivery.status.in_(
-            (OUTBOX_STATUS_DELIVERED, OUTBOX_STATUS_FAILED)
-        ),
+        PatientPortalOutboundDelivery.status.in_((OUTBOX_STATUS_DELIVERED, OUTBOX_STATUS_FAILED)),
         PatientPortalOutboundDelivery.created_at < before,
     )
     outbound_delivery_ids = list(

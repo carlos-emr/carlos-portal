@@ -92,16 +92,13 @@ def normalize_permissions(values: Sequence[str]) -> frozenset[str]:
     permissions = tuple(permission.strip().casefold() for permission in values)
     if not permissions or len(permissions) > MAX_PERMISSION_COUNT:
         raise CarlosServiceAuthenticationError()
-    if (
-        any(
-            not permission
-            or len(permission) > MAX_PERMISSION_LENGTH
-            or not permission.isascii()
-            or not set(permission) <= PERMISSION_CHARACTERS
-            for permission in permissions
-        )
-        or len(set(permissions)) != len(permissions)
-    ):
+    if any(
+        not permission
+        or len(permission) > MAX_PERMISSION_LENGTH
+        or not permission.isascii()
+        or not set(permission) <= PERMISSION_CHARACTERS
+        for permission in permissions
+    ) or len(set(permissions)) != len(permissions):
         raise CarlosServiceAuthenticationError()
     return frozenset(permissions)
 

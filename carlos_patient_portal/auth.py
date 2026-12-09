@@ -1578,9 +1578,8 @@ def request_password_reset(
         session.scalars(
             select(PatientPortalPasswordResetToken)
             .where(
-                PatientPortalPasswordResetToken.account_id == (
-                    account.id if account_is_eligible and account is not None else 0
-                ),
+                PatientPortalPasswordResetToken.account_id
+                == (account.id if account_is_eligible and account is not None else 0),
                 PatientPortalPasswordResetToken.status == PASSWORD_RESET_STATUS_PENDING,
             )
             .with_for_update()

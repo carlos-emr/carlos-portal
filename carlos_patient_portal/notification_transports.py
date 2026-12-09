@@ -244,7 +244,10 @@ class FcmV1Transport:
     """POST https://fcm.googleapis.com/v1/projects/<id>/messages:send, OAuth bearer token."""
 
     def __init__(
-        self, config: FcmConfig, http: HttpClient, handles: DestinationHandles,
+        self,
+        config: FcmConfig,
+        http: HttpClient,
+        handles: DestinationHandles,
         tokens: BearerTokenSource,
     ) -> None:
         self._config = config
@@ -278,8 +281,13 @@ class FcmV1Transport:
         )
 
     def send(
-        self, *, destination_id: UUID, platform: PushPlatform, notice: GenericNotice,
-        ttl_seconds: int, collapse_key: str,
+        self,
+        *,
+        destination_id: UUID,
+        platform: PushPlatform,
+        notice: GenericNotice,
+        ttl_seconds: int,
+        collapse_key: str,
     ) -> ProviderResult:
         _check_send(platform, (PushPlatform.ANDROID_FCM,), ttl_seconds, collapse_key)
         handle = self._handles.handle_for(destination_id)
@@ -418,7 +426,10 @@ class WnsTransport:
     """POST a toast to the channel URI with an OAuth bearer token for the package SID."""
 
     def __init__(
-        self, config: WnsConfig, http: HttpClient, handles: DestinationHandles,
+        self,
+        config: WnsConfig,
+        http: HttpClient,
+        handles: DestinationHandles,
         tokens: BearerTokenSource,
     ) -> None:
         self._config = config
@@ -453,8 +464,13 @@ class WnsTransport:
         )
 
     def send(
-        self, *, destination_id: UUID, platform: PushPlatform, notice: GenericNotice,
-        ttl_seconds: int, collapse_key: str,
+        self,
+        *,
+        destination_id: UUID,
+        platform: PushPlatform,
+        notice: GenericNotice,
+        ttl_seconds: int,
+        collapse_key: str,
     ) -> ProviderResult:
         _check_send(platform, (PushPlatform.WINDOWS_WNS,), ttl_seconds, collapse_key)
         handle = self._handles.handle_for(destination_id)

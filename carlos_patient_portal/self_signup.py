@@ -116,9 +116,7 @@ class SelfSignupPolicy:
             request_ttl=timedelta(seconds=settings.self_signup_request_ttl_seconds),
             client_window=timedelta(seconds=settings.self_signup_client_window_seconds),
             max_requests_per_client=settings.self_signup_max_requests_per_client,
-            health_card_window=timedelta(
-                seconds=settings.self_signup_health_card_window_seconds
-            ),
+            health_card_window=timedelta(seconds=settings.self_signup_health_card_window_seconds),
             max_requests_per_health_card=settings.self_signup_max_requests_per_health_card,
             max_pending=settings.self_signup_queue_max_pending,
         )

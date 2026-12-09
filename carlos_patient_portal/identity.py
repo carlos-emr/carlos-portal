@@ -234,8 +234,6 @@ def verify_identity_proof(
     for candidate in health_card_number_candidates(
         normalize_health_card_number(proof.health_card_number)
     ):
-        candidate_hash = hash_identity_value(
-            secret, salt.strip(), "health_card_number", candidate
-        )
+        candidate_hash = hash_identity_value(secret, salt.strip(), "health_card_number", candidate)
         health_card_matches |= compare_digest(candidate_hash, health_card_hash or "")
     return email_matches and date_of_birth_matches and health_card_matches

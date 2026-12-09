@@ -226,10 +226,7 @@ def verify_job_assertion(
     `job_keys` maps each job to its `{kid: unpadded base64url Ed25519 public key}`. `now` (Unix
     seconds) is for fixed test vectors; the routes always use the current time.
     """
-    if (
-        not assertion
-        or len(assertion.encode("utf-8", "surrogateescape")) > MAX_JOB_ASSERTION_BYTES
-    ):
+    if not assertion or len(assertion.encode("utf-8", "surrogateescape")) > MAX_JOB_ASSERTION_BYTES:
         raise CarlosServiceAuthenticationError()
     encoded_payload, separator, encoded_signature = assertion.partition(".")
     if not separator or not encoded_payload or not encoded_signature or "." in encoded_signature:

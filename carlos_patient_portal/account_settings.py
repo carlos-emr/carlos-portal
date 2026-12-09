@@ -349,9 +349,7 @@ def request_email_change(
         confirmation_token=confirmation_token if email_changed else None,
         confirmation_recipient=new_email if email_changed else None,
         phone_confirmation_code=phone_confirmation_code,
-        phone_confirmation_recipient=(
-            new_phone_number if phone_confirmation_required else None
-        ),
+        phone_confirmation_recipient=(new_phone_number if phone_confirmation_required else None),
         # Only the current address is notified. The proposed address gets the confirmation link
         # instead, and telling it "your contact details changed" would be untrue until it is used.
         notice_recipients=(account.email,),

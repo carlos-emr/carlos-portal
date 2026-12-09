@@ -125,7 +125,9 @@ def store_requests(app, count: int = 1, *, first_card: int = 9876543210) -> None
 def stored_rows(app) -> list[PatientPortalSignupRequest]:
     with app.state.session_factory() as session:
         return list(
-            session.scalars(select(PatientPortalSignupRequest).order_by(PatientPortalSignupRequest.id))
+            session.scalars(
+                select(PatientPortalSignupRequest).order_by(PatientPortalSignupRequest.id)
+            )
         )
 
 
@@ -749,10 +751,7 @@ def test_every_refused_result_leaves_an_audit_row_the_caller_never_sees() -> Non
     assert {row.outcome for row in refusals} == {"failure"}
     assert {(row.actor_type, row.actor_id) for row in refusals} == {("system", "job:signup-poll")}
     assert all(row.assertion_key_id and row.assertion_id for row in refusals)
-    hashes = {
-        row.reason: (row.resource_type, row.resource_id)
-        for row in refusals
-    }
+    hashes = {row.reason: (row.resource_type, row.resource_id) for row in refusals}
     # An unknown id names no request; the others carry only the keyed health-card hash.
     assert hashes["request_not_found"] == (None, None)
     for reason in list(attempts)[1:]:
@@ -803,9 +802,10 @@ def test_a_lease_token_that_cannot_be_one_is_refused(token: str) -> None:
     client = client_at(app, "198.51.100.1")
     claimed(claim(client))
 
-    assert post_job(
-        client, result_path(1), {"lease_token": token, "result": "no_match"}
-    ).status_code == 422
+    assert (
+        post_job(client, result_path(1), {"lease_token": token, "result": "no_match"}).status_code
+        == 422
+    )
 
 
 def test_a_result_is_taken_while_self_sign_up_is_off_so_leased_details_can_be_deleted() -> None:
@@ -939,8 +939,14 @@ def test_the_database_refuses_a_result_that_leaves_the_details_in_place() -> Non
     store_requests(app, 1)
 
     with pytest.raises(IntegrityError):
-        update_row(app, 1, result="no_match", resulted_at=utc_now(), lease_token_hash="a" * 64,
-                   lease_expires_at=utc_now())
+        update_row(
+            app,
+            1,
+            result="no_match",
+            resulted_at=utc_now(),
+            lease_token_hash="a" * 64,
+            lease_expires_at=utc_now(),
+        )
     with pytest.raises(IntegrityError):
         update_row(app, 1, lease_token_hash="a" * 64)  # a token without an expiry
     with pytest.raises(IntegrityError):
@@ -987,9 +993,10 @@ def test_the_migration_keeps_stored_requests_and_refuses_to_downgrade_over_repor
                 },
             )
         command.upgrade(config, "head")
-        columns = {column["name"] for column in inspect(engine).get_columns(
-            "patient_portal_signup_requests"
-        )}
+        columns = {
+            column["name"]
+            for column in inspect(engine).get_columns("patient_portal_signup_requests")
+        }
         assert {
             "lease_token_hash",
             "lease_expires_at",
@@ -998,9 +1005,12 @@ def test_the_migration_keeps_stored_requests_and_refuses_to_downgrade_over_repor
             "resulted_at",
         } <= columns
         with engine.begin() as connection:
-            assert connection.scalar(
-                text("select count(*) from patient_portal_signup_requests where result is null")
-            ) == 1
+            assert (
+                connection.scalar(
+                    text("select count(*) from patient_portal_signup_requests where result is null")
+                )
+                == 1
+            )
             connection.execute(
                 text(
                     "update patient_portal_signup_requests set result = 'no_match', "
@@ -1037,9 +1047,10 @@ def test_the_migration_refuses_a_downgrade_over_claim_audit_events_and_otherwise
         with engine.begin() as connection:
             connection.execute(text("delete from patient_portal_audit_events"))
         command.downgrade(config, "0024_avail_device_removed")
-        columns = {column["name"] for column in inspect(engine).get_columns(
-            "patient_portal_signup_requests"
-        )}
+        columns = {
+            column["name"]
+            for column in inspect(engine).get_columns("patient_portal_signup_requests")
+        }
         assert "lease_token_hash" not in columns
         with pytest.raises(Exception, match="(?i)constraint"):
             with engine.begin() as connection:
