@@ -1,7 +1,7 @@
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, timedelta
 from threading import Barrier, Event, Lock
 from uuid import uuid4
@@ -1844,6 +1844,92 @@ def test_postgresql_simultaneous_identical_results_record_once_and_notify_once()
             assert notices == 1
             assert session.get(PatientPortalBookingPrompt, prompt_id).status == "booked"
             assert session.scalar(select(func.count(PatientPortalBookingOfferedSlot.id))) == 0
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "order", ["disable_before_pick", "disable_before_decline", "pick_before_disable"]
+)
+def test_postgresql_booking_decision_and_account_disable_serialize(order) -> None:
+    """Observe the actual prompt lock wait and verify the final offer in both lock orders."""
+    from tests.test_mycarlos_mailbox_postgresql import observe_block
+
+    assert POSTGRES_URL is not None
+    clean_postgresql_database()
+    account_id = insert_postgres_account(username="booking.decision", demographic_no=1234)
+    engine = create_portal_engine(POSTGRES_URL)
+    worker_pid: Future[int] = Future()
+    patient_first = order == "pick_before_disable"
+
+    def disable(session):
+        set_patient_account_access(
+            session, account_id, "Synthetic Staff", enabled=False, clinic_id="postgres-clinic"
+        )
+        cancel_pending_choices_for_account(
+            session, account_id, actor="Synthetic Staff", actor_id=None
+        )
+
+    def waiting_writer():
+        with Session(engine) as session, session.begin():
+            session.execute(text("SET LOCAL statement_timeout = '15s'"))
+            worker_pid.set_result(session.scalar(text("SELECT pg_backend_pid()")))
+            if patient_first:
+                disable(session)
+                return
+            # The disable has not committed, so this is the active account the patient
+            # authenticated with. The decision must read current status after its lock wait.
+            account = session.get(PatientPortalAccount, account_id)
+            assert account.status == ACCOUNT_STATUS_ACTIVE
+            with pytest.raises(booking_choices.BookingAccountInactiveError):
+                if order == "disable_before_decline":
+                    decline_offered_slots(session, prompt_id, account=account)
+                else:
+                    choose_offered_slot(session, prompt_id, slot_ids[0], account=account)
+
+    try:
+        prompt_id, slot_ids = create_postgres_offer(engine, operation_id="decision-disable")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with Session(engine) as holder, holder.begin():
+                holder.execute(text("SET LOCAL statement_timeout = '15s'"))
+                holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+                if patient_first:
+                    # Hold the same prompt row as the patient decision. Staff must have
+                    # reached this prompt holding the account before the patient continues.
+                    holder.scalar(select(PatientPortalBookingPrompt.id).where(
+                        PatientPortalBookingPrompt.id == prompt_id
+                    ).with_for_update())
+                else:
+                    disable(holder)
+                worker = pool.submit(waiting_writer)
+                observe_block(engine, holder_pid, worker_pid.result(timeout=5), worker)
+                if patient_first:
+                    account = holder.get(PatientPortalAccount, account_id)
+                    choose_offered_slot(holder, prompt_id, slot_ids[0], account=account)
+            worker.result(timeout=15)
+
+        with Session(engine) as session:
+            assert session.get(PatientPortalAccount, account_id).status == "disabled"
+            prompt = session.get(PatientPortalBookingPrompt, prompt_id)
+            assert list(session.scalars(
+                select(PatientPortalBookingOfferedSlot.id)
+                .where(PatientPortalBookingOfferedSlot.prompt_id == prompt_id)
+                .order_by(PatientPortalBookingOfferedSlot.position)
+            )) == slot_ids
+            choices = list(session.scalars(select(PatientPortalBookingChoice).where(
+                PatientPortalBookingChoice.prompt_id == prompt_id
+            )))
+            if patient_first:
+                assert prompt.status == "read"
+                choice, = choices
+                assert choice.state == "withdrawn"
+                assert all(value is None for value in (
+                    choice.slot_id, choice.starts_at, choice.duration_minutes,
+                    choice.visit_mode, choice.location_code,
+                ))
+            else:
+                assert prompt.status == "sent"
+                assert not choices
     finally:
         engine.dispose()
 
