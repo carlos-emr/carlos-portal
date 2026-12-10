@@ -59,6 +59,7 @@ from carlos_patient_portal.invites import (
     PendingInviteExistsError,
     activate_prepared_invite,
     create_invite,
+    get_invite,
     prepare_create_invite,
     prepare_resend_invite,
 )
@@ -1348,6 +1349,28 @@ def expired_postgres_invite():
         yield engine, original_id, utc_now() - timedelta(days=30)
     finally:
         engine.dispose()
+
+
+def test_scoped_invite_lookup_locks_only_the_owning_clinics_row(expired_postgres_invite) -> None:
+    engine, invite_id, _ = expired_postgres_invite
+    available = (
+        select(PatientPortalInvite.id)
+        .where(PatientPortalInvite.id == invite_id)
+        .with_for_update(skip_locked=True)
+    )
+    with Session(engine) as lookup, lookup.begin():
+        with pytest.raises(InviteNotFoundError):
+            get_invite(lookup, invite_id, clinic_id="other-clinic", lock=True)
+        # The owner can still acquire the row lock while the refused lookup is open.
+        with Session(engine) as observer:
+            assert observer.scalar(available) == invite_id
+
+        assert get_invite(lookup, invite_id, clinic_id="postgres-clinic", lock=True).id == invite_id
+        with Session(engine) as observer:
+            assert observer.scalar(available) is None
+
+    with Session(engine) as observer:
+        assert observer.scalar(available) == invite_id
 
 
 def prepare_cleanup_race_resend(session, original_id):
