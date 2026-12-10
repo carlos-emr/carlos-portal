@@ -17,7 +17,8 @@ general-purpose exchange server:
   built with `fhir.resources==5.1.1`, and generated examples are checked in CI with the official
   HL7 FHIR validator CLI. Searches support the parameters declared in `/fhir/metadata`, including
   `_id`, `_count`, `_offset`, and `DocumentReference.subject`. Bundle totals cover all matches and
-  canonical previous/next links use `PATIENT_PORTAL_PUBLIC_BASE_URL`. Authentication uses a
+  canonical previous/next links use `PATIENT_PORTAL_PUBLIC_BASE_URL`. A search with `_count=0`
+  returns only the total visible matches and its self link. Authentication uses a
   patient-scoped portal Bearer session and is explicitly not SMART on FHIR.
 - HL7 v2 target: v2.5.1 ADT A04 patient-registration trigger using HL7apy validation plus the
   packaged CARLOS profile artifact

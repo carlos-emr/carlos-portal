@@ -172,7 +172,7 @@ def test_fhir_validation_errors_are_operation_outcomes_and_offsets_are_bounded()
         session.commit()
     headers = {"Authorization": f"Bearer {token}"}
 
-    invalid_count = client.get("/fhir/Patient?_count=0", headers=headers)
+    invalid_count = client.get("/fhir/Patient?_count=-1", headers=headers)
     huge_offset = client.get(
         "/fhir/DocumentReference?_offset=100001",
         headers=headers,
