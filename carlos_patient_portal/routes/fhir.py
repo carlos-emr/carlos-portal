@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from carlos_patient_portal.audit import record_audit_event
 from carlos_patient_portal.auth import AuthenticatedPortalSession
-from carlos_patient_portal.config import Settings
+from carlos_patient_portal.config import MAX_PUBLIC_BASE_URL_LENGTH, Settings
 from carlos_patient_portal.interop import (
     build_fhir_organization_id,
     build_fhir_patient_id,
@@ -70,6 +70,7 @@ from carlos_patient_portal.unlock_secrets import (
 )
 
 FHIR_JSON_MEDIA_TYPE = "application/fhir+json"
+MAX_FHIR_SUBJECT_LENGTH = MAX_PUBLIC_BASE_URL_LENGTH + len("/fhir/Patient/") + 64
 
 
 def fhir_search_url(
@@ -358,14 +359,18 @@ def register_fhir_routes(
         ],
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         resource_id: Annotated[str | None, Query(alias="_id", max_length=64)] = None,
-        subject: Annotated[str | None, Query(max_length=128)] = None,
+        subject: Annotated[str | None, Query(max_length=MAX_FHIR_SUBJECT_LENGTH)] = None,
         count: Annotated[int, Query(alias="_count", ge=1, le=100)] = 20,
         offset: Annotated[int, Query(alias="_offset", ge=0, le=MAX_PAGE_OFFSET)] = 0,
     ) -> JSONResponse:
         account = authenticated_session.account
+        base_url = fhir_base_url(settings, request)
         patient_reference = fhir_patient_reference(account)
-        subject_matches = subject is None or subject.removeprefix("Patient/") == (
-            patient_reference.removeprefix("Patient/")
+        subject_matches = subject in (
+            None,
+            patient_reference.removeprefix("Patient/"),
+            patient_reference,
+            f"{base_url}/{patient_reference}",
         )
         records: list[PatientPortalUnlockSecret] = []
         total = 0
@@ -411,7 +416,6 @@ def register_fhir_routes(
             )
             for record in records
         ]
-        base_url = fhir_base_url(settings, request)
         self_link, previous_link, next_link = fhir_bundle_links(
             base_url=base_url,
             resource_type="DocumentReference",

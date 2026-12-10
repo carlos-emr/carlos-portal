@@ -83,6 +83,7 @@ DEFAULT_DEVELOPMENT_SMTP_FROM_ADDRESS = "carlos-test@openo-dev.local"
 MIN_PRODUCTION_SECRET_LENGTH = 32
 MAX_CLINIC_ID_LENGTH = 64
 MAX_CONFIG_CLINIC_ID_LENGTH = 20
+MAX_PUBLIC_BASE_URL_LENGTH = 2048
 CLINIC_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 STAFF_ASSERTION_KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 JOB_ASSERTION_KEYRING_VARIABLE = "PATIENT_PORTAL_INTERNAL_JOB_ASSERTION_PUBLIC_KEYRING"
@@ -434,7 +435,7 @@ class Settings(BaseSettings):
     # The floor is 7 days until stage 3 ships: today's CARLOS seals every copy for 7 days, so a
     # shorter hold would refuse them all. Stage 3 (CARLOS writes the hold per device) lowers it.
     mycarlos_mailbox_hold_days: int = Field(default=30, ge=7, le=90)
-    public_base_url: str | None = Field(default=None, max_length=2048)
+    public_base_url: str | None = Field(default=None, max_length=MAX_PUBLIC_BASE_URL_LENGTH)
     # Linked from every page footer as the "Source code" offer AGPL-3.0 section 13 requires. Never
     # optional: the offer must be present on every page, so a blank value fails startup.
     source_code_url: str = Field(default=DEFAULT_SOURCE_CODE_URL, max_length=2048)
