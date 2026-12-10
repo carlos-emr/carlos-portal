@@ -294,5 +294,7 @@ def test_only_the_development_outbox_has_a_default_audit_folder(tmp_path, temp_d
         development_settings(development_mail_outbox=False).resolved_email_footer_audit_directory
         is None
     )
-    assert production_settings().resolved_email_footer_audit_directory is None
+    # Production sends by SMTP, so it must configure the directory (the settings refuse to start
+    # without it): it resolves to what it configured, never to the development default.
+    assert production_settings().resolved_email_footer_audit_directory == "/FAKE/footer-audit"
     assert not (temp_directory / DEFAULT_AUDIT).exists()
