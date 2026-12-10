@@ -26,9 +26,9 @@ from datetime import time as datetime_time
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from carlos_patient_portal.account_settings import current_contact_proposal
 from carlos_patient_portal.booking_choices import latest_choice
 from carlos_patient_portal.booking_offers import as_utc, current_offered_slots
 from carlos_patient_portal.booking_prompts import list_active_prompts_for_account
@@ -51,7 +51,6 @@ from carlos_patient_portal.models import (
     BOOKING_PROMPT_STATUS_CHOICE_PENDING,
     BOOKING_PROMPT_STATUS_READ,
     BOOKING_PROMPT_STATUS_SENT,
-    EMAIL_CHANGE_STATUS_PENDING,
     MYCARLOS_DEVICE_STATUS_ACTIVE,
     PAYMENT_REQUEST_STATUS_PAID,
     PAYMENT_REQUEST_STATUS_SENT,
@@ -61,7 +60,6 @@ from carlos_patient_portal.models import (
     PatientPortalBookingChoice,
     PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
-    PatientPortalEmailChangeRequest,
     PatientPortalPaymentRequest,
     PatientPortalUnlockSecret,
     utc_now,
@@ -733,14 +731,7 @@ def assemble_phone_confirmation(
     refusing with nothing pending whatever the page shows: a hidden form is not the boundary.
     """
     moment = _utc(now or utc_now())
-    request = session.scalar(
-        select(PatientPortalEmailChangeRequest)
-        .where(
-            PatientPortalEmailChangeRequest.account_id == account.id,
-            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
-        )
-        .order_by(PatientPortalEmailChangeRequest.id.desc())
-    )
+    request = session.scalar(current_contact_proposal(account))
     if (
         request is None
         or request.new_phone_number is None
