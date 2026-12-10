@@ -872,7 +872,7 @@ def test_document_reference_subject_search_resolves_the_published_patient_url(
     public_base: str,
 ) -> None:
     app = migrated_development_app(public_base_url=public_base)
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://portal.example.test")
     activate_seeded_patient_account(app, client)
     patient_token = sign_in_patient_api_session(client)
     auth_headers = bearer_headers(patient_token)
