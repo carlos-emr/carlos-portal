@@ -681,8 +681,32 @@ def expire_batch(
     *,
     limit: int = 100,
     clock: Callable[[], int | float] = time,
-    clinic_id: str | None = None,
-    dry_run: bool = False,
+) -> int:
+    """Web worker sweep, including whole-device repair for legacy removed devices."""
+    return _sweep_due_copies(
+        session_factory, limit=limit, clock=clock, clinic_id=None,
+        dry_run=False, reconcile_removed_devices=True,
+    )
+
+
+def expire_due_clinic_copies(
+    session_factory: sessionmaker[Session], *, clinic_id: str, limit: int, dry_run: bool
+) -> int:
+    """Scheduled retention expires only the selected clinic's due copies."""
+    return _sweep_due_copies(
+        session_factory, limit=limit, clock=time, clinic_id=clinic_id,
+        dry_run=dry_run, reconcile_removed_devices=False,
+    )
+
+
+def _sweep_due_copies(
+    session_factory: sessionmaker[Session],
+    *,
+    limit: int,
+    clock: Callable[[], int | float],
+    clinic_id: str | None,
+    dry_run: bool,
+    reconcile_removed_devices: bool,
 ) -> int:
     # Candidate SELECT takes NO delivery lock. Each owned transition gets full normal order.
     statement = (
@@ -707,7 +731,7 @@ def expire_batch(
             copy = copy_lock(session, m, delivery_id)
             now = int(clock())
             if copy is not None and copy.status == "waiting":
-                if m.device.status != "active":
+                if reconcile_removed_devices and m.device.status != "active":
                     remove_waiting(session, m, now=now)
                 elif copy.expires_at <= now:
                     terminate(session, m, copy, status="expired", now=now)

@@ -66,7 +66,7 @@ from carlos_patient_portal.delivery_outbox import (
     process_one_delivery,
 )
 from carlos_patient_portal.email_delivery import build_portal_email_sender
-from carlos_patient_portal.mailbox import expire_batch
+from carlos_patient_portal.mailbox import expire_due_clinic_copies
 from carlos_patient_portal.maintenance import (
     DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     DEFAULT_TRANSIENT_RETENTION_DAYS,
@@ -633,7 +633,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                 # web expiry worker then stops. Use the same per-copy transaction at cleanup.
                 mailbox_count = 0
                 if not (settings.mycarlos_delivery_enabled and settings.mycarlos_mailbox_enabled):
-                    mailbox_count = expire_batch(
+                    mailbox_count = expire_due_clinic_copies(
                         session_factory,
                         clinic_id=settings.clinic_id,
                         limit=min(args.batch_size, 100),

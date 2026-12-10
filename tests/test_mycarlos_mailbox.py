@@ -644,8 +644,9 @@ def test_proposed_mailbox_metadata_keeps_deployed_schema_and_domain_foreign_keys
     assert len(external) == 4
 
 
+@pytest.mark.parametrize("removed", [False, True], ids=["active-device", "removed-device"])
 def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
-    mailbox_factory, monkeypatch, capsys
+    mailbox_factory, monkeypatch, capsys, removed
 ):
     from time import time
 
@@ -688,18 +689,26 @@ def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
             upload = parse_upload(ref.frame(ref.canonical_json(outer), VALUE.sealed))
             admit_upload(session, owner, upload, now=now - 300, limits=LIMITS)
 
+        if removed:
+            # Older data may have residual waiting copies after the device was removed.
+            local.device.status = "removed"
+            local.device.removed_by = "patient"
+            local.device.removed_at = datetime.fromtimestamp(now - 200, tz=UTC)
+
     settings = development_settings(database_url=database_url, clinic_id="clinic-a")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     args = ["cleanup-transient-auth", "--batch-size", "1"]
     cli.maintenance([*args, "--dry-run"])
-    assert "mailbox_due=1" in capsys.readouterr().out
+    assert "mailbox_due=1 total=1" in capsys.readouterr().out
     with mailbox_factory() as session:
         assert count(session, MailboxBlob) == 3
         assert count(session, MailboxEvent) == 0
     cli.maintenance(args)
-    assert "mailbox_expired=1" in capsys.readouterr().out
+    assert "mailbox_expired=1 total=1" in capsys.readouterr().out
+    cli.maintenance([*args, "--dry-run"])
+    assert "mailbox_due=0 total=0" in capsys.readouterr().out
     cli.maintenance(args)
-    assert "mailbox_expired=0" in capsys.readouterr().out
+    assert "mailbox_expired=0 total=0" in capsys.readouterr().out
     with mailbox_factory() as session:
         copies = session.scalars(select(MailboxCopy).order_by(MailboxCopy.expires_at)).all()
         assert [(c.clinic_id, c.status) for c in copies] == [

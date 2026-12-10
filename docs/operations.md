@@ -35,6 +35,8 @@ audited scheduler and alert on their exit status. A missed `cleanup-transient-au
 material and offered times longer than documented. When myCarlos pickup is switched off,
 the same command also expires previously accepted sealed copies for this clinic. Each run
 checks up to 100 due copies (or the smaller `--batch-size`), using their original expiry.
+This bound also applies to residual copies on a removed device. Only due copies expire;
+device unlink and the enabled mailbox worker retain their separate removal reconciliation.
 Dry-run reports `mailbox_due`; a write reports `mailbox_expired`. Run another batch if the
 first fills. Physical deletion depends on the maintenance schedule and backlog.
 
