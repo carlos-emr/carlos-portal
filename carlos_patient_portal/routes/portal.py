@@ -64,6 +64,7 @@ from carlos_patient_portal.booking_choices import (
     CHOICE_REFUSED_NOT_AVAILABLE,
     CHOICE_REFUSED_PROMPT_CLOSED,
     CHOICE_REFUSED_SLOT_UNAVAILABLE,
+    BookingAccountInactiveError,
     BookingChoiceUnavailableError,
     BookingSlotUnavailableError,
     choose_offered_slot,
@@ -1050,6 +1051,12 @@ def register_portal_routes(
             prompt_id=prompt_id,
             reason=reason,
         )
+        if status_code == status.HTTP_303_SEE_OTHER:
+            # The account was disabled after authentication. End the browser session here
+            # before rendering any of its messages.
+            response = RedirectResponse(request.url_for("index").path, status_code=status_code)
+            clear_portal_session_cookie(response, settings=settings)
+            return response
         prompt = (
             None
             if reason == CHOICE_REFUSED_NOT_AVAILABLE
@@ -1107,6 +1114,8 @@ def register_portal_routes(
                 offered_slot_id,
                 account=authenticated_session.account,
             )
+        except BookingAccountInactiveError:
+            refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_303_SEE_OTHER)
         except BookingPromptNotFoundError:
             refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_404_NOT_FOUND)
         except BookingChoiceUnavailableError:
@@ -1154,6 +1163,8 @@ def register_portal_routes(
                 prompt_id,
                 account=authenticated_session.account,
             )
+        except BookingAccountInactiveError:
+            refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_303_SEE_OTHER)
         except BookingPromptNotFoundError:
             refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_404_NOT_FOUND)
         except BookingChoiceUnavailableError:
