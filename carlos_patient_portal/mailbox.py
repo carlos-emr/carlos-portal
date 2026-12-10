@@ -681,21 +681,29 @@ def expire_batch(
     *,
     limit: int = 100,
     clock: Callable[[], int | float] = time,
+    clinic_id: str | None = None,
+    dry_run: bool = False,
 ) -> int:
     # Candidate SELECT takes NO delivery lock. Each owned transition gets full normal order.
+    statement = (
+        select(MailboxCopy.account_id, MailboxCopy.device_key_id, MailboxCopy.delivery_id)
+        .where(MailboxCopy.status == "waiting", MailboxCopy.expires_at <= int(clock()))
+        .order_by(MailboxCopy.expires_at, MailboxCopy.id)
+        .limit(limit)
+    )
+    if clinic_id is not None:
+        statement = statement.where(MailboxCopy.clinic_id == clinic_id)
     with session_factory() as session:
-        candidates = list(
-            session.execute(
-                select(MailboxCopy.account_id, MailboxCopy.device_key_id, MailboxCopy.delivery_id)
-                .where(MailboxCopy.status == "waiting", MailboxCopy.expires_at <= int(clock()))
-                .order_by(MailboxCopy.expires_at, MailboxCopy.id)
-                .limit(limit)
-            )
-        )
+        candidates = list(session.execute(statement))
+    if dry_run:
+        return len(candidates)
     expired = 0
     for account_id, kid, delivery_id in candidates:
         with session_factory() as session, session.begin():
-            m = mailbox_lock(session, account_id=account_id, device_key_id=kid, allow_removed=True)
+            m = mailbox_lock(
+                session, account_id=account_id, device_key_id=kid, clinic_id=clinic_id,
+                allow_removed=True,
+            )
             copy = copy_lock(session, m, delivery_id)
             now = int(clock())
             if copy is not None and copy.status == "waiting":

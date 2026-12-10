@@ -642,3 +642,77 @@ def test_proposed_mailbox_metadata_keeps_deployed_schema_and_domain_foreign_keys
             else:
                 assert target.table.metadata is proposed
     assert len(external) == 4
+
+
+def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
+    mailbox_factory, monkeypatch, capsys
+):
+    from time import time
+
+    from carlos_patient_portal import cli
+    from tests.support import development_settings
+
+    now = int(time())
+    with mailbox_factory.begin() as session:
+        local = target(session)
+        database_url = str(session.get_bind().url)
+        # Give a second fixture clinic its own device before creating any deliveries.
+        second = session.scalars(
+            select(PatientPortalAccount).where(PatientPortalAccount.id != local.account.id)
+        ).first()
+        other_device = session.scalar(
+            select(PatientPortalMyCarlosDevice).where(
+                PatientPortalMyCarlosDevice.device_key_id != local.device.device_key_id,
+                PatientPortalMyCarlosDevice.status == "active",
+            )
+        )
+        second.clinic_id = "clinic-b"
+        other_device.account_id = second.id
+        session.flush()
+        foreign = mailbox_lock(
+            session,
+            account_id=second.id,
+            device_key_id=other_device.device_key_id,
+            clinic_id=second.clinic_id,
+        )
+        # The foreign copy sorts first. A one-row batch must still reach this clinic's due copy.
+        for owner, expiry in ((foreign, now - 120), (local, now - 60), (local, now + 3600)):
+            outer = dict(
+                VALUE.outer,
+                device_key_id=owner.device.device_key_id,
+                recipient_id=owner.recipient,
+                delivery_id=str(uuid4()),
+                created_at=now - 300,
+                expires_at=expiry,
+            )
+            upload = parse_upload(ref.frame(ref.canonical_json(outer), VALUE.sealed))
+            admit_upload(session, owner, upload, now=now - 300, limits=LIMITS)
+
+    settings = development_settings(database_url=database_url, clinic_id="clinic-a")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    args = ["cleanup-transient-auth", "--batch-size", "1"]
+    cli.maintenance([*args, "--dry-run"])
+    assert "mailbox_due=1" in capsys.readouterr().out
+    with mailbox_factory() as session:
+        assert count(session, MailboxBlob) == 3
+        assert count(session, MailboxEvent) == 0
+    cli.maintenance(args)
+    assert "mailbox_expired=1" in capsys.readouterr().out
+    cli.maintenance(args)
+    assert "mailbox_expired=0" in capsys.readouterr().out
+    with mailbox_factory() as session:
+        copies = session.scalars(select(MailboxCopy).order_by(MailboxCopy.expires_at)).all()
+        assert [(c.clinic_id, c.status) for c in copies] == [
+            ("clinic-b", "waiting"),
+            ("clinic-a", "expired"),
+            ("clinic-a", "waiting"),
+        ]
+        assert set(session.scalars(select(MailboxBlob.copy_id))) == {copies[0].id, copies[2].id}
+        event = session.scalars(select(MailboxEvent)).one()
+        assert (event.clinic_id, event.delivery_id, event.kind) == (
+            "clinic-a",
+            copies[1].delivery_id,
+            "expired",
+        )
+        assert session.get(MailboxClinic, "clinic-a").waiting_count == 1
+        assert session.get(MailboxClinic, "clinic-b").waiting_count == 1

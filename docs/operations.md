@@ -32,7 +32,11 @@ One image runs every portal process:
 [preflight](glossary.md#preflight), and only then starts the web process and the
 [outbox worker](glossary.md#outbox-worker). Schedule the maintenance commands with the host's
 audited scheduler and alert on their exit status. A missed `cleanup-transient-auth` keeps sign-in
-material and offered times longer than documented.
+material and offered times longer than documented. When myCarlos pickup is switched off,
+the same command also expires previously accepted sealed copies for this clinic. Each run
+checks up to 100 due copies (or the smaller `--batch-size`), using their original expiry.
+Dry-run reports `mailbox_due`; a write reports `mailbox_expired`. Run another batch if the
+first fills. Physical deletion depends on the maintenance schedule and backlog.
 
 ### Health, readiness and metrics
 
