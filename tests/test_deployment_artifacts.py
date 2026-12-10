@@ -220,7 +220,11 @@ def test_release_image_includes_sbom_and_provenance() -> None:
     assert '--build-arg "OCI_REVISION=$RELEASE_COMMIT"' in workflow
     assert "group: release-patient-portal-${{ github.ref }}" in workflow
     assert "checks: read" in workflow
-    assert '{"patient-portal (3.11)", "patient-portal (3.12)"}' in workflow
+    # Every job of the CI workflow gates a release: the matrix test jobs and the integration job
+    # that builds and smoke-tests the production container.
+    required_checks = workflow.split("required = {", 1)[1].split("}", 1)[0]
+    for check in ("patient-portal (3.11)", "patient-portal (3.12)", "patient-portal-integration"):
+        assert f'"{check}"' in required_checks
     assert 'manifest_error="$RUNNER_TEMP/portal-manifest-inspect.err"' in workflow
     assert "manifest unknown|no such manifest" in workflow
     assert "Could not prove that image tag" in workflow

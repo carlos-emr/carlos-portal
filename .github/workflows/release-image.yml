@@ -53,7 +53,11 @@ jobs:
           with open(sys.argv[1], encoding="utf-8") as check_file:
               check_runs = json.load(check_file)["check_runs"]
           conclusions = {run["name"]: run["conclusion"] for run in check_runs}
-          required = {"patient-portal (3.11)", "patient-portal (3.12)"}
+          required = {
+              "patient-portal (3.11)",
+              "patient-portal (3.12)",
+              "patient-portal-integration",
+          }
           failed = sorted(
               name for name in required if conclusions.get(name) != "success"
           )
