@@ -601,11 +601,18 @@ class Settings(BaseSettings):
         ge=60 * 60,
         le=7 * 24 * 60 * 60,
     )
-    # Database limits, counted from audit events so every web worker shares them. A request over
-    # either limit is answered with the same page as any other and nothing is stored.
+    # Database limits, shared by every web worker: the per-client one counts sign-up audit events,
+    # the per-card one the counter table patient_portal_signup_card_attempts (no audit row holds a
+    # card's hash). A request over either limit is answered with the same page as any other and
+    # nothing is stored. Every web worker must run with the same values.
     self_signup_max_requests_per_client: int = Field(default=5, ge=1, le=1000)
     self_signup_client_window_seconds: int = Field(default=60 * 60, ge=60, le=24 * 60 * 60)
     self_signup_max_requests_per_health_card: int = Field(default=3, ge=1, le=100)
+    # The per-card counter keeps its rows this long plus a margin (SIGNUP_CARD_PURGE_MARGIN); the
+    # cleanup job keeps them for the upper bound plus the margin, whatever this is set to. After the
+    # window is lengthened, rows already deleted under the shorter one cannot count, so the new
+    # window fills in gradually.
+    # The upper bound is MAX_SIGNUP_HEALTH_CARD_WINDOW (self_signup.py); keep the two equal.
     self_signup_health_card_window_seconds: int = Field(
         default=24 * 60 * 60,
         ge=60 * 60,

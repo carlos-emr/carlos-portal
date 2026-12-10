@@ -72,6 +72,7 @@ from carlos_patient_portal.models import (
     OUTBOX_STATUS_DELIVERED,
     OUTBOX_STATUS_PENDING,
     PatientPortalAccount,
+    PatientPortalAuditEvent,
     PatientPortalBookingChoice,
     PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
@@ -80,6 +81,7 @@ from carlos_patient_portal.models import (
     PatientPortalInvite,
     PatientPortalOutboundDelivery,
     PatientPortalSession,
+    PatientPortalSignupCardAttempt,
     PatientPortalSignupRequest,
     PatientPortalStaffAssertionUse,
     utc_now,
@@ -2066,8 +2068,29 @@ def test_postgresql_self_signup_limits_hold_across_workers() -> None:
         assert one_client == ["rate_limited"] * 3 + ["stored"] * 5
         assert stored == 8
         assert backlog == ["queue_full"] * 2 + ["stored"] * 10
+        one_card_hash = hash_signup_health_card(audit_secret, "9876543210")
         with Session(engine) as session:
             assert session.scalar(select(func.count(PatientPortalSignupRequest.id))) == 18
+            # The per-card counter took exactly the three stored requests of the raced card, and
+            # one row per stored request in all.
+            assert (
+                session.scalar(
+                    select(func.count(PatientPortalSignupCardAttempt.id)).where(
+                        PatientPortalSignupCardAttempt.health_card_hash == one_card_hash
+                    )
+                )
+                == 3
+            )
+            assert session.scalar(select(func.count(PatientPortalSignupCardAttempt.id))) == 18
+            # No audit row carries a card's hash.
+            assert (
+                session.scalar(
+                    select(func.count(PatientPortalAuditEvent.id)).where(
+                        PatientPortalAuditEvent.resource_id == one_card_hash
+                    )
+                )
+                == 0
+            )
     finally:
         engine.dispose()
 

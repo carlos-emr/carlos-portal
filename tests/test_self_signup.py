@@ -27,21 +27,24 @@ from carlos_patient_portal.models import (
     AUDIT_OUTCOME_THROTTLED,
     PatientPortalAuditEvent,
     PatientPortalOutboundDelivery,
+    PatientPortalSignupCardAttempt,
     PatientPortalSignupRequest,
     utc_now,
 )
 from carlos_patient_portal.routes.signup import hold_response_floor
 from carlos_patient_portal.self_signup import (
-    SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
+    SIGNUP_CARD_PURGE_MARGIN,
     SIGNUP_OUTCOME_RATE_LIMITED,
     SIGNUP_OUTCOME_STORED,
     SIGNUP_REASON_CLIENT_RATE_LIMITED,
     SIGNUP_REASON_HEALTH_CARD_RATE_LIMITED,
+    SIGNUP_REQUEST_RESOURCE_TYPE,
     SelfSignupPolicy,
     SignupQueueFullError,
     SignupRequestDetails,
     SignupRequestKeyUnavailableError,
     SignupRequestPayloadError,
+    count_recent_card_attempts,
     count_recent_signup_requests,
     decrypt_signup_request,
     encrypt_signup_details,
@@ -117,6 +120,15 @@ def sign_up(client: TestClient, *, date_of_birth: str = FAKE_DOB, **fields: str)
 def stored_requests(app) -> list[PatientPortalSignupRequest]:
     with app.state.session_factory() as session:
         return list(session.scalars(select(PatientPortalSignupRequest)))
+
+
+def card_attempts(app) -> list[PatientPortalSignupCardAttempt]:
+    with app.state.session_factory() as session:
+        return list(
+            session.scalars(
+                select(PatientPortalSignupCardAttempt).order_by(PatientPortalSignupCardAttempt.id)
+            )
+        )
 
 
 def signup_events(app) -> list[PatientPortalAuditEvent]:
@@ -543,10 +555,14 @@ def test_the_per_card_limit_refuses_the_fourth_request_in_a_day_whatever_the_ver
         assert response.status_code == 202
 
     assert len(stored_requests(app)) == 3
-    events = signup_events(app)
-    assert {event.resource_id for event in events} == {
+    # Every typed form counted against the one card: the counter holds one key for all three.
+    assert {attempt.health_card_hash for attempt in card_attempts(app)} == {
         hash_signup_health_card(AUDIT_HASH_SECRET, "9876543210")
     }
+    events = signup_events(app)
+    assert [(event.resource_type, event.resource_id) for event in events] == [
+        (SIGNUP_REQUEST_RESOURCE_TYPE, str(row.id)) for row in stored_requests(app)
+    ] + [(None, None)]
     assert (events[-1].outcome, events[-1].reason) == (
         AUDIT_OUTCOME_THROTTLED,
         SIGNUP_REASON_HEALTH_CARD_RATE_LIMITED,
@@ -559,17 +575,21 @@ def test_only_stored_requests_count_and_the_window_slides() -> None:
     sign_up(client_at(app, "203.0.113.31"))
     assert len(stored_requests(app)) == 1
 
-    # A day later the stored request has left the window. The refusal is still recent, but a
-    # refusal never counts, so a flood cannot keep the patient out.
+    # The refusal added no counter row: a refusal never counts, so a flood cannot keep the
+    # patient out.
+    assert len(card_attempts(app)) == 1
+    # A day and the purge margin later the stored request has left the window, and the margin.
     with app.state.session_factory.begin() as session:
         session.execute(
-            update(PatientPortalAuditEvent)
-            .where(PatientPortalAuditEvent.outcome == AUDIT_OUTCOME_SUCCESS)
-            .values(created_at=utc_now() - timedelta(days=1, minutes=1))
+            update(PatientPortalSignupCardAttempt).values(
+                created_at=utc_now() - timedelta(days=1, minutes=1) - SIGNUP_CARD_PURGE_MARGIN
+            )
         )
     sign_up(client_at(app, "203.0.113.32"))
 
     assert len(stored_requests(app)) == 2
+    # The next submission deleted the row that had left both, and added its own.
+    assert len(card_attempts(app)) == 1
 
 
 def test_limits_are_counted_from_keyed_hashes() -> None:
@@ -583,12 +603,23 @@ def test_limits_are_counted_from_keyed_hashes() -> None:
         assert count_recent_signup_requests(
             session, since=since, client_reference_hash=client_hash
         ) == 1
-        assert count_recent_signup_requests(session, since=since, health_card_hash=card_hash) == 1
-        with pytest.raises(ValueError):
-            count_recent_signup_requests(session, since=since)
+        assert count_recent_card_attempts(
+            session, clinic_id="default", health_card_hash=card_hash, since=since
+        ) == 1
+        # Another clinic's counter is its own.
+        assert count_recent_card_attempts(
+            session, clinic_id="other", health_card_hash=card_hash, since=since
+        ) == 0
     event = signup_events(app)[0]
     assert event.client_reference_hash == client_hash
-    assert (event.resource_type, event.resource_id) == (SIGNUP_HEALTH_CARD_RESOURCE_TYPE, card_hash)
+    [request] = stored_requests(app)
+    # The audit row names the request, never the card.
+    assert (event.resource_type, event.resource_id) == (
+        SIGNUP_REQUEST_RESOURCE_TYPE,
+        str(request.id),
+    )
+    [attempt] = card_attempts(app)
+    assert (attempt.clinic_id, attempt.health_card_hash) == ("default", card_hash)
 
 
 @pytest.mark.parametrize(

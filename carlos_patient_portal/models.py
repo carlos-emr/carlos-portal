@@ -1849,8 +1849,10 @@ class PatientPortalSignupRequest(Base):
     requests (carlos-portal#16), matches them against a chart, and invites the patient at the
     email address already on file. The health card number, date of birth and typed email exist
     only inside `encrypted_payload`, encrypted with the outbox keyring. `health_card_hash` is the
-    same keyed hash the `signup.request` audit events carry, so a later claim or result can be
-    audited without decrypting. A row lives until `expires_at` passes.
+    keyed hash the per-card limit counts by (`PatientPortalSignupCardAttempt`); audit events name
+    the request by its id and carry no card hash. A row, and so its `health_card_hash`, lives
+    until `expires_at` passes, even after a result: until then a request id in the audit trail
+    still joins to the card's hash here.
 
     CARLOS collects a request under a lease (carlos-portal#16): `lease_token_hash` is the SHA-256
     of the token only the claiming call was given, and `lease_expires_at` is when another claim may
@@ -1945,6 +1947,44 @@ class PatientPortalSignupRequest(Base):
     # the portal checks the invite exists in this clinic when the result arrives.
     invite_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     resulted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PatientPortalSignupCardAttempt(Base):
+    """One stored sign-up request, as the per-card limit counts it: the card's keyed hash and when.
+
+    The limit used to count `signup.request` audit events by the card hash in `resource_id`, which
+    kept that hash for the whole audit retention. A row here lives at most the longest window the
+    settings allow plus a margin (SIGNUP_CARD_PURGE_MARGIN), the age at which
+    `cleanup-transient-auth` deletes it; each submission deletes rows older than its own per-card
+    window plus the margin, so on a portal that takes sign-ups they go sooner. It holds nothing
+    else, so the audit trail can say a request was stored without saying whose card it was.
+    """
+
+    __tablename__ = "patient_portal_signup_card_attempts"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_signup_card_attempts_clinic_id_length",
+        ),
+        CheckConstraint(
+            f"length(health_card_hash) = {HASH_LENGTH}",
+            name="ck_pp_signup_card_attempts_health_card_hash_length",
+        ),
+        # The per-card count.
+        Index(
+            "ix_pp_signup_card_attempts_card_created",
+            "clinic_id",
+            "health_card_hash",
+            "created_at",
+        ),
+        # The purge of rows past the window.
+        Index("ix_pp_signup_card_attempts_created", "created_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), nullable=False)
+    health_card_hash: Mapped[str] = mapped_column(String(HASH_LENGTH), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class PatientPortalAuditEvent(Base):

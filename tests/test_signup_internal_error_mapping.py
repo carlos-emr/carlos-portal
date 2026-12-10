@@ -42,7 +42,7 @@ from carlos_patient_portal.models import (
     AUDIT_OUTCOME_FAILURE,
 )
 from carlos_patient_portal.routes import signup_internal
-from carlos_patient_portal.self_signup import SIGNUP_HEALTH_CARD_RESOURCE_TYPE
+from carlos_patient_portal.self_signup import SIGNUP_REQUEST_RESOURCE_TYPE
 from carlos_patient_portal.signup_claims import (
     SignupInviteTooSoonError,
     SignupInviteUnavailableError,
@@ -189,9 +189,7 @@ def test_each_failure_the_invite_layer_raises_has_its_one_fixed_answer(
 
 
 @pytest.mark.parametrize("route", ["commit", "resend", "resend_commit"])
-def test_a_refusal_that_names_a_request_carries_only_its_keyed_health_card_hash(
-    monkeypatch, route
-) -> None:
+def test_a_refusal_that_names_a_request_carries_only_its_request_id(monkeypatch, route) -> None:
     app = signup_app()
     client, [(request_id, token)] = leased(app)
     function = {
@@ -199,15 +197,16 @@ def test_a_refusal_that_names_a_request_carries_only_its_keyed_health_card_hash(
         "resend": "prepare_signup_invite_resend",
         "resend_commit": "commit_signup_invite_resend",
     }[route]
-    hashed = "ab" * 32
     before = len(_results(app))
-    monkeypatch.setattr(signup_internal, function, _raising(SignupRequestNotFoundError(hashed)))
+    monkeypatch.setattr(
+        signup_internal, function, _raising(SignupRequestNotFoundError(request_id))
+    )
 
     response = CALLS[route](client, request_id, token)
 
     assert response.status_code == 404
     [row] = _results(app)[before:]
-    assert (row.resource_type, row.resource_id) == (SIGNUP_HEALTH_CARD_RESOURCE_TYPE, hashed)
+    assert (row.resource_type, row.resource_id) == (SIGNUP_REQUEST_RESOURCE_TYPE, str(request_id))
     assert row.reason == "request_not_found"
     assert token not in json.dumps(
         {column.name: str(getattr(row, column.name)) for column in row.__table__.columns}
