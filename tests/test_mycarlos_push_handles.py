@@ -320,7 +320,7 @@ def test_a_token_is_bound_to_its_destination_platform_and_environment(portal) ->
     (row,) = rows(app)
     assert _decrypt(KEYS, row) == TOKEN_A
     # A row copied under another destination, or with another environment or platform, is not
-    # readable: the lookup answers None, which the transport turns into "gone".
+    # readable with the changed associated data.
     for change in (
         {"destination_id": second},
         {"environment": "production"},
@@ -443,6 +443,51 @@ def test_forgetting_nothing_or_an_unknown_destination_is_harmless(db) -> None:  
     with db() as session, session.begin():
         assert forget_push_handles(session, []) == 0
         assert forget_push_handles(session, [str(uuid4())]) == 0
+
+
+@pytest.mark.parametrize("missing_key", [False, True], ids=["unbound", "unreadable"])
+def test_local_handle_recovery_keeps_enrollment_and_retries_the_notice(db, caplog, missing_key):  # noqa: F811
+    owner, sid, destination = enrolled(db, "apns-local", platform="ios_apns")
+    binding = HandleRequest(str(destination), "ios_apns", "sandbox", TOKEN_A)
+    keys = KEYS
+    if missing_key:
+        with db.begin() as session:
+            bind(session, owner, binding, KEYS)
+        keys = HandleKeys({"next": "FAKE replacement handle encryption key for tests"}, "next")
+    clock = Clock()
+    http = RecordingHttpClient(200)
+
+    def dispatcher(keyring):
+        handles = SqlDestinationHandles(db, keyring)
+        transport = ApnsTokenTransport(
+            ApnsConfig("FAKETEAM01", "FAKEKEYID1", Path("/nonexistent/fake.p8"), "ca.example.fake"),
+            http, handles, FixedToken(), clock, environments=handles,
+        )
+        return worker(db, clock, {PushPlatform.IOS_APNS: transport})
+
+    new_copy(db, owner, 1)
+    run = dispatcher(keys)
+    assert run.process_one() == "retry"
+    assert run.process_one() is None
+    assert http.requests == []
+    enrollment = subscription(db, sid)
+    assert enrollment.revoked_at is None and enrollment.remote_enabled
+    token = SqlDestinationHandles(db, KEYS).handle_for(destination)
+    assert token == (TOKEN_A if missing_key else None)
+    diagnostics = [
+        record.getMessage() for record in caplog.records
+        if record.name == "carlos_patient_portal.mycarlos_push_handles"
+    ]
+    assert diagnostics == (["APNs device token could not be decrypted"] if missing_key else [])
+    [row] = outbox(db)
+    assert row.next_attempt_at == clock.now + 30
+    if not missing_key:
+        with db.begin() as session:
+            bind(session, owner, binding, KEYS)
+    clock.now = row.next_attempt_at
+    assert dispatcher(KEYS).process_one() == "provider_accepted"
+    assert len(http.requests) == 1
+    assert subscription(db, sid).revoked_at is None
 
 
 def test_apns_saying_410_revokes_the_destination_and_deletes_the_token(db) -> None:  # noqa: F811

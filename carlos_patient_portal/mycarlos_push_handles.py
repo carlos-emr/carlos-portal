@@ -24,6 +24,7 @@ decrypt.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -42,8 +43,20 @@ from carlos_patient_portal.models import (
     PatientPortalMyCarlosAvailabilitySubscription,
     PatientPortalMyCarlosPushHandle,
 )
-from carlos_patient_portal.mycarlos_availability import AvailabilityError, Owner, PushPlatform
+from carlos_patient_portal.mycarlos_availability import (
+    AvailabilityError,
+    Owner,
+    PushPlatform,
+    TransportFailure,
+)
 from carlos_patient_portal.mycarlos_availability_store import EnrollmentRefusal, _uuid_text
+
+logger = logging.getLogger(__name__)
+
+
+class HandleDecryptionError(TransportFailure):
+    """A stored device token could not be read with the configured keys."""
+
 
 # The platforms a handle may be bound for through this route. macOS push comes with the Mac backend.
 HANDLE_PLATFORMS = frozenset({PushPlatform.IOS_APNS.value})
@@ -211,8 +224,7 @@ def bind(
 
 class SqlDestinationHandles:
     """The APNs transport's lookup: the token of a destination, and the environment it was made
-    for. Each call opens its own short session; a row that cannot be decrypted (a key no longer in
-    the keyring, a changed row) answers None, which the transport turns into "destination gone"."""
+    for. A missing row returns None. An unreadable row raises a retryable, content-free fault."""
 
     def __init__(
         self, session_factory: Callable[[], Session] | sessionmaker[Session], keys: HandleKeys
@@ -233,7 +245,13 @@ class SqlDestinationHandles:
 
     def handle_for(self, destination_id: UUID) -> str | None:
         row = self._row(destination_id)
-        return None if row is None else _decrypt(self._keys, row)
+        if row is None:
+            return None
+        token = _decrypt(self._keys, row)
+        if token is None:
+            logger.warning("APNs device token could not be decrypted")
+            raise HandleDecryptionError
+        return token
 
     def environment_for(self, destination_id: UUID) -> str | None:
         row = self._row(destination_id)
