@@ -894,6 +894,7 @@ def test_canonical_orders_keys_by_utf16_code_unit_as_rfc_8785_does():
 
 def reask(reason="scan_unavailable", **changes):
     pending = dict(
+        previous_decision=None,
         authenticated=True,
         retries_issued=0,
         refused_at=100,
@@ -943,3 +944,13 @@ def test_original_deadline_stops_retry_even_while_waiting():
             reask(now=now, original_expires_at=3700, patient_open=3) == "expire_and_notify_provider"
         )
         assert reask(now=now, original_expires_at=3700) == "expire_and_notify_provider"
+
+
+def test_switching_requested_sending_back_on_does_not_revive_a_cancelled_retry():
+    waiting = reask(retries_issued=1)
+    assert waiting == "wait_for_delay"
+    cancelled = reask(previous_decision=waiting, retries_issued=1, now=101, requested_enabled=False)
+    assert cancelled == "cancel"
+    resumed = reask(previous_decision=cancelled, retries_issued=1, now=3700)
+    assert resumed == "no_retry"
+    assert reask(previous_decision=resumed, retries_issued=1, now=3701) == "no_retry"

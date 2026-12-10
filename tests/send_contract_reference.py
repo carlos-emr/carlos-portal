@@ -755,6 +755,7 @@ def refusal_closes_the_request(reason, *, authenticated):
 def reask_decision(
     reason,
     *,
+    previous_decision,
     authenticated,
     retries_issued,
     refused_at,
@@ -764,9 +765,12 @@ def reask_decision(
     patient_open,
     provider_has_open,
 ):
-    """CARLOS reference decision for a pending refusal; times are in seconds.
-    A fresh request increments retries_issued only when issued. Cancellation and expiry are final.
+    """Advance one refusal on a switch change or scheduler poll (times in seconds).
+    Start each new qualifying refusal with previous_decision=None. For the same refusal,
+    carry the last decision forward. Only waiting decisions can produce another action.
     """
+    if previous_decision not in (None, "wait_for_delay", "wait_for_slot"):
+        return "no_retry"
     if not refusal_closes_the_request(reason, authenticated=authenticated) or reason not in (
         *REFUSALS_SHOWN_AS_TRANSIT_DAMAGE,
         "scan_unavailable",
