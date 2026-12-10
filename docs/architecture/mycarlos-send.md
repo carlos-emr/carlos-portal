@@ -28,8 +28,7 @@ with an answer; sizes stay visible in v1; CARLOS re-asks by itself after a refus
 patient's fault; ClamAV runs on the CARLOS host; a per-patient any-time switch and a daily cap; the right
 to ask is grantable to any role (doctors and nurses by default) with a cap of three open requests per
 patient; answers waiting in a provider's inbox reach the owner group; scanner outages alert; the standing
-notice's wording; the gateway preset; and portal tombstones kept as long as its audit rows. Nothing in
-this contract is still marked for Ben to confirm.
+notice's wording; the gateway preset; and portal tombstones kept as long as its audit rows.
 **Design background:** carlos-emr/mycarlos#282 (send to the clinic) and the maintainers' design notes
 on patient-to-clinic sending (what exists today, and the sketch of the request window).
 
@@ -297,15 +296,11 @@ crashed app cannot hold a window shut.
    answer was damaged on the way, not that the patient did anything wrong.
    **A refusal that is not the patient's fault is re-asked by CARLOS itself** (decision 4): when the reason
    is `chain_mismatch`, `hash_mismatch` (damaged on the way) or `scan_unavailable` (the scanner stayed down),
-   CARLOS then makes a **fresh request** through the ordinary staff route: a new `request_ref`, the same
-   words, the same requesting provider, the same `max_files` and `max_bytes`, and an `expires_at` as far
-   from now as the first request's was from its making. The provider sees "The patient's answer was damaged
-   on the way (or: could not be checked for viruses in time). CARLOS has asked the patient again." instead
-   of "Make a new request", and the patient sees a new request card. It is an ordinary request in every
-   other way: it is made only while the requested switch is on and within the open-request cap (point 9),
-   and if it cannot be made the provider gets the ordinary "Make a new request" words. CARLOS re-asks **at
-   most once for one original request**, so a second such refusal of the re-asked request also gets those
-   words. No signed object or route changes for this.
+   CARLOS makes a **fresh request** with a new `request_ref` and the same words, and tells the requesting
+   provider. The patient sees a new request card. The existing requested switch and open-request cap
+   (point 9) still apply. How CARLOS schedules another re-ask after a repeat refusal, and what it does
+   when the switch or cap prevents re-asking, are open implementation decisions. No signed object or
+   route changes for this.
    A request the portal keeps
    `submitted` with no answer CARLOS can file or close still expires on CARLOS's side at its own
    `expires_at`, which is the provider's cue to ask again. The patient sees the message refused and the
