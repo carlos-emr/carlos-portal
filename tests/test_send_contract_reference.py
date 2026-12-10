@@ -567,7 +567,6 @@ def test_the_document_names_the_request_window_its_job_key_its_permission_and_it
         "`portal.upload_request.collect`",
         "`portal.upload_request.manage`",
         "`_portal.upload_request`",
-        "Proposed, Ben to confirm",
         "the request-only window",
         "two independent clinic switches",
         "requesting provider's inbox",
@@ -575,13 +574,12 @@ def test_the_document_names_the_request_window_its_job_key_its_permission_and_it
         "`request_ref`",
     ):
         assert line in DOC, line
-    # Decided 4 Dec 2026: Q5, Q13, Q14 and Q15. Still open: where the scanner runs and the gateway
-    # preset (each named once where it is described), plus the status line and its summary.
-    for still_open in (
-        "**Where it runs (Proposed, Ben to confirm).**",
-        "**Gateway preset (Proposed, Ben to confirm):**",
+    # The latest decisions replaced the open scanner-location and gateway-preset proposals.
+    for decision in (
+        "**Where it runs (decided, Ben, 9 Dec 2026: on the CARLOS host).**",
+        "**Gateway preset (decided, Ben, 10 Dec 2026):** requested **on**, any time **off**",
     ):
-        assert still_open in DOC, still_open
+        assert decision in DOC, decision
     for decided in ("Q5", "Q13", "Q14", "Q15"):
         assert f"| {decided} |" in DOC and "Decided (Ben, 4 Dec 2026)" in DOC, decided
     for reason in (
