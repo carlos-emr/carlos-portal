@@ -67,6 +67,14 @@ def test_submitted_phone_number_rejects_extensions_and_dialing_instructions(suff
         auth.normalize_submitted_phone_number(f"+1 613 555 0199{suffix}")
 
 
+@pytest.mark.parametrize("digit", ["٩", "９", "⁹"])
+def test_submitted_phone_number_rejects_non_ascii_digits_without_changing_legacy_reads(digit):
+    number = f"+1 613 555 019{digit}"
+    with pytest.raises(ValueError, match="ASCII digits"):
+        auth.normalize_submitted_phone_number(number)
+    assert auth.normalize_phone_number(number) == f"+1613555019{digit}"
+
+
 @pytest.mark.parametrize(
     "number,message",
     [

@@ -297,8 +297,10 @@ def normalize_phone_number(phone_number: str | None) -> str | None:
 def normalize_submitted_phone_number(phone_number: str | None) -> str | None:
     """Validate a new patient contact before dropping visual separators."""
     number = phone_number.strip().removeprefix("+") if phone_number is not None else ""
-    if any(not (char.isdigit() or char.isspace() or char in "().-") for char in number):
-        raise ValueError("phone_number must not include an extension or dialing instructions")
+    if any(not (char in "0123456789().-" or char.isspace()) for char in number):
+        raise ValueError(
+            "phone_number must use ASCII digits, without extension or dialing instructions"
+        )
     return normalize_phone_number(phone_number)
 
 

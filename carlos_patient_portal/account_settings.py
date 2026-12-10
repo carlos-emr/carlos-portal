@@ -233,8 +233,13 @@ def update_account_contact(
     phone_change_code_ttl: timedelta,
 ) -> ContactUpdateResult:
     normalized_email = normalize_email(email)
-    normalized_phone_number = normalize_submitted_phone_number(phone_number)
     account = lock_account_for_settings(session, account.id)
+    # The form resubmits the existing phone even when the patient changes only their email.
+    normalized_phone_number = (
+        account.phone_number
+        if phone_number == account.phone_number
+        else normalize_submitted_phone_number(phone_number)
+    )
     verify_current_password(
         session,
         account,
