@@ -580,10 +580,14 @@ def accept_receipt(
     return {"status": "picked_up"}
 
 
-def remove_waiting(session: Session, m: LockedMailbox, *, now: int) -> None:
+def _record_device_removal(session: Session, m: LockedMailbox, *, now: int) -> None:
     if not m.device_quota.removal_event_recorded:
         append_event(session, m, kind="device_removed", payload={}, now=now, budget="control")
         m.device_quota.removal_event_recorded = True
+
+
+def remove_waiting(session: Session, m: LockedMailbox, *, now: int) -> None:
+    _record_device_removal(session, m, now=now)
     copies = list(
         session.scalars(
             select(MailboxCopy)
@@ -734,6 +738,9 @@ def _sweep_due_copies(
                 if reconcile_removed_devices and m.device.status != "active":
                     remove_waiting(session, m, now=now)
                 elif copy.expires_at <= now:
+                    if m.device.status != "active":
+                        # Expiry may consume the last waiting row the repair worker could find.
+                        _record_device_removal(session, m, now=now)
                     terminate(session, m, copy, status="expired", now=now)
                     expired += 1
     return expired

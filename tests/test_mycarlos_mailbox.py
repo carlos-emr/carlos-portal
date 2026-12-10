@@ -29,6 +29,7 @@ from carlos_patient_portal.mailbox import (
     accept_receipt,
     acknowledge_events,
     admit_upload,
+    append_event,
     clinic_lock,
     events_page,
     expire_batch,
@@ -717,11 +718,76 @@ def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
             ("clinic-a", "waiting"),
         ]
         assert set(session.scalars(select(MailboxBlob.copy_id))) == {copies[0].id, copies[2].id}
-        event = session.scalars(select(MailboxEvent)).one()
-        assert (event.clinic_id, event.delivery_id, event.kind) == (
-            "clinic-a",
-            copies[1].delivery_id,
-            "expired",
-        )
+        expected_events = [("clinic-a", copies[1].delivery_id, "expired")]
+        if removed:
+            expected_events.insert(0, ("clinic-a", None, "device_removed"))
+        events = session.execute(
+            select(MailboxEvent.clinic_id, MailboxEvent.delivery_id, MailboxEvent.kind)
+            .order_by(MailboxEvent.sequence)
+        ).all()
+        assert events == expected_events
         assert session.get(MailboxClinic, "clinic-a").waiting_count == 1
         assert session.get(MailboxClinic, "clinic-b").waiting_count == 1
+
+
+@pytest.mark.parametrize("recorded", [False, True], ids=["missing-control", "existing-control"])
+def test_scheduled_expiry_of_last_residual_preserves_one_removal_control(
+    mailbox_factory, monkeypatch, capsys, recorded
+):
+    from carlos_patient_portal import cli, mailbox
+    from tests.support import development_settings
+
+    store(mailbox_factory)
+    due = VALUE.outer["expires_at"]
+    with mailbox_factory.begin() as session:
+        owner = target(session)
+        database_url = str(session.get_bind().url)
+        owner.device.status = "removed"
+        owner.device.removed_at = datetime.fromtimestamp(NOW, tz=UTC)
+        owner.device.removed_by = "patient"
+        if recorded:
+            append_event(
+                session, owner, kind="device_removed", payload={}, now=NOW, budget="control"
+            )
+            owner.device_quota.removal_event_recorded = True
+        device_id, account_id = owner.device.id, owner.account.id
+
+    monkeypatch.setattr(mailbox, "time", lambda: due)
+    settings = development_settings(database_url=database_url, clinic_id="clinic-a")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    args = ["cleanup-transient-auth", "--batch-size", "1"]
+    cli.maintenance([*args, "--dry-run"])
+    assert "mailbox_due=1 total=1" in capsys.readouterr().out
+    with mailbox_factory() as session:
+        assert count(session, MailboxBlob) == 1
+        assert count(session, MailboxEvent) == int(recorded)
+        assert session.get(MailboxDevice, device_id).removal_event_recorded is recorded
+        assert session.get(MailboxClinic, "clinic-a").waiting_count == 1
+
+    cli.maintenance(args)
+    assert "mailbox_expired=1 total=1" in capsys.readouterr().out
+    cli.maintenance([*args, "--dry-run"])
+    assert "mailbox_due=0 total=0" in capsys.readouterr().out
+    cli.maintenance(args)
+    assert "mailbox_expired=0 total=0" in capsys.readouterr().out
+    assert expire_batch(mailbox_factory, clock=lambda: due) == 0
+
+    with mailbox_factory() as session:
+        copy = session.scalars(select(MailboxCopy)).one()
+        assert (copy.status, copy.terminal_at) == ("expired", due)
+        assert count(session, MailboxBlob) == 0
+        events = session.scalars(select(MailboxEvent).order_by(MailboxEvent.sequence)).all()
+        assert [(e.kind, e.delivery_id, e.occurred_at) for e in events] == [
+            ("device_removed", None, NOW if recorded else due),
+            ("expired", copy.delivery_id, due),
+        ]
+        assert all(
+            event.device_key_id == copy.device_key_id and event.clinic_id == "clinic-a"
+            for event in events
+        )
+        device = session.get(MailboxDevice, device_id)
+        clinic = session.get(MailboxClinic, "clinic-a")
+        assert device.removal_event_recorded
+        for quota in (device, session.get(MailboxAccount, account_id), clinic):
+            assert (quota.waiting_count, quota.waiting_bytes) == (0, 0)
+        assert clinic.reserved_terminal_bytes == 0
