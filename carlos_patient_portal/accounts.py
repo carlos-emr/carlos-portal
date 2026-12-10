@@ -38,7 +38,10 @@ from carlos_patient_portal.audit import (
     record_audit_event,
     summarize_recent_activation_failures,
 )
-from carlos_patient_portal.auth import normalize_mfa_delivery_method, normalize_phone_number
+from carlos_patient_portal.auth import (
+    normalize_mfa_delivery_method,
+    normalize_submitted_phone_number,
+)
 from carlos_patient_portal.credentials import hash_password, validate_password, validate_username
 from carlos_patient_portal.identity import (
     IdentityProof,
@@ -306,7 +309,7 @@ def activate_patient_account(
         normalized_username = validate_username(username)
         normalized_email = normalize_email(identity_proof.email)
         normalized_mfa_method = normalize_mfa_delivery_method(preferred_mfa_method)
-        normalized_phone_number = normalize_phone_number(phone_number)
+        normalized_phone_number = normalize_submitted_phone_number(phone_number)
         if normalized_mfa_method == MFA_DELIVERY_METHOD_EMAIL and not allow_email_mfa:
             raise ActivationDeliveryUnavailableError()
         if normalized_mfa_method == MFA_DELIVERY_METHOD_SMS and not sms_delivery_available:

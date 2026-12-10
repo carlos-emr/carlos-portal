@@ -294,6 +294,14 @@ def normalize_phone_number(phone_number: str | None) -> str | None:
     return e164_number
 
 
+def normalize_submitted_phone_number(phone_number: str | None) -> str | None:
+    """Validate a new patient contact before dropping visual separators."""
+    number = phone_number.strip().removeprefix("+") if phone_number is not None else ""
+    if any(not (char.isdigit() or char.isspace() or char in "().-") for char in number):
+        raise ValueError("phone_number must not include an extension or dialing instructions")
+    return normalize_phone_number(phone_number)
+
+
 def hash_mfa_code(secret: str, challenge_token: str, code: str) -> str:
     normalized_code = code.strip()
     if len(normalized_code) != MFA_CODE_DIGITS or not normalized_code.isdigit():

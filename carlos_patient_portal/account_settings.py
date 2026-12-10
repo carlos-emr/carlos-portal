@@ -48,7 +48,7 @@ from carlos_patient_portal.auth import (
     is_past,
     lock_account,
     normalize_mfa_delivery_method,
-    normalize_phone_number,
+    normalize_submitted_phone_number,
     password_matches,
     revoke_account_sessions,
     revoke_pending_contact_change,
@@ -233,7 +233,7 @@ def update_account_contact(
     phone_change_code_ttl: timedelta,
 ) -> ContactUpdateResult:
     normalized_email = normalize_email(email)
-    normalized_phone_number = normalize_phone_number(phone_number)
+    normalized_phone_number = normalize_submitted_phone_number(phone_number)
     account = lock_account_for_settings(session, account.id)
     verify_current_password(
         session,
