@@ -70,7 +70,9 @@ from carlos_patient_portal.models import (
 )
 from carlos_patient_portal.modules import PortalModule
 from carlos_patient_portal.outbound_messages import booking_prompt_update_email_message
+from carlos_patient_portal.routes import portal as portal_routes
 from carlos_patient_portal.system_jobs import JOB_BOOKING_SYNC
+from carlos_patient_portal.web_support import PORTAL_SESSION_COOKIE_NAME
 from tests.support import (
     INTERNAL_API_TOKEN,
     OUTBOX_ENCRYPTION_SECRET,
@@ -2275,6 +2277,50 @@ def test_a_pick_is_refused_once_the_account_is_off() -> None:
             choose_offered_slot(session, prompt_id, row_id, account=account)
 
     assert pending_choices(app).json()["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("decision", "event_type"),
+    [
+        ("choose_offered_slot", AUDIT_EVENT_BOOKING_PROMPT_CHOICE),
+        ("decline_offered_slots", AUDIT_EVENT_BOOKING_PROMPT_DECLINE),
+    ],
+)
+def test_an_inactive_account_cannot_change_an_offer_or_receive_messages(
+    monkeypatch, decision, event_type
+) -> None:
+    app, patient, prompt_id = patient_with_offer()
+    slots = slot_row_ids(app, prompt_id)
+    apply_decision = getattr(portal_routes, decision)
+
+    def with_inactive_account(session, *args, account):
+        # Model a committed disable visible to the decision, with the account object that
+        # the route authenticated earlier still active in its identity map.
+        session.execute(
+            update(PatientPortalAccount)
+            .where(PatientPortalAccount.id == account.id)
+            .values(status="disabled", disabled_at=utc_now(), disabled_by="Synthetic Staff")
+            .execution_options(synchronize_session=False)
+        )
+        assert account.status == "active"
+        return apply_decision(session, *args, account=account)
+
+    monkeypatch.setattr(portal_routes, decision, with_inactive_account)
+    if decision == "choose_offered_slot":
+        response = pick(app, patient, prompt_id)
+    else:
+        response = decline(patient, prompt_id)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    assert response.content == b""
+    assert PORTAL_SESSION_COOKIE_NAME not in patient.cookies
+    assert prompt_state(app, prompt_id) == "read"
+    assert slot_row_ids(app, prompt_id) == slots
+    assert only_choice(app) is None
+    assert [(row.outcome, row.reason) for row in audit_events(app, event_type)] == [
+        (AUDIT_OUTCOME_FAILURE, "not_available")
+    ]
 
 
 def test_the_poll_closes_started_picks_without_email_when_no_sign_in_address_is_known(
