@@ -22,10 +22,14 @@ footer audit record. FAKE branding and synthetic recipients only.
 
 import json
 import logging
+import os
 import stat
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -212,6 +216,73 @@ def test_a_write_that_fails_records_the_attempt_as_failed(outbox, tmp_path):
 
     (attempt,) = attempts(audit)
     assert attempt["status"] == "failed"
+
+
+@pytest.mark.parametrize("failure", ["zero progress", "write error"])
+def test_a_partial_failure_rolls_back_and_next_record_can_be_appended(outbox, monkeypatch, failure):
+    sender, _, audit, path = outbox
+    sender.send_contact_change_notice(recipient=RECIPIENT)
+    original = path.read_bytes()
+    write = os.write
+    partial = False
+
+    def fail_after_prefix(fd, pending):
+        nonlocal partial
+        if not partial:
+            partial = True
+            return write(fd, pending[:9])
+        if failure == "zero progress":
+            return 0
+        raise OSError("FAKE disk full")
+
+    with monkeypatch.context() as control:
+        control.setattr(os, "write", fail_after_prefix)
+        with pytest.raises(PortalEmailDeliveryError):
+            sender.send_contact_change_notice(recipient=RECIPIENT)
+
+    assert path.read_bytes() == original
+    sender.send_contact_change_notice(recipient="fake.next@example.test")
+    assert [line["recipient"] for line in lines(path)] == [RECIPIENT, "fake.next@example.test"]
+    assert sorted(attempt["status"] for attempt in attempts(audit)) == [
+        "accepted",
+        "accepted",
+        "failed",
+    ]
+
+
+def test_next_append_removes_an_unfinished_tail_and_preserves_complete_records(outbox):
+    sender, _, audit, path = outbox
+    sender.send_contact_change_notice(recipient=RECIPIENT)
+    with path.open("ab") as partial:
+        partial.write(b'{"recipient":"FAKE unfinished record' + b" " * 9000)
+
+    sender.send_contact_change_notice(recipient="fake.next@example.test")
+
+    assert [line["recipient"] for line in lines(path)] == [RECIPIENT, "fake.next@example.test"]
+    assert [attempt["status"] for attempt in attempts(audit)] == ["accepted", "accepted"]
+
+
+def test_concurrent_short_writes_record_complete_noninterleaved_lines(outbox, monkeypatch):
+    sender, _, audit, path = outbox
+    write = os.write
+    start = Barrier(3)
+    recipients = [f"fake.concurrent.{index}@example.test" for index in range(3)]
+
+    def short_write(fd, pending):
+        size = write(fd, pending[:9])
+        time.sleep(0.001)
+        return size
+
+    def append(recipient):
+        start.wait(timeout=5)
+        sender.send_contact_change_notice(recipient=recipient)
+
+    monkeypatch.setattr(os, "write", short_write)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(append, recipients))
+
+    assert sorted(line["recipient"] for line in lines(path)) == recipients
+    assert [attempt["status"] for attempt in attempts(audit)] == ["accepted"] * len(recipients)
 
 
 @pytest.fixture

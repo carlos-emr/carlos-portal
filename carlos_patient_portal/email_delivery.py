@@ -536,6 +536,46 @@ def _development_footer_audit_directory(settings: Settings) -> str | None:
     return directory
 
 
+def _append_development_outbox_record(descriptor: int, record: bytes) -> None:
+    # Lock this open file until the caller closes it. Separate portal workers must not insert a
+    # line between a short write and its continuation or rollback.
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+
+    size = os.lseek(descriptor, 0, os.SEEK_END)
+    end = size
+    # Recover an unfinished tail if an earlier process exited before rolling back its write.
+    while end:
+        start = max(0, end - 8192)
+        os.lseek(descriptor, start, os.SEEK_SET)
+        newline = os.read(descriptor, end - start).rfind(b"\n")
+        if newline >= 0:
+            end = start + newline + 1
+            break
+        end = start
+    if end != size:
+        os.ftruncate(descriptor, end)
+
+    try:
+        pending = memoryview(record)
+        while pending:
+            written = os.write(descriptor, pending)
+            if written == 0:
+                raise OSError("development outbox write made no progress")
+            pending = pending[written:]
+        os.fsync(descriptor)
+    except OSError:
+        os.ftruncate(descriptor, end)
+        raise
+
+
 class DevelopmentOutboxEmailSender:
     """Development only: writes each outgoing email to a private file instead of sending it.
 
@@ -608,7 +648,11 @@ class DevelopmentOutboxEmailSender:
             try:
                 descriptor = os.open(
                     self.path,
-                    os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                    os.O_RDWR
+                    | os.O_APPEND
+                    | os.O_CREAT
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_BINARY", 0),
                     0o600,
                 )
             except OSError as exc:
@@ -616,7 +660,7 @@ class DevelopmentOutboxEmailSender:
                 raise PortalEmailDeliveryError(PORTAL_EMAIL_DELIVERY_ERROR_MESSAGE) from exc
             try:
                 self._require_private_file(descriptor)
-                os.write(descriptor, (line + "\n").encode("utf-8"))
+                _append_development_outbox_record(descriptor, (line + "\n").encode("utf-8"))
             except OSError as exc:
                 raise PortalEmailDeliveryError(PORTAL_EMAIL_DELIVERY_ERROR_MESSAGE) from exc
             finally:
