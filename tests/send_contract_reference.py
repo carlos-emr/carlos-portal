@@ -752,6 +752,38 @@ def refusal_closes_the_request(reason, *, authenticated):
     return authenticated and reason in REFUSALS_THAT_CLOSE_THE_REQUEST
 
 
+def reask_decision(
+    reason,
+    *,
+    authenticated,
+    retries_issued,
+    refused_at,
+    now,
+    original_expires_at,
+    requested_enabled,
+    patient_open,
+    provider_has_open,
+):
+    """CARLOS reference decision for a pending refusal; times are in seconds.
+    A fresh request increments retries_issued only when issued. Cancellation and expiry are final.
+    """
+    if not refusal_closes_the_request(reason, authenticated=authenticated) or reason not in (
+        *REFUSALS_SHOWN_AS_TRANSIT_DAMAGE,
+        "scan_unavailable",
+    ):
+        return "no_retry"
+    if now >= original_expires_at:
+        return "expire_and_notify_provider"
+    if not requested_enabled:
+        return "cancel"
+    delay_hours = (0, 1, 2, 4, 8)[min(retries_issued, 4)]
+    if now < refused_at + delay_hours * 3600:
+        return "wait_for_delay"
+    if patient_open >= 3 or provider_has_open:
+        return "wait_for_slot"
+    return "issue_fresh_request"
+
+
 # Why a recall was not honoured.
 RECALL_REFUSAL_REASONS = ["recall_too_late", "recall_unknown_message"]
 ACK_STATES = ["collected", "filed", "refused", "recalled", "recall_refused"]

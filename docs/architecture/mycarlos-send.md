@@ -292,15 +292,26 @@ crashed app cannot hold a window shut.
    `no_such_request`, `request_closed` and `duplicate_message` name no request of this message's own, or one
    already settled. A reason not on the allow-list, including any added later, leaves the request. The
    requesting provider sees "The patient's answer was refused (*the reason in plain words*). Make a new
-   request if you still need the files."; for `chain_mismatch` and `hash_mismatch` the plain words say the
+   request if you still need the files." For automatic re-requests, show the retry status in place of
+   the manual instruction. For `chain_mismatch` and `hash_mismatch` the plain words say the
    answer was damaged on the way, not that the patient did anything wrong.
    **A refusal that is not the patient's fault is re-asked by CARLOS itself** (decision 4): when the reason
    is `chain_mismatch`, `hash_mismatch` (damaged on the way) or `scan_unavailable` (the scanner stayed down),
    CARLOS makes a **fresh request** with a new `request_ref` and the same words, and tells the requesting
-   provider. The patient sees a new request card. The existing requested switch and open-request cap
-   (point 9) still apply. How CARLOS schedules another re-ask after a repeat refusal, and what it does
-   when the switch or cap prevents re-asking, are open implementation decisions. No signed object or
-   route changes for this.
+   provider. The patient sees a new request card only when CARLOS issues the request.
+   The first re-request is due immediately. After a fresh request receives another qualifying refusal,
+   wait 1 hour before issuing the next one. After subsequent qualifying refusals wait 2 hours,
+   then 4 hours, then 8 hours each time. Measure each delay from that refusal. A scheduler poll or
+   a blocked slot does not advance the backoff.
+
+   The original request's `expires_at` is the deadline for the whole sequence. At or after that
+   instant, stop retrying and notify the requesting provider. Turning off the clinic's requested
+   sending switch cancels any pending retry, even during backoff; turning it on again does not
+   revive a cancelled retry. At issuance, enforce both open-request limits from point 9. If the
+   patient has three open requests or the provider already has one for this patient, keep the retry
+   pending until both a slot is available and the delay has elapsed, subject to the original deadline.
+   The daily cap applies only to unsolicited (any-time) messages. These scheduling decisions are
+   local to CARLOS. The signed objects and routes stay the same.
    A request the portal keeps
    `submitted` with no answer CARLOS can file or close still expires on CARLOS's side at its own
    `expires_at`, which is the provider's cue to ask again. The patient sees the message refused and the
@@ -781,7 +792,7 @@ Transitions: `pending_scan` to `clean`, `rejected` or `scanner_unavailable`; `sc
   the message's `expires_at` passes with the scanner still down, CARLOS answers a signed `refused` with
   `scan_unavailable` and deletes the quarantine copy. A message that answered a request closes that
   request as refused on both sides (point 8 of the request window), and CARLOS re-asks the patient by
-  itself (decision 4); while the any-time switch is on, the patient may also send a new message without a
+  itself under the retry and expiry rules in point 8 (decision 4); while the any-time switch is on, the patient may also send a new message without a
   request. The adapter shows administrators the count and the oldest age of messages waiting for the
   scanner, and audits each scanner outage.
 - **Who is told** (decision 9). When the scanner has been down for **1 hour**, CARLOS raises its existing

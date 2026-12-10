@@ -890,3 +890,56 @@ def test_canonical_orders_keys_by_utf16_code_unit_as_rfc_8785_does():
     # Code point order (json.dumps sort_keys) gets these wrong, so the test pins the fix.
     by_code_point = json.dumps(nested, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     assert by_code_point.encode() != reference.canonical(nested)
+
+
+def reask(reason="scan_unavailable", **changes):
+    pending = dict(
+        authenticated=True,
+        retries_issued=0,
+        refused_at=100,
+        now=100,
+        original_expires_at=100 + 86400,
+        requested_enabled=True,
+        patient_open=0,
+        provider_has_open=False,
+    )
+    return reference.reask_decision(reason, **(pending | changes))
+
+
+def test_only_authenticated_blameless_refusals_start_a_fresh_request():
+    for reason in FIXTURE["refusal_reasons"]:
+        if reason in ("chain_mismatch", "hash_mismatch", "scan_unavailable"):
+            assert reask(reason) == "issue_fresh_request"
+        else:
+            assert reask(reason) == "no_retry"
+        assert reask(reason, authenticated=False) == "no_retry"
+
+
+def test_repeated_refusals_back_off_from_the_latest_refusal():
+    for retries, hours in enumerate((1, 2, 4, 8, 8, 8), start=1):
+        due = 100 + hours * 3600
+        assert reask(retries_issued=retries, now=due - 1) == "wait_for_delay"
+        assert reask(retries_issued=retries, now=due) == "issue_fresh_request"
+
+
+def test_retry_obeys_requested_switch_and_both_open_request_caps():
+    for occupied in (dict(patient_open=3), dict(provider_has_open=True)):
+        assert reask(**occupied) == "wait_for_slot"
+        assert reask(now=101, requested_enabled=False, **occupied) == "cancel"
+    assert reask(retries_issued=1, requested_enabled=False) == "cancel"
+    assert reask(retries_issued=1, now=3699, patient_open=2) == "wait_for_delay"
+    assert reask(retries_issued=1, now=3700, provider_has_open=True) == "wait_for_slot"
+    assert reask(retries_issued=1, now=3701, patient_open=2) == "issue_fresh_request"
+
+
+def test_original_deadline_stops_retry_even_while_waiting():
+    for now in (3700, 3701):
+        for occupied in (dict(), dict(patient_open=3), dict(provider_has_open=True)):
+            assert (
+                reask(retries_issued=2, now=now, original_expires_at=3700, **occupied)
+                == "expire_and_notify_provider"
+            )
+        assert (
+            reask(now=now, original_expires_at=3700, patient_open=3) == "expire_and_notify_provider"
+        )
+        assert reask(now=now, original_expires_at=3700) == "expire_and_notify_provider"
