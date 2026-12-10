@@ -18,6 +18,8 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from time import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -25,6 +27,7 @@ from sqlalchemy import delete, func, select
 
 from carlos_patient_portal.database import Base
 from carlos_patient_portal.mailbox import (
+    TERMINAL_RESERVATION,
     MailboxLimits,
     accept_receipt,
     acknowledge_events,
@@ -124,7 +127,7 @@ def test_rollback_exposes_no_blob_counter_or_identity(mailbox_factory):
 def test_same_body_retry_precedes_quota_and_expiry_and_never_resurrects(mailbox_factory):
     assert store(mailbox_factory, limits=replace(LIMITS, device_copies=1))[1] == 201
     after_expiry = VALUE.outer["expires_at"] + 1
-    assert expire_batch(mailbox_factory, clock=lambda: after_expiry) == 1
+    assert expire_batch(mailbox_factory, clinic_id="clinic-a", clock=lambda: after_expiry) == 1
     with mailbox_factory() as session, session.begin():
         result, status = admit_upload(
             session,
@@ -645,15 +648,7 @@ def test_proposed_mailbox_metadata_keeps_deployed_schema_and_domain_foreign_keys
     assert len(external) == 4
 
 
-@pytest.mark.parametrize("removed", [False, True], ids=["active-device", "removed-device"])
-def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
-    mailbox_factory, monkeypatch, capsys, removed
-):
-    from time import time
-
-    from carlos_patient_portal import cli
-    from tests.support import development_settings
-
+def seed_two_clinic_mailboxes(mailbox_factory, *, removed):
     now = int(time())
     with mailbox_factory.begin() as session:
         local = target(session)
@@ -696,6 +691,48 @@ def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
             local.device.removed_by = "patient"
             local.device.removed_at = datetime.fromtimestamp(now - 200, tz=UTC)
 
+    return database_url
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["active-device", "removed-device"])
+def test_web_worker_expires_its_clinics_copies_and_reconciles_its_quotas(mailbox_factory, removed):
+    from carlos_patient_portal.mailbox_worker import sweep
+
+    seed_two_clinic_mailboxes(mailbox_factory, removed=removed)
+    runtime = SimpleNamespace(
+        session_factory=mailbox_factory, settings=SimpleNamespace(clinic_id="clinic-a")
+    )
+    assert sweep(runtime) == (0 if removed else 1, 0)
+    assert sweep(runtime) == (0, 0)
+    with mailbox_factory() as session:
+        foreign, due, future = session.scalars(select(MailboxCopy).order_by(MailboxCopy.expires_at))
+        assert (foreign.clinic_id, foreign.status) == ("clinic-b", "waiting")
+        expected = ("removed", "removed") if removed else ("expired", "waiting")
+        assert (due.status, future.status) == expected
+        waiting_ids = {foreign.id} if removed else {foreign.id, future.id}
+        assert set(session.scalars(select(MailboxBlob.copy_id))) == waiting_ids
+        for copy, waiting in ((foreign, 1), (due, 0 if removed else 1)):
+            clinic = session.get(MailboxClinic, copy.clinic_id)
+            assert clinic.reserved_terminal_bytes == waiting * TERMINAL_RESERVATION
+            account = session.get(MailboxAccount, copy.account_id)
+            device = session.get(MailboxDevice, copy.device_id)
+            for quota in (clinic, account, device):
+                assert (quota.waiting_count, quota.waiting_bytes) == (waiting, waiting * copy.size)
+        events = session.execute(
+            select(MailboxEvent.clinic_id, MailboxEvent.kind).order_by(MailboxEvent.sequence)
+        ).all()
+        kinds = ["device_removed", "removed", "removed"] if removed else ["expired"]
+        assert events == [("clinic-a", kind) for kind in kinds]
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["active-device", "removed-device"])
+def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
+    mailbox_factory, monkeypatch, capsys, removed
+):
+    from carlos_patient_portal import cli
+    from tests.support import development_settings
+
+    database_url = seed_two_clinic_mailboxes(mailbox_factory, removed=removed)
     settings = development_settings(database_url=database_url, clinic_id="clinic-a")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     args = ["cleanup-transient-auth", "--batch-size", "1"]
@@ -770,7 +807,7 @@ def test_scheduled_expiry_of_last_residual_preserves_one_removal_control(
     assert "mailbox_due=0 total=0" in capsys.readouterr().out
     cli.maintenance(args)
     assert "mailbox_expired=0 total=0" in capsys.readouterr().out
-    assert expire_batch(mailbox_factory, clock=lambda: due) == 0
+    assert expire_batch(mailbox_factory, clinic_id="clinic-a", clock=lambda: due) == 0
 
     with mailbox_factory() as session:
         copy = session.scalars(select(MailboxCopy)).one()

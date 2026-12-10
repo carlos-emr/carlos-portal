@@ -591,7 +591,11 @@ def remove_waiting(session: Session, m: LockedMailbox, *, now: int) -> None:
     copies = list(
         session.scalars(
             select(MailboxCopy)
-            .where(MailboxCopy.device_id == m.device.id, MailboxCopy.status == "waiting")
+            .where(
+                MailboxCopy.clinic_id == m.clinic.clinic_id,
+                MailboxCopy.device_id == m.device.id,
+                MailboxCopy.status == "waiting",
+            )
             .order_by(MailboxCopy.delivery_id)
             .with_for_update()
         )
@@ -683,12 +687,13 @@ def prune_collected_events(session: Session, clinic: MailboxClinic, *, limit: in
 def expire_batch(
     session_factory: sessionmaker[Session],
     *,
+    clinic_id: str,
     limit: int = 100,
     clock: Callable[[], int | float] = time,
 ) -> int:
     """Web worker sweep, including whole-device repair for legacy removed devices."""
     return _sweep_due_copies(
-        session_factory, limit=limit, clock=clock, clinic_id=None,
+        session_factory, limit=limit, clock=clock, clinic_id=clinic_id,
         dry_run=False, reconcile_removed_devices=True,
     )
 
@@ -708,19 +713,21 @@ def _sweep_due_copies(
     *,
     limit: int,
     clock: Callable[[], int | float],
-    clinic_id: str | None,
+    clinic_id: str,
     dry_run: bool,
     reconcile_removed_devices: bool,
 ) -> int:
     # Candidate SELECT takes NO delivery lock. Each owned transition gets full normal order.
     statement = (
         select(MailboxCopy.account_id, MailboxCopy.device_key_id, MailboxCopy.delivery_id)
-        .where(MailboxCopy.status == "waiting", MailboxCopy.expires_at <= int(clock()))
+        .where(
+            MailboxCopy.clinic_id == clinic_id,
+            MailboxCopy.status == "waiting",
+            MailboxCopy.expires_at <= int(clock()),
+        )
         .order_by(MailboxCopy.expires_at, MailboxCopy.id)
         .limit(limit)
     )
-    if clinic_id is not None:
-        statement = statement.where(MailboxCopy.clinic_id == clinic_id)
     with session_factory() as session:
         candidates = list(session.execute(statement))
     if dry_run:

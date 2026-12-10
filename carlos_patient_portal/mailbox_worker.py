@@ -27,9 +27,10 @@ logger = logging.getLogger(__name__)
 
 
 def sweep(runtime: PortalRuntime) -> tuple[int, int]:
-    expired = expire_batch(runtime.session_factory, limit=100)
+    clinic_id = runtime.settings.clinic_id
+    expired = expire_batch(runtime.session_factory, clinic_id=clinic_id, limit=100)
     with runtime.session_factory() as session, session.begin():
-        clinic = clinic_lock(session, runtime.settings.clinic_id)
+        clinic = clinic_lock(session, clinic_id)
         pruned = prune_collected_events(session, clinic, limit=100)
         erase_stale_codes(session, clinic.clinic_id, int(time()), limit=100)
     return expired, pruned
