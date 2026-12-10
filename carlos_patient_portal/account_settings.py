@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from math import ceil
 from secrets import compare_digest, token_urlsafe
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from carlos_patient_portal.audit import record_audit_event
@@ -467,6 +467,17 @@ def confirm_email_change(
     return apply_confirmed_contact_change(session, account, email_change_request, now=now)
 
 
+def current_contact_proposal(
+    account: PatientPortalAccount,
+) -> Select[tuple[PatientPortalEmailChangeRequest]]:
+    """Select the pending proposal issued after the account's latest password change."""
+    return select(PatientPortalEmailChangeRequest).where(
+        PatientPortalEmailChangeRequest.account_id == account.id,
+        PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
+        PatientPortalEmailChangeRequest.created_at > account.password_updated_at,
+    )
+
+
 def confirm_phone_change(
     session: Session,
     account: PatientPortalAccount,
@@ -478,15 +489,7 @@ def confirm_phone_change(
 ) -> EmailChangeConfirmation:
     now = utc_now()
     account = lock_account_for_settings(session, account.id)
-    request = session.scalar(
-        select(PatientPortalEmailChangeRequest)
-        .where(
-            PatientPortalEmailChangeRequest.account_id == account.id,
-            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
-            PatientPortalEmailChangeRequest.created_at > account.password_updated_at,
-        )
-        .with_for_update()
-    )
+    request = session.scalar(current_contact_proposal(account).with_for_update())
     if (
         request is None
         or request.phone_code_hash is None
@@ -515,15 +518,7 @@ def resend_phone_change_code(
 ) -> tuple[str, str]:
     now = utc_now()
     account = lock_account_for_settings(session, account.id)
-    request = session.scalar(
-        select(PatientPortalEmailChangeRequest)
-        .where(
-            PatientPortalEmailChangeRequest.account_id == account.id,
-            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
-            PatientPortalEmailChangeRequest.created_at > account.password_updated_at,
-        )
-        .with_for_update()
-    )
+    request = session.scalar(current_contact_proposal(account).with_for_update())
     if (
         request is None
         or request.new_phone_number is None
