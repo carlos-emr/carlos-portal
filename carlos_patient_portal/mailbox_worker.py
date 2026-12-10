@@ -15,10 +15,11 @@
 """Default-off bounded expiry/event collection worker; never sends notifications."""
 
 import logging
-from time import monotonic
+from time import monotonic, time
 
 import anyio
 
+from carlos_patient_portal.approvals import erase_stale_codes
 from carlos_patient_portal.mailbox import clinic_lock, expire_batch, prune_collected_events
 from carlos_patient_portal.runtime import PortalRuntime
 
@@ -30,6 +31,7 @@ def sweep(runtime: PortalRuntime) -> tuple[int, int]:
     with runtime.session_factory() as session, session.begin():
         clinic = clinic_lock(session, runtime.settings.clinic_id)
         pruned = prune_collected_events(session, clinic, limit=100)
+        erase_stale_codes(session, clinic.clinic_id, int(time()), limit=100)
     return expired, pruned
 
 

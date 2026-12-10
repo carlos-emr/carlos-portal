@@ -625,6 +625,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                 cleanup_result = cleanup_transient_auth_rows(
                     session,
                     before=cutoff,
+                    clinic_id=settings.clinic_id,
                     batch_size=args.batch_size,
                     dry_run=args.dry_run,
                 )
@@ -650,6 +651,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"{action}: sessions={cleanup_result.sessions} "
                     f"mfa_challenges={cleanup_result.mfa_challenges} "
                     f"reset_records={cleanup_result.reset_records} "
+                    f"approval_codes={cleanup_result.approval_codes} "
                     f"email_change_requests={cleanup_result.email_change_requests} "
                     f"invites={cleanup_result.invites} "
                     f"outbound_deliveries={cleanup_result.outbound_deliveries} "

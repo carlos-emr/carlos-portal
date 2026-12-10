@@ -44,6 +44,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, aliased
 
+from carlos_patient_portal.approvals import erase_stale_codes
 from carlos_patient_portal.booking_choices import close_lapsed_choices
 from carlos_patient_portal.booking_offers import (
     BOOKED_TIME_RETENTION_AFTER_START,
@@ -116,6 +117,7 @@ class TransientCleanupResult:
     signup_card_attempts: int = 0
     # Identity proofs of finished invites that a transition had not already wiped (not rows).
     invite_proofs: int = 0
+    approval_codes: int = 0
 
     @property
     def total(self) -> int:
@@ -133,6 +135,7 @@ class TransientCleanupResult:
             + self.signup_requests
             + self.signup_card_attempts
             + self.invite_proofs
+            + self.approval_codes
         )
 
 
@@ -238,6 +241,7 @@ def cleanup_transient_auth_rows(
     session: Session,
     *,
     before: datetime,
+    clinic_id: str | None = None,
     batch_size: int = DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     dry_run: bool = False,
     now: datetime | None = None,
@@ -253,7 +257,8 @@ def cleanup_transient_auth_rows(
     window: this job may run with other settings than the sign-up workers, and does not take their
     admission lock, so a shorter window here, a clock ahead of theirs or a submission in flight
     could otherwise delete a row a worker still counts. Each submission already deletes rows past
-    its own window, so this only bounds what a quiet portal keeps.
+    its own window, so this only bounds what a quiet portal keeps. When a clinic is supplied,
+    clear its expired approval codes independently of clinic polling and the retention cutoff.
     """
     normalized_batch_size = normalize_prune_batch_size(batch_size)
     current_time = now or utc_now()
@@ -507,6 +512,14 @@ def cleanup_transient_auth_rows(
         batch_size=normalized_batch_size,
         dry_run=dry_run,
     )
+    if clinic_id is not None:
+        counts["approval_codes"] = erase_stale_codes(
+            session,
+            clinic_id,
+            int(current_time.timestamp()),
+            limit=normalized_batch_size,
+            dry_run=dry_run,
+        )
     return TransientCleanupResult(**counts)
 
 

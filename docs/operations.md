@@ -40,6 +40,12 @@ device unlink and the enabled mailbox worker retain their separate removal recon
 Dry-run reports `mailbox_due`; a write reports `mailbox_expired`. Run another batch if the
 first fills. Physical deletion depends on the maintenance schedule and backlog.
 
+The mailbox worker clears expired device approval codes for its clinic on its one-minute sweep,
+up to 100 attempts per sweep. Scheduled `cleanup-transient-auth` also clears these values, even
+when approval or mailbox routes are disabled. The `approval_codes` count covers up to
+`--batch-size` attempts per run. Dry runs count eligible attempts. Each attempt keeps its sequence
+and submission time after its code is cleared.
+
 ### Health, readiness and metrics
 
 - `GET /health` is open and only says the process answers.
