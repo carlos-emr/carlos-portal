@@ -20,6 +20,9 @@
  *   PORTAL_ALLOW_NON_LOCAL_BASE_URL=true only for an intentional non-production test target
  *   PORTAL_EXPECT_SELF_SIGNUP=true when the server runs with PATIENT_PORTAL_SELF_SIGNUP_ENABLED=true;
  *     otherwise the check expects the sign-up page to be off (404, no link)
+ *   PORTAL_EXPECT_EMAIL_FOOTER=false for a server without a clinic footer provider;
+ *     the check otherwise expects email-change confirmations to be delivered
+ *   PORTAL_DEVELOPMENT_MAIL_OUTBOX=/path/to/the/private/test/outbox.jsonl to verify captured mail
  */
 
 const { execFileSync } = require('node:child_process');
@@ -46,6 +49,7 @@ const screenshotDir = path.resolve(process.env.PORTAL_SCREENSHOT_DIR || os.tmpdi
 const chromePath = process.env.PORTAL_CHROME_PATH || process.env.CHROME_PATH || '';
 const pythonCommand = process.env.PORTAL_PYTHON || 'python';
 const expectSelfSignup = process.env.PORTAL_EXPECT_SELF_SIGNUP === 'true';
+const expectEmailFooter = process.env.PORTAL_EXPECT_EMAIL_FOOTER !== 'false';
 const browserSeedScript = path.join(__dirname, '..', 'tests', 'seed_browser.py');
 const fixturePath = process.env.PORTAL_BROWSER_FIXTURE_FILE
   || path.join(os.tmpdir(), 'patient-portal-browser-fixtures.json');
@@ -1537,33 +1541,50 @@ function screenshotPath(name) {
     ]);
     await page.getByRole('status').filter({ hasText: 'Two-step verification settings updated.' }).waitFor();
 
-    // A contact change now has two branches, and the browser check covers both.
-    //
-    // An email change is held until the new mailbox confirms it, so the account keeps its current
-    // address -- and therefore its MFA and password-reset destination -- until then. Confirming is
-    // not driven here: this run has no SMTP host, so there is no confirmation link to follow.
-    // test_portal_pages.py covers redemption; what matters in a browser is that submitting the
-    // form does not move the address.
+    // With a working footer, the account keeps its current address until the new mailbox
+    // confirms. With no footer provider, it must report that delivery failed and keep the current
+    // address. test_portal_pages.py covers link redemption.
     const contactForm = page.locator('form', {
       has: page.locator('input[name="email"]'),
     });
     const originalEmail = await contactForm.locator('input[name="email"]').inputValue();
-    await contactForm.locator('input[name="email"]').fill('playwright.patient@example.com');
+    const newEmail = 'playwright.patient@example.com';
+    await contactForm.locator('input[name="email"]').fill(newEmail);
     await contactForm.locator('input[name="current_password"]').fill(testPassword);
+    const emailChangeStatus = expectEmailFooter
+      ? 'email-confirmation-required'
+      : 'email-confirmation-notice-failed';
+    const emailChangeNotice = expectEmailFooter
+      ? 'Check the new email address for a confirmation link.'
+      : 'Confirmation could not be emailed to the new address.';
     await Promise.all([
       page.waitForURL((url) => (
         url.pathname === portalPathname('/portal/account')
-        && url.searchParams.get('status') === 'email-confirmation-required'
+        && url.searchParams.get('status') === emailChangeStatus
       )),
       contactForm.getByRole('button', { name: 'Update contact' }).click(),
     ]);
     await page.getByRole('status').filter({
-      hasText: 'Check the new email address for a confirmation link.',
+      hasText: emailChangeNotice,
     }).waitFor();
     assert(
       await contactForm.locator('input[name="email"]').inputValue() === originalEmail,
       'an unconfirmed email change must not move the account address'
     );
+    const outboxFile = process.env.PORTAL_DEVELOPMENT_MAIL_OUTBOX;
+    if (outboxFile) {
+      const confirmation = readFileSync(outboxFile, 'utf8').trim().split('\n')
+        .map((line) => JSON.parse(line))
+        .find((record) => record.kind === 'email_change_confirmation' && record.recipient === newEmail);
+      if (expectEmailFooter) {
+        assert(confirmation?.footer?.trim(), 'the captured confirmation must include the clinic footer');
+        const link = new URL(confirmation.confirmation_url);
+        assert(link.pathname === portalPathname('/auth/email-change/confirm') && link.hash.startsWith('#token='),
+          'the captured confirmation must link to email-change confirmation');
+      } else {
+        assert(!confirmation, 'the outbox must not record a confirmation when the footer is unavailable');
+      }
+    }
 
     // A phone-only change also waits for ownership proof. This smoke environment deliberately has
     // no SMS sender, so delivery fails closed and the account keeps the original phone number.
