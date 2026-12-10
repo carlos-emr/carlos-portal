@@ -94,6 +94,12 @@ def test_document_id_search_preserves_compartment_visibility_and_single_result_p
             assert hidden["total"] == 0
             assert hidden.get("entry", []) == []
 
+        alternate_spelling = f"0{ids['chosen']}"
+        assert search(alternate_spelling)["total"] == 0
+        assert client.get(
+            f"/fhir/DocumentReference/{alternate_spelling}", headers=headers
+        ).status_code == 404
+
         wrong_subject = "Patient/" + build_fhir_patient_id("default", 5678)
         mismatched = search(ids["chosen"], subject=wrong_subject)
         assert mismatched["total"] == 0

@@ -190,22 +190,20 @@ def find_fhir_practitioner(
     return None
 
 
+def issued_document_number(resource_id: str) -> bool:
+    """A document logical id is the canonical ASCII spelling of a positive database id."""
+    return (
+        re.fullmatch(r"[1-9][0-9]{0,9}", resource_id) is not None
+        and int(resource_id) <= MAX_DATABASE_ID
+    )
+
+
 def parse_fhir_numeric_id(resource_id: str) -> int:
-    try:
-        parsed_id = int(resource_id)
-    except ValueError as exc:
-        raise fhir_not_found() from exc
-    # Python ints are unbounded; anything beyond the column's range must be rejected here rather
-    # than raising OverflowError/DataError inside the driver and surfacing as a 500.
-    if not 0 < parsed_id <= MAX_DATABASE_ID:
+    if not issued_document_number(resource_id):
         raise fhir_not_found()
-    return parsed_id
+    return int(resource_id)
 
 
-# The ids this portal issues: `build_fhir_id`'s "portal-" and 56 hex digits (Patient, Organization,
-# Practitioner), the same as the patient reference a search without `_id` is audited under
-# ("Patient/portal-..."), and a document's database number.
-ISSUED_FHIR_ID = re.compile(r"(?:Patient/)?portal-[0-9a-f]{56}|[1-9][0-9]{0,18}")
 # Only a document has a numeric id. For any other resource a typed number is not an id this portal
 # issued, and could be a health card number, so its audit row gets the marker instead.
 ISSUED_FHIR_HASH_ID = re.compile(r"(?:Patient/)?portal-[0-9a-f]{56}")
@@ -229,8 +227,11 @@ def record_fhir_access(
     # What is stored is also plain ASCII and well inside the 128-character column, so it can never
     # break the column's length check either (an audit write that raises would turn a clean 404
     # into a 500).
-    issued_id = ISSUED_FHIR_ID if resource_type == "DocumentReference" else ISSUED_FHIR_HASH_ID
-    if resource_id is not None and not issued_id.fullmatch(resource_id):
+    if (
+        resource_id is not None
+        and not ISSUED_FHIR_HASH_ID.fullmatch(resource_id)
+        and not (resource_type == "DocumentReference" and issued_document_number(resource_id))
+    ):
         resource_id = UNRECOGNIZED_AUDIT_RESOURCE_ID
     record_audit_event(
         session,

@@ -38,7 +38,7 @@ from carlos_patient_portal.interop import (
 from carlos_patient_portal.mailbox_codec import MAX_UPLOAD
 from carlos_patient_portal.models import PatientPortalAuditEvent
 from carlos_patient_portal.routes.fhir import (
-    ISSUED_FHIR_ID,
+    ISSUED_FHIR_HASH_ID,
     UNRECOGNIZED_AUDIT_RESOURCE_ID,
 )
 from tests.support import (
@@ -121,7 +121,8 @@ def test_a_name_pasted_into_a_fhir_url_or_search_never_reaches_the_audit_row() -
         "portal-Jane-Fake-Doe",  # starts like an issued id
         "portal-" + "G" * 56,  # the right length, not hex
         "007",  # a number with a leading zero is not a number this portal issues
-        "9" * 20,  # one digit too many
+        str(2**31),  # outside the document database id range
+        "9" * 20,
     ]
     for value in typed:
         for path in (
@@ -139,7 +140,7 @@ def test_a_name_pasted_into_a_fhir_url_or_search_never_reaches_the_audit_row() -
     # Every row is the marker or an id the portal itself issued (a search that found the
     # patient's own record names it), never what was typed.
     assert all(
-        row == UNRECOGNIZED_AUDIT_RESOURCE_ID or ISSUED_FHIR_ID.fullmatch(row or "")
+        row == UNRECOGNIZED_AUDIT_RESOURCE_ID or ISSUED_FHIR_HASH_ID.fullmatch(row or "")
         for row in stored
     ), set(stored)
     for value in typed:
