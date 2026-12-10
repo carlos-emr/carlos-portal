@@ -55,6 +55,16 @@ def test_a_delivery_method_must_be_email_or_sms():
 )
 def test_phone_numbers_become_international_form(number, expected):
     assert auth.normalize_phone_number(number) == expected
+    assert auth.normalize_submitted_phone_number(number) == expected
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [" ext. 22", "x22", ";ext=22", ",22", "#22"],
+)
+def test_submitted_phone_number_rejects_extensions_and_dialing_instructions(suffix):
+    with pytest.raises(ValueError, match="extension or dialing instructions"):
+        auth.normalize_submitted_phone_number(f"+1 613 555 0199{suffix}")
 
 
 @pytest.mark.parametrize(
