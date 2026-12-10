@@ -3,7 +3,8 @@
 - **Covers:** the test tiers, the commands CI runs, and the lists a test keeps in step with the
   code.
 - **For:** contributors and reviewers.
-- **Source of truth:** `tests/`, `scripts/`, `pyproject.toml` and `.github/workflows/ci.yml`.
+- **Source of truth:** `tests/`, `scripts/`, `pyproject.toml`, `.github/workflows/ci.yml` and
+  `.github/workflows/release-image.yml`.
 - **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
 
 ## Tests
@@ -15,7 +16,23 @@ python -m compileall carlos_patient_portal tests
 ```
 
 The pytest run fails under 85% line coverage (`fail_under` in `pyproject.toml`) and writes
-`coverage.xml`. CI runs these three commands on Python 3.11 and 3.12.
+`coverage.xml`. CI's `patient-portal` job runs these three commands on Python 3.11 and 3.12.
+
+## CI jobs and the release gate
+
+`.github/workflows/ci.yml` runs two jobs side by side, and a newer push to a pull request cancels
+the older run:
+
+- **`patient-portal`** is the matrix above; its checks are `patient-portal (3.11)` and
+  `patient-portal (3.12)`.
+- **`patient-portal-integration`** runs on Python 3.12 only: FHIR example validation, the
+  PostgreSQL tier and the browser checks below, then the wheel build, the runtime lock check, the
+  production container and the production stack smoke test.
+
+`.github/workflows/release-image.yml` publishes an image only when all three checks are `success`
+for the release commit, so a green matrix with a red integration job cannot release;
+`tests/test_deployment_artifacts.py` pins that set. If branch protection on `main` requires the
+matrix checks, it should require `patient-portal-integration` as well.
 
 ## The PostgreSQL tier
 

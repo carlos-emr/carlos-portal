@@ -37,6 +37,7 @@ from carlos_patient_portal.modules import (
     ALWAYS_ON,
     GATED_ROUTE_ATTRIBUTE,
     ROUTE_MODULES,
+    SHARED_ROUTE_MODULES,
     SWITCHES_SCOPE_KEY,
     PortalModule,
     all_modules_on,
@@ -80,6 +81,14 @@ def off(*modules):
     """A reader with the given modules off and every other on."""
     switches = {**all_modules_on(), **dict.fromkeys(modules, False)}
     return lambda: switches
+
+
+def off_with(route, module):
+    """Whether turning off this one module turns the route off: it is the route's own module and
+    no module it is shared with (modules.SHARED_ROUTE_MODULES), all still on, keeps it served."""
+    return getattr(route, GATED_ROUTE_ATTRIBUTE, None) == module and not SHARED_ROUTE_MODULES.get(
+        route_key(route)
+    )
 
 
 def concrete(path, value="1"):
@@ -186,7 +195,7 @@ def test_an_off_module_matches_nothing_and_every_other_route_is_untouched(gate_a
     routes = {route_key(route): route for route in gate_app.router.routes}
     for key, answer in now.items():
         route = routes[key[0]]
-        if getattr(route, GATED_ROUTE_ATTRIBUTE, None) == module:
+        if off_with(route, module):
             assert answer is Match.NONE, key
         else:
             assert answer is on[key], key
@@ -220,7 +229,10 @@ def test_the_switches_are_read_once_per_request(gate_app):
 
 
 def test_a_cached_answer_is_kept_on_the_scope(gate_app):
-    gate_app.state.module_switch_reader = off(PortalModule.CLINIC_MESSAGES)
+    # The messages list serves payment requests too: both off take it off.
+    gate_app.state.module_switch_reader = off(
+        PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS
+    )
     try:
         route = next(
             r for r in gate_app.router.routes if route_key(r) == "routes.portal:portal_messages"
@@ -311,12 +323,8 @@ def test_an_off_route_answers_exactly_like_a_never_registered_one(module):
     gated_app = production_app()
     gated_app.state.module_switch_reader = off(module)
     unknown_app = production_app()
-    owned = [
-        r for r in gated_app.router.routes if getattr(r, GATED_ROUTE_ATTRIBUTE, None) == module
-    ]
-    unknown_app.router.routes[:] = [
-        r for r in unknown_app.router.routes if getattr(r, GATED_ROUTE_ATTRIBUTE, None) != module
-    ]
+    owned = [r for r in gated_app.router.routes if off_with(r, module)]
+    unknown_app.router.routes[:] = [r for r in unknown_app.router.routes if not off_with(r, module)]
     if module in (PortalModule.PATIENT_SEND_REQUESTED, PortalModule.PATIENT_SEND_ANY_TIME):
         assert owned == [], "a send route exists now: drop this exception"
         return
@@ -350,12 +358,8 @@ def test_an_off_route_spelled_oddly_answers_like_a_never_registered_one(module):
     gated_app = production_app()
     gated_app.state.module_switch_reader = off(module)
     unknown_app = production_app()
-    owned = [
-        r for r in gated_app.router.routes if getattr(r, GATED_ROUTE_ATTRIBUTE, None) == module
-    ]
-    unknown_app.router.routes[:] = [
-        r for r in unknown_app.router.routes if getattr(r, GATED_ROUTE_ATTRIBUTE, None) != module
-    ]
+    owned = [r for r in gated_app.router.routes if off_with(r, module)]
+    unknown_app.router.routes[:] = [r for r in unknown_app.router.routes if not off_with(r, module)]
     gated = TestClient(gated_app, base_url=HOST, follow_redirects=False)
     unknown = TestClient(unknown_app, base_url=HOST, follow_redirects=False)
     for route in owned:
@@ -374,7 +378,8 @@ def test_the_byte_test_sees_all_three_media_types():
         app.state.module_switch_reader = off(module)
         client = TestClient(app, base_url=HOST, follow_redirects=False)
         for path, accept in (
-            ("/portal/messages", "text/html"),
+            # One message's page: the list itself stays on for the payment requests.
+            ("/portal/messages/1", "text/html"),
             ("/api/patient/email-passwords", "application/json"),
             ("/fhir/DocumentReference", "application/fhir+json"),
         ):
@@ -384,14 +389,40 @@ def test_the_byte_test_sees_all_three_media_types():
     assert seen == {"text/html", "application/json", "application/fhir+json"}
 
 
+@pytest.mark.parametrize(
+    ("switched_off", "served"),
+    [
+        ((PortalModule.CLINIC_MESSAGES,), True),
+        ((PortalModule.PAYMENT_REQUESTS,), True),
+        ((PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS), False),
+    ],
+)
+def test_a_shared_route_is_off_only_when_every_module_it_serves_is(gate_app, switched_off, served):
+    assert SHARED_ROUTE_MODULES, "no shared route left: drop this test"
+    routes = [r for r in gate_app.router.routes if route_key(r) in SHARED_ROUTE_MODULES]
+    assert {route_key(r) for r in routes} == set(SHARED_ROUTE_MODULES)
+    gate_app.state.module_switch_reader = off(*switched_off)
+    try:
+        for route in routes:
+            answer = match_of(route, concrete(route.path), "GET")
+            assert (answer is Match.FULL) is served, (route.path, switched_off)
+    finally:
+        gate_app.state.module_switch_reader = all_modules_on
+
+
 def test_a_module_switched_back_on_answers_again():
     app = production_app()
     client = TestClient(app, base_url=HOST, follow_redirects=False)
-    app.state.module_switch_reader = off(PortalModule.CLINIC_MESSAGES)
+    app.state.module_switch_reader = off(
+        PortalModule.CLINIC_MESSAGES, PortalModule.PAYMENT_REQUESTS
+    )
     assert client.get("/portal/messages").status_code == 404
     app.state.module_switch_reader = all_modules_on
-    # Unauthenticated: the page's own answer (a redirect to sign in), not the router's 404.
-    assert client.get("/portal/messages").status_code != 404
+    # Unauthenticated: the page's own answer, the redirect to sign in, not the router's 404 (and
+    # not an error, which "anything but 404" would have let through).
+    answer = client.get("/portal/messages")
+    assert answer.status_code == 303
+    assert answer.headers["location"] == "/"
 
 
 # ---------------------------------------------------------------------------------------------
