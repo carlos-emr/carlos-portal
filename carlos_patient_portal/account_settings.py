@@ -51,6 +51,7 @@ from carlos_patient_portal.auth import (
     normalize_phone_number,
     password_matches,
     revoke_account_sessions,
+    revoke_pending_contact_change,
     revoke_pending_password_reset_tokens,
 )
 from carlos_patient_portal.credentials import hash_password, validate_password
@@ -205,6 +206,7 @@ def change_account_password(
         now=now,
     )
     cancel_pending_mfa_challenges(session, account.id, now=now)
+    revoke_pending_contact_change(session, account.id)
     # A reset link issued before this change must not be able to override the new password;
     # lock_account, staff disable, and contact update all revoke here too.
     revoke_pending_password_reset_tokens(session, account.id)
@@ -442,9 +444,9 @@ def confirm_email_change(
         or account.status != ACCOUNT_STATUS_ACTIVE
         or account.locked_at is not None
         or account.force_password_reset
+        or is_past(email_change_request.created_at, account.password_updated_at)
     ):
-        # A locked or disabled account must not be able to have its recovery address moved by a
-        # link minted before the lock.
+        # Older deployments could leave a proposal pending across a password rotation.
         email_change_request.status = EMAIL_CHANGE_STATUS_REVOKED
         raise EmailChangeTokenInvalidError()
     if (
@@ -481,6 +483,7 @@ def confirm_phone_change(
         .where(
             PatientPortalEmailChangeRequest.account_id == account.id,
             PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
+            PatientPortalEmailChangeRequest.created_at > account.password_updated_at,
         )
         .with_for_update()
     )
@@ -517,6 +520,7 @@ def resend_phone_change_code(
         .where(
             PatientPortalEmailChangeRequest.account_id == account.id,
             PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
+            PatientPortalEmailChangeRequest.created_at > account.password_updated_at,
         )
         .with_for_update()
     )

@@ -90,6 +90,7 @@ def signed_in():
 def verify(session, payload, keys, policy, *, token=None):
     return auth.verify_mfa_challenge(
         session,
+        clinic_id="default",
         challenge_token=token or payload["mfa_challenge_token"],
         code=payload["emailed_code"],
         policy=policy,
@@ -102,6 +103,7 @@ def verify(session, payload, keys, policy, *, token=None):
 def resend(session, payload, keys, policy, *, token=None, method="email"):
     return auth.resend_mfa_challenge(
         session,
+        clinic_id="default",
         challenge_token=token or payload["mfa_challenge_token"],
         delivery_method=method,
         policy=policy,
@@ -223,6 +225,7 @@ def test_a_session_check_needs_a_positive_idle_timeout():
         with pytest.raises(ValueError, match="idle_timeout must be positive"):
             auth.authenticate_session_token(
                 session,
+                clinic_id="default",
                 session_token="whatever",
                 session_token_secret=keys.session,
                 idle_timeout=timedelta(0),
@@ -235,6 +238,7 @@ def test_a_session_that_was_never_issued_cannot_be_logged_out():
         with pytest.raises(auth.PortalSessionInvalidError):
             auth.logout_patient_session(
                 session,
+                clinic_id="default",
                 session_token="never-issued",
                 session_token_secret=keys.session,
                 idle_timeout=timedelta(minutes=30),
@@ -260,3 +264,33 @@ def test_a_staff_access_change_needs_a_short_reason(reason):
             auth.set_patient_account_access(
                 session, 1, "staff", enabled=False, clinic_id=TEST_CLINIC_ID, reason=reason
             )
+
+
+def test_mfa_and_session_tokens_resolve_only_for_the_owning_clinic():
+    app, payload, keys, policy = signed_in()
+    with app.state.session_factory.begin() as session:
+        challenge_token = payload["mfa_challenge_token"]
+        assert (
+            auth.get_mfa_challenge_delivery_state(
+                session, challenge_token, clinic_id="other-clinic", challenge_token_secret=keys.mfa
+            )
+            is None
+        )
+        session_token = verify(session, payload, keys, policy)
+        with pytest.raises(auth.PortalSessionInvalidError):
+            auth.authenticate_session_token(
+                session,
+                clinic_id="other-clinic",
+                session_token=session_token,
+                session_token_secret=keys.session,
+                idle_timeout=policy.session_idle_timeout,
+            )
+        own = auth.authenticate_session_token(
+            session,
+            clinic_id=app.state.settings.clinic_id,
+            session_token=session_token,
+            session_token_secret=keys.session,
+            idle_timeout=policy.session_idle_timeout,
+        )
+        assert own.account.clinic_id == app.state.settings.clinic_id
+        assert own.portal_session.revoked_at is None

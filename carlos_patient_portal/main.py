@@ -865,6 +865,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         try:
             return authenticate_session_token(
                 session,
+                clinic_id=settings.clinic_id,
                 session_token=supplied_token.strip(),
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -906,6 +907,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         try:
             return authenticate_session_token(
                 session,
+                clinic_id=settings.clinic_id,
                 session_token=supplied_token.strip(),
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -940,6 +942,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             raise PortalSessionInvalidError()
         return authenticate_session_token(
             session,
+            clinic_id=settings.clinic_id,
             session_token=session_token,
             session_token_secret=runtime.token_keys.session,
             idle_timeout=runtime.auth_policy.session_idle_timeout,

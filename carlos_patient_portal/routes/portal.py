@@ -1259,6 +1259,7 @@ def register_portal_routes(
         await run_in_threadpool(
             logout_browser_session_cookie_token,
             session,
+            clinic_id=runtime.settings.clinic_id,
             session_token=request.cookies.get(PORTAL_SESSION_COOKIE_NAME),
             session_token_secret=runtime.token_keys.session,
             idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -1299,6 +1300,7 @@ def register_portal_routes(
             authenticated = await run_in_threadpool(
                 keep_session_alive,
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 session_token=session_token,
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
