@@ -142,18 +142,16 @@ def _decrypt(keys: HandleKeys, row: PatientPortalMyCarlosPushHandle) -> str | No
     if secret is None:
         return None
     try:
-        token = (
-            AESGCM(_key(secret))
-            .decrypt(
-                row.nonce,
-                row.ciphertext,
-                _associated_data(row.destination_id, row.platform, row.environment),
-            )
-            .decode("ascii")
+        plaintext = AESGCM(_key(secret)).decrypt(
+            row.nonce,
+            row.ciphertext,
+            _associated_data(row.destination_id, row.platform, row.environment),
         )
-    except (InvalidTag, ValueError, UnicodeError):
+    except (InvalidTag, ValueError):
         return None
-    return token if _APNS_TOKEN.fullmatch(token) else None
+    # The APNs transport validates token syntax before sending. A non-ASCII byte must
+    # remain invalid there, while a key or authentication failure stays retryable.
+    return plaintext.decode("ascii", errors="replace")
 
 
 def bind(
