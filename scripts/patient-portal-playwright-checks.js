@@ -429,7 +429,11 @@ function reportBookingResult(result) {
 
 // The mail command when there is one, else the development mail outbox file (a portal prints no
 // code, #135; with no SMTP host it writes its email there).
-const runMailCommand = mailRunner({ mailCommand, execFileSync });
+const runMailCommand = mailRunner({
+  mailCommand,
+  execFileSync,
+  useCommand: process.env.PORTAL_DEVELOPMENT_MAIL_OUTBOX ? false : undefined,
+});
 
 function sleep(milliseconds) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
