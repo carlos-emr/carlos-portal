@@ -251,7 +251,8 @@ def format_booking_time(
     """An appointment time as the patient reads it: ("Tuesday 14 October", "10:30").
 
     Weekday and month names come from the catalog, not the process locale, so they follow the
-    patient's language; the time is shown in the clinic's time zone.
+    patient's language; the time is shown in the clinic's time zone. A repeated local time
+    includes its UTC offset so the patient can distinguish both occurrences.
     """
     text = portal_text(locale)
     utc_value = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
@@ -265,6 +266,9 @@ def format_booking_time(
         hour=local_value.hour,
         minute=local_value.minute,
     )
+    if local_value.utcoffset() != local_value.replace(fold=1 - local_value.fold).utcoffset():
+        offset = local_value.strftime("%z")
+        time_text = f"{time_text} (UTC{offset[:3]}:{offset[3:5]})"
     return date_text, time_text
 
 
