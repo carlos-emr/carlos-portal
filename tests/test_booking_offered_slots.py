@@ -28,13 +28,20 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, func, inspect, select, text, update
 
-from carlos_patient_portal import delivery_outbox, i18n, internal_routes
+from carlos_patient_portal import (
+    booking_choices,
+    booking_prompts,
+    delivery_outbox,
+    i18n,
+    internal_routes,
+    presenters,
+)
 from carlos_patient_portal.booking_choices import (
     choose_offered_slot,
     close_lapsed_choices,
     list_pending_choices,
 )
-from carlos_patient_portal.booking_offers import OfferedSlotSpec
+from carlos_patient_portal.booking_offers import OfferedSlotSpec, as_utc
 from carlos_patient_portal.booking_prompts import (
     BookingPromptNotFoundError,
     BookingPromptNotice,
@@ -600,6 +607,63 @@ def test_patient_sees_the_offered_times_in_the_clinic_time_zone() -> None:
     }
     # No inline script or style: the page keeps the strict CSP.
     assert "<script>" not in opened.text and "style=" not in opened.text
+
+
+@pytest.mark.parametrize(
+    ("locale", "when", "booked", "picked_index"),
+    [
+        ("en", "Sunday 7 November at 01:30", "Booked for", 0),
+        ("fr", "Dimanche 7 novembre à 1\u00a0h\u00a030", "Rendez-vous pris le", 1),
+    ],
+)
+def test_repeated_hour_labels_distinguish_offers_and_keep_the_chosen_offset(
+    monkeypatch, locale, when, booked, picked_index
+) -> None:
+    now = datetime(2027, 10, 22, 12, tzinfo=UTC)
+    for module in (booking_prompts, booking_choices, presenters):
+        monkeypatch.setattr(module, "utc_now", lambda: now)
+
+    app = booking_app()
+    patient = TestClient(app)
+    browser_sign_in_seeded_patient(app, patient)
+    patient.cookies.set(i18n.LOCALE_COOKIE_NAME, locale)
+    slot_ids = ("fold-first", "fold-second")
+    starts = (
+        datetime.fromisoformat("2027-11-07T01:30:00-04:00"),
+        datetime.fromisoformat("2027-11-07T01:30:00-05:00"),
+    )
+    descriptions = (f"{when} (UTC-04:00)", f"{when} (UTC-05:00)")
+    offers = [slot(slot_id, start) for slot_id, start in zip(slot_ids, starts, strict=True)]
+    prompt_id = create_prompt(app, offered_slots=offers)
+
+    opened = open_message(patient, prompt_id)
+    row_ids = slot_row_ids(app, prompt_id)
+    # The visible time is inside the label associated with the distinct radio control.
+    labels = dict(
+        re.findall(
+            r'<label class="booking-slot">\s*<input type="radio" name="slot" value="(\d+)"[^>]*>'
+            r'\s*<span class="booking-slot-text">\s*<span class="booking-slot-when">([^<]+)</span>',
+            opened.text,
+        )
+    )
+    assert labels == {
+        str(row_ids[slot_id]): description
+        for slot_id, description in zip(slot_ids, descriptions, strict=True)
+    }
+
+    assert pick(app, patient, prompt_id, slot_ids[picked_index]).status_code == 303
+    selected = descriptions[picked_index]
+    pending = open_message(patient, prompt_id)
+    assert selected in pending.text
+    assert descriptions[1 - picked_index] not in pending.text
+
+    choice = only_choice(app)
+    assert as_utc(choice.starts_at) == starts[picked_index].astimezone(UTC)
+    assert report(app, prompt_id, choice.id, "booked").status_code == 200
+    confirmed = open_message(patient, prompt_id)
+    assert f"{booked} {selected}." in confirmed.text
+    assert descriptions[1 - picked_index] not in confirmed.text
+    assert as_utc(only_choice(app).starts_at) == starts[picked_index].astimezone(UTC)
 
 
 def test_with_self_booking_off_an_offer_shows_no_times_and_says_to_contact_the_clinic() -> None:

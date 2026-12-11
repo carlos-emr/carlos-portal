@@ -775,6 +775,53 @@ def list_unlock_secrets(
     return list(session.scalars(statement))
 
 
+def page_unlock_secrets(
+    session: Session,
+    *,
+    clinic_id: str,
+    account_id: int,
+    demographic_no: int,
+    secret_type: str,
+    search: str | None,
+    provider: str | None,
+    created_from: datetime | None,
+    created_before: datetime | None,
+    limit: int,
+    requested_offset: int,
+) -> tuple[int, list[PatientPortalUnlockSecret]]:
+    """Return the active count and rows, clamping the requested page in the same statement."""
+    page_size = normalize_list_limit(limit)
+    filtered = _filtered_unlock_secret_statement(
+        clinic_id=clinic_id,
+        account_id=account_id,
+        demographic_no=demographic_no,
+        secret_type=secret_type,
+        search=search,
+        provider=provider,
+        created_from=created_from,
+        created_before=created_before,
+    )
+    totals = filtered.with_only_columns(
+        func.count(PatientPortalUnlockSecret.id).label("record_count"),
+        maintain_column_froms=True,
+    ).cte("unlock_secret_totals")
+    count = totals.c.record_count
+    offset = select(
+        case(
+            (count == 0, 0),
+            (count <= requested_offset, (count - 1) // page_size * page_size),
+            else_=requested_offset,
+        )
+    ).scalar_subquery()
+    rows = session.execute(
+        filtered.add_columns(select(count).scalar_subquery())
+        .order_by(PatientPortalUnlockSecret.created_at.desc(), PatientPortalUnlockSecret.id.desc())
+        .limit(page_size)
+        .offset(offset)
+    ).all()
+    return (rows[0][1], [record for record, _ in rows]) if rows else (0, [])
+
+
 def list_unlock_secret_provider_identities(
     session: Session,
     *,
