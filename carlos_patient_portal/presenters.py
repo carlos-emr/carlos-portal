@@ -66,12 +66,12 @@ from carlos_patient_portal.models import (
 )
 from carlos_patient_portal.mycarlos_devices import devices_for_account
 from carlos_patient_portal.payment_requests import list_visible_requests_for_account
+from carlos_patient_portal.runtime import MAX_DATABASE_ID
 from carlos_patient_portal.unlock_secrets import (
     DEFAULT_UNLOCK_SECRET_LIST_LIMIT,
     MAX_UNLOCK_SECRET_SEARCH_LENGTH,
-    count_unlock_secrets,
     list_unlock_secret_provider_options,
-    list_unlock_secrets,
+    page_unlock_secrets,
 )
 from carlos_patient_portal.view_models import (
     BOOKING_VIEW_BOOKED,
@@ -224,33 +224,13 @@ def assemble_email_password_dashboard(
     has_filters = any((normalized_search, normalized_provider, date_from, date_to))
     created_from = _dashboard_created_from(date_from, timezone_name=timezone_name)
     created_before = dashboard_created_before(date_to, timezone_name=timezone_name)
+    # An oversized page still clamps to the last page. Keep its SQL parameter in range.
+    requested_offset = min((max(page, 1) - 1) * EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE, MAX_DATABASE_ID)
     # A rejected filter must not run a query whose bounds were never valid.
-    total_records = (
-        0
+    total_records, records = (
+        (0, [])
         if has_filter_error
-        else count_unlock_secrets(
-            session,
-            clinic_id=account.clinic_id,
-            account_id=account.id,
-            demographic_no=account.demographic_no,
-            secret_type=UNLOCK_SECRET_TYPE_EMAIL,
-            search=normalized_search,
-            provider=normalized_provider,
-            created_from=created_from,
-            created_before=created_before,
-        )
-    )
-    total_pages = max(
-        1,
-        (total_records + EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE - 1)
-        // EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
-    )
-    normalized_page = min(max(page, 1), total_pages)
-    offset = (normalized_page - 1) * EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
-    records = (
-        []
-        if has_filter_error
-        else list_unlock_secrets(
+        else page_unlock_secrets(
             session,
             clinic_id=account.clinic_id,
             account_id=account.id,
@@ -261,9 +241,15 @@ def assemble_email_password_dashboard(
             created_from=created_from,
             created_before=created_before,
             limit=EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
-            offset=offset,
+            requested_offset=requested_offset,
         )
     )
+    total_pages = max(
+        1,
+        (total_records + EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE - 1)
+        // EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
+    )
+    normalized_page = min(max(page, 1), total_pages)
     provider_options = list_unlock_secret_provider_options(
         session,
         clinic_id=account.clinic_id,
