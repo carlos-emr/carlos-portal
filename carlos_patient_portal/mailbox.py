@@ -580,14 +580,22 @@ def accept_receipt(
     return {"status": "picked_up"}
 
 
-def remove_waiting(session: Session, m: LockedMailbox, *, now: int) -> None:
+def _record_device_removal(session: Session, m: LockedMailbox, *, now: int) -> None:
     if not m.device_quota.removal_event_recorded:
         append_event(session, m, kind="device_removed", payload={}, now=now, budget="control")
         m.device_quota.removal_event_recorded = True
+
+
+def remove_waiting(session: Session, m: LockedMailbox, *, now: int) -> None:
+    _record_device_removal(session, m, now=now)
     copies = list(
         session.scalars(
             select(MailboxCopy)
-            .where(MailboxCopy.device_id == m.device.id, MailboxCopy.status == "waiting")
+            .where(
+                MailboxCopy.clinic_id == m.clinic.clinic_id,
+                MailboxCopy.device_id == m.device.id,
+                MailboxCopy.status == "waiting",
+            )
             .order_by(MailboxCopy.delivery_id)
             .with_for_update()
         )
@@ -679,29 +687,67 @@ def prune_collected_events(session: Session, clinic: MailboxClinic, *, limit: in
 def expire_batch(
     session_factory: sessionmaker[Session],
     *,
+    clinic_id: str,
     limit: int = 100,
     clock: Callable[[], int | float] = time,
 ) -> int:
+    """Web worker sweep, including whole-device repair for legacy removed devices."""
+    return _sweep_due_copies(
+        session_factory, limit=limit, clock=clock, clinic_id=clinic_id,
+        dry_run=False, reconcile_removed_devices=True,
+    )
+
+
+def expire_due_clinic_copies(
+    session_factory: sessionmaker[Session], *, clinic_id: str, limit: int, dry_run: bool
+) -> int:
+    """Scheduled retention expires only the selected clinic's due copies."""
+    return _sweep_due_copies(
+        session_factory, limit=limit, clock=time, clinic_id=clinic_id,
+        dry_run=dry_run, reconcile_removed_devices=False,
+    )
+
+
+def _sweep_due_copies(
+    session_factory: sessionmaker[Session],
+    *,
+    limit: int,
+    clock: Callable[[], int | float],
+    clinic_id: str,
+    dry_run: bool,
+    reconcile_removed_devices: bool,
+) -> int:
     # Candidate SELECT takes NO delivery lock. Each owned transition gets full normal order.
-    with session_factory() as session:
-        candidates = list(
-            session.execute(
-                select(MailboxCopy.account_id, MailboxCopy.device_key_id, MailboxCopy.delivery_id)
-                .where(MailboxCopy.status == "waiting", MailboxCopy.expires_at <= int(clock()))
-                .order_by(MailboxCopy.expires_at, MailboxCopy.id)
-                .limit(limit)
-            )
+    statement = (
+        select(MailboxCopy.account_id, MailboxCopy.device_key_id, MailboxCopy.delivery_id)
+        .where(
+            MailboxCopy.clinic_id == clinic_id,
+            MailboxCopy.status == "waiting",
+            MailboxCopy.expires_at <= int(clock()),
         )
+        .order_by(MailboxCopy.expires_at, MailboxCopy.id)
+        .limit(limit)
+    )
+    with session_factory() as session:
+        candidates = list(session.execute(statement))
+    if dry_run:
+        return len(candidates)
     expired = 0
     for account_id, kid, delivery_id in candidates:
         with session_factory() as session, session.begin():
-            m = mailbox_lock(session, account_id=account_id, device_key_id=kid, allow_removed=True)
+            m = mailbox_lock(
+                session, account_id=account_id, device_key_id=kid, clinic_id=clinic_id,
+                allow_removed=True,
+            )
             copy = copy_lock(session, m, delivery_id)
             now = int(clock())
             if copy is not None and copy.status == "waiting":
-                if m.device.status != "active":
+                if reconcile_removed_devices and m.device.status != "active":
                     remove_waiting(session, m, now=now)
                 elif copy.expires_at <= now:
+                    if m.device.status != "active":
+                        # Expiry may consume the last waiting row the repair worker could find.
+                        _record_device_removal(session, m, now=now)
                     terminate(session, m, copy, status="expired", now=now)
                     expired += 1
     return expired

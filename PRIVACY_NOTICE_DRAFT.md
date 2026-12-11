@@ -44,7 +44,7 @@ The portal can hold encrypted copies of passwords used to open clinic email atta
 
 ## Payment requests
 
-Where enabled, clinic staff can ask you to pay an invoice. The portal holds only the request: an amount due, the part of it that is tax, a fixed reason (an uninsured service, a form or note, a missed appointment, or other), a due date, a random reference that only the clinic's record system can match to an invoice, and its status (sent, read, paid, withdrawn or expired). It holds no description of the care, no invoice number and no name beyond the staff member who sent it. You can read the request under Messages together with the clinic's own instructions for paying. **The portal does not take a payment, a card number or a bank detail.** The clinic marks the request paid once it has recorded your payment, and the portal keeps that status and the times it changed. A request, its audit history and any backup copy can outlast removal from your Messages. **[CLINIC TO CONFIRM THE PAYMENT INSTRUCTIONS IT SHOWS, WHO MAY SEND REQUESTS, AND ANY SEPARATE NOTICE FOR AN EMAIL "MESSAGE WAITING" NOTICE IF ONE IS ADDED.]**
+Where enabled, clinic staff can ask you to pay an invoice. The portal holds only the request: an amount due, the part of it that is tax, a fixed reason (an uninsured service, a form or note, a missed appointment, or other), a due date, a random reference that only the clinic's record system can match to an invoice, and its status (sent, read, paid, withdrawn or expired). It holds no description of the care or invoice number. The portal records which staff member sent the request and, if someone withdraws it, who did so. You can read the request under Messages together with the clinic's own instructions for paying. **The portal does not take a payment, a card number or a bank detail.** The clinic marks the request paid once it has recorded your payment, and the portal keeps that status and the times it changed. A request, its audit history and any backup copy can outlast removal from your Messages. **[CLINIC TO CONFIRM THE PAYMENT INSTRUCTIONS IT SHOWS, WHO MAY SEND REQUESTS, AND ANY SEPARATE NOTICE FOR AN EMAIL "MESSAGE WAITING" NOTICE IF ONE IS ADDED.]**
 
 ## Encrypted delivery to myCarlos
 
@@ -68,7 +68,7 @@ The portal keeps an audit history of account and security actions, access to pro
 
 Different records have different lifetimes. Ending a session, expiring a code or removing a waiting package does not delete an account, security history, delivery receipt or clinic record. Some expired operational records require scheduled cleanup. Backups and retained audit copies can outlast removal from the active service.
 
-**[COMPLETE AN APPROVED SCHEDULE FOR: ACCOUNTS AND CLOSED ACCOUNTS; INVITATIONS; SESSIONS, CODES AND RESET RECORDS; EMAIL PASSWORD RECORDS; QUEUED MESSAGES; MAILBOX CONTENTS, METADATA AND RECEIPTS; AUDIT AND INFRASTRUCTURE LOGS; BACKUPS AND AUDIT EXPORTS. STATE THE PERIOD OR CRITERIA, WHO APPROVES EXCEPTIONS, AND WHAT HAPPENS AFTER RESTORATION.]**
+**[COMPLETE AN APPROVED SCHEDULE FOR: ACCOUNTS AND CLOSED ACCOUNTS; INVITATIONS; SESSIONS, CODES AND RESET RECORDS; EMAIL PASSWORD RECORDS; QUEUED MESSAGES; PAYMENT REQUESTS AND RECEIPTS; MAILBOX CONTENTS, METADATA AND RECEIPTS; AUDIT AND INFRASTRUCTURE LOGS; BACKUPS AND AUDIT EXPORTS. STATE THE PERIOD OR CRITERIA, WHO APPROVES EXCEPTIONS, AND WHAT HAPPENS AFTER RESTORATION.]**
 
 Software retention defaults are not a statement of a legal minimum. **[CLINIC AND LEGAL REVIEW TO CONFIRM ANY REQUIRED RETENTION OR LIMITS ON DELETION.]**
 

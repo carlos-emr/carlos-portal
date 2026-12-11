@@ -66,6 +66,7 @@ from carlos_patient_portal.delivery_outbox import (
     process_one_delivery,
 )
 from carlos_patient_portal.email_delivery import build_portal_email_sender
+from carlos_patient_portal.mailbox import expire_due_clinic_copies
 from carlos_patient_portal.maintenance import (
     DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     DEFAULT_TRANSIENT_RETENTION_DAYS,
@@ -624,10 +625,22 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                 cleanup_result = cleanup_transient_auth_rows(
                     session,
                     before=cutoff,
+                    clinic_id=settings.clinic_id,
                     batch_size=args.batch_size,
                     dry_run=args.dry_run,
                 )
                 session.commit()
+                # A clinic can turn off pickup with sealed copies still under hold. The
+                # web expiry worker then stops. Use the same per-copy transaction at cleanup.
+                mailbox_count = 0
+                if not (settings.mycarlos_delivery_enabled and settings.mycarlos_mailbox_enabled):
+                    mailbox_count = expire_due_clinic_copies(
+                        session_factory,
+                        clinic_id=settings.clinic_id,
+                        limit=min(args.batch_size, 100),
+                        dry_run=args.dry_run,
+                    )
+                mailbox_label = "mailbox_due" if args.dry_run else "mailbox_expired"
                 action = "dry run completed" if args.dry_run else "cleanup completed"
                 # Every interpolated value is an aggregate row count, never a token or hash;
                 # `reset_records` is what draws the detector, and it is a COUNT of deleted rows.
@@ -638,6 +651,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"{action}: sessions={cleanup_result.sessions} "
                     f"mfa_challenges={cleanup_result.mfa_challenges} "
                     f"reset_records={cleanup_result.reset_records} "
+                    f"approval_codes={cleanup_result.approval_codes} "
                     f"email_change_requests={cleanup_result.email_change_requests} "
                     f"invites={cleanup_result.invites} "
                     f"outbound_deliveries={cleanup_result.outbound_deliveries} "
@@ -648,7 +662,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"signup_requests={cleanup_result.signup_requests} "
                     f"signup_card_attempts={cleanup_result.signup_card_attempts} "
                     f"invite_proofs={cleanup_result.invite_proofs} "
-                    f"total={cleanup_result.total}"
+                    f"{mailbox_label}={mailbox_count} total={cleanup_result.total + mailbox_count}"
                 )
                 return
 

@@ -172,7 +172,7 @@ def test_fhir_validation_errors_are_operation_outcomes_and_offsets_are_bounded()
         session.commit()
     headers = {"Authorization": f"Bearer {token}"}
 
-    invalid_count = client.get("/fhir/Patient?_count=0", headers=headers)
+    invalid_count = client.get("/fhir/Patient?_count=-1", headers=headers)
     huge_offset = client.get(
         "/fhir/DocumentReference?_offset=100001",
         headers=headers,
@@ -265,6 +265,7 @@ def test_session_enforces_idle_and_absolute_expiry(
     with session_factory() as session:
         auth.authenticate_session_token(
             session,
+            clinic_id="default",
             session_token=active_token,
             session_token_secret="session-secret",
             idle_timeout=policy.session_idle_timeout,
@@ -276,6 +277,7 @@ def test_session_enforces_idle_and_absolute_expiry(
         with pytest.raises(auth.PortalSessionInvalidError):
             auth.authenticate_session_token(
                 session,
+                clinic_id="default",
                 session_token=idle_token,
                 session_token_secret="session-secret",
                 idle_timeout=policy.session_idle_timeout,
@@ -286,6 +288,7 @@ def test_session_enforces_idle_and_absolute_expiry(
         with pytest.raises(auth.PortalSessionInvalidError):
             auth.authenticate_session_token(
                 session,
+                clinic_id="default",
                 session_token=active_token,
                 session_token_secret="session-secret",
                 idle_timeout=policy.session_idle_timeout,

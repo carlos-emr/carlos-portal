@@ -31,7 +31,8 @@ what a payment was for would tell a reader about the patient's care:
 | `tax_cents` | The tax portion of that amount: from 0 to `amount_cents` |
 | `due_on` | A date from today, in the clinic's time zone (`PATIENT_PORTAL_CLINIC_TIMEZONE`), up to a year ahead |
 
-A payment request has no description, no patient or provider name and no free text.
+The stored row also identifies the clinic and patient. It records the display name and identifier
+of the staff member who sent the request and, if it is withdrawn, of the staff member who withdrew it.
 
 ## Payment request states
 
@@ -135,6 +136,9 @@ unpaid payment request stays in the patient's messages. A payment request create
 `confirm_required` gets this lifetime from creation; one created with `confirm_required` gets it
 from its confirm. After it, the payment request is `expired` and drops out of the patient's view;
 CARLOS still lists it.
+
+Scheduled cleanup has no age limit for stored payment requests, including requests that expired
+unseen. CARLOS uses the stored operation to recognize retries and reconcile late reports.
 
 ## Listing a patient's payment requests (CARLOS staff)
 

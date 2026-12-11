@@ -161,6 +161,20 @@ from carlos_patient_portal.web_support import (
 
 logger = logging.getLogger(__name__)
 
+_REPORTED_HTTP_ERROR = "_carlos_portal_reported_http_error"
+
+
+def _redact_reported_http_error(record: logging.LogRecord) -> bool:
+    """Keep Uvicorn's error signal when it sees a fault the portal already reported."""
+    if record.msg == "Exception in ASGI application\n" and record.exc_info:
+        error = record.exc_info[1]
+        if isinstance(error, Exception) and vars(error).get(_REPORTED_HTTP_ERROR) is True:
+            record.msg = "Exception in portal HTTP request (%s)"
+            record.args = (type(error).__name__,)
+            record.exc_info = None
+            record.exc_text = None
+    return True
+
 
 _STATIC_MOUNT_PATH = "/static"
 _AUTH_POST_RATE_LIMIT_FLOWS = {
@@ -550,6 +564,9 @@ def register_exception_handlers(app: FastAPI, runtime: PortalRuntime) -> None:
         # its answer gets them here. An error answer is never cached.
         apply_standard_response_headers(request, response, runtime.settings)
         response.headers.setdefault("Cache-Control", "no-store")
+        # Starlette re-raises an unexpected fault after serving this response. Mark the
+        # original exception so the server log can omit its private detail and cause.
+        vars(exc)[_REPORTED_HTTP_ERROR] = True
         return response
 
     @app.exception_handler(OperationalError)
@@ -865,6 +882,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         try:
             return authenticate_session_token(
                 session,
+                clinic_id=settings.clinic_id,
                 session_token=supplied_token.strip(),
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -906,6 +924,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         try:
             return authenticate_session_token(
                 session,
+                clinic_id=settings.clinic_id,
                 session_token=supplied_token.strip(),
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -940,6 +959,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             raise PortalSessionInvalidError()
         return authenticate_session_token(
             session,
+            clinic_id=settings.clinic_id,
             session_token=session_token,
             session_token_secret=runtime.token_keys.session,
             idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -1206,6 +1226,7 @@ def create_app(
     app.state.operational_metrics = runtime.operational_metrics
     app.state.unlock_secret_encryption_secret = runtime.unlock_secret_encryption_secret
     logging.getLogger("uvicorn.access").disabled = not settings.is_development
+    logging.getLogger("uvicorn.error").addFilter(_redact_reported_http_error)
     app.mount(
         _STATIC_MOUNT_PATH,
         _PortalStaticFiles(directory=str(PACKAGE_DIR / "static")),

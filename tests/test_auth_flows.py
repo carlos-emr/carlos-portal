@@ -121,6 +121,7 @@ def test_non_development_policy_cancels_a_preexisting_email_mfa_challenge() -> N
         with pytest.raises(auth.MfaChallengeNotFoundError):
             auth.verify_mfa_challenge(
                 session,
+                clinic_id=app.state.settings.clinic_id,
                 challenge_token=login_payload["mfa_challenge_token"],
                 code=sent_mfa_code(app),
                 policy=production_policy,
@@ -2774,3 +2775,104 @@ def test_password_reset_eagerly_cancels_a_delivered_live_mfa_before_replay() -> 
             assert session.get(PatientPortalMfaChallenge, old_challenge_id).status == "cancelled"
             authenticated = session.scalars(select(PatientPortalSession)).one()
             assert authenticated.account_id == account_id and authenticated.revoked_at is None
+
+
+@pytest.mark.parametrize("transition", ["change", "reset"])
+def test_new_password_retires_only_its_accounts_pending_contact_change(transition) -> None:
+    from carlos_patient_portal.account_settings import request_email_change
+    from carlos_patient_portal.models import EMAIL_CHANGE_STATUS_PENDING
+
+    sender = RecordingPortalEmailSender()
+    app = migrated_development_app(email_sender=sender)
+    client = TestClient(app)
+    account_id = browser_sign_in_seeded_patient(app, client)
+    confirmation = request_seeded_email_change(app, client, sender)
+    second_id = activate_seeded_patient_account(
+        app,
+        TestClient(app),
+        username="second.patient",
+        demographic_no=2345,
+        email="second@example.test",
+        health_card_number="FAKE12345678",
+    )
+    with app.state.session_factory.begin() as session:
+        second = session.get(PatientPortalAccount, second_id)
+        request_email_change(
+            session,
+            second,
+            new_email="second-new@example.test",
+            new_phone_number=None,
+            token_secret=PortalTokenKeys.derive("synthetic-fixture").email_change,
+            token_ttl=timedelta(hours=1),
+            phone_code_ttl=timedelta(minutes=5),
+            now=utc_now(),
+        )
+
+    if transition == "reset":
+        response = client.post(
+            "/auth/password-reset/complete",
+            json={
+                "reset_token": _reset_token_for(app, client),
+                "new_password": STRONG_RESET_PASSWORD,
+            },
+        )
+        assert response.status_code == 200
+    else:
+        response = client.post(
+            "/portal/account/password",
+            data={
+                "csrf_token": csrf_token_from_response(client.get("/portal/account")),
+                "current_password": STRONG_PASSWORD,
+                "new_password": STRONG_RESET_PASSWORD,
+                "new_password_confirmation": STRONG_RESET_PASSWORD,
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+    with app.state.session_factory() as session:
+        statuses = dict(
+            session.execute(
+                select(
+                    PatientPortalEmailChangeRequest.account_id,
+                    PatientPortalEmailChangeRequest.status,
+                )
+            ).all()
+        )
+        assert statuses == {
+            account_id: EMAIL_CHANGE_STATUS_REVOKED,
+            second_id: EMAIL_CHANGE_STATUS_PENDING,
+        }
+    assert confirm_seeded_email_change(client, confirmation).status_code == 400
+    with app.state.session_factory() as session:
+        assert session.get(PatientPortalAccount, account_id).email == SEEDED_INVITE_EMAIL
+
+
+@pytest.mark.parametrize("transition", ["lock", "staff-unlock", "disable"])
+def test_account_restriction_or_staff_unlock_retires_outstanding_proofs(transition):
+    sender = RecordingPortalEmailSender()
+    app = migrated_development_app(email_sender=sender)
+    client = TestClient(app)
+    account_id = browser_sign_in_seeded_patient(app, client)
+    request_seeded_email_change(app, client, sender)
+    _reset_token_for(app, client)
+    with app.state.session_factory.begin() as session:
+        account = session.get(PatientPortalAccount, account_id)
+        if transition == "lock":
+            auth.lock_account(session, account, reason=auth.AUTH_REASON_MFA_FAILURES, now=utc_now())
+        elif transition == "staff-unlock":
+            auth.unlock_patient_account(session, account_id, "staff", clinic_id=account.clinic_id)
+        else:
+            auth.set_patient_account_access(
+                session,
+                account_id,
+                "staff",
+                enabled=False,
+                clinic_id=account.clinic_id,
+            )
+    with app.state.session_factory() as session:
+        assert session.scalar(select(PatientPortalEmailChangeRequest.status)) == (
+            EMAIL_CHANGE_STATUS_REVOKED
+        )
+        assert session.scalar(select(PatientPortalPasswordResetToken.status)) == (
+            auth.PASSWORD_RESET_STATUS_REVOKED
+        )

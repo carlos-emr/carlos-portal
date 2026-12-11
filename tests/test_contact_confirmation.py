@@ -204,3 +204,51 @@ def test_reopening_confirmed_email_link_does_not_cancel_pending_phone_proof() ->
                 code_ttl=timedelta(minutes=10),
             )
             assert confirmation.applied
+
+
+def test_pending_contact_proofs_from_before_password_rotation_require_a_fresh_request():
+    from carlos_patient_portal.account_settings import resend_phone_change_code
+
+    app = migrated_development_app()
+    account_id = activate_seeded_patient_account(app, TestClient(app))
+    with app.state.session_factory.begin() as session:
+        account = session.get(PatientPortalAccount, account_id)
+        proposed = update_account_contact(
+            session,
+            account,
+            current_password=STRONG_PASSWORD,
+            email="changed@example.test",
+            phone_number="+1 555 010 5050",
+            max_failed_password_attempts=10,
+            email_change_token_secret=CONTACT_TOKEN_SECRET,
+            email_change_token_ttl=timedelta(days=1),
+            phone_change_code_ttl=timedelta(minutes=10),
+        )
+        # A pre-upgrade pending row can already span a completed password rotation.
+        requested_at = proposed.email_change_request.created_at
+        account.password_updated_at = requested_at + timedelta(seconds=1)
+    with app.state.session_factory.begin() as session:
+        account = session.get(PatientPortalAccount, account_id)
+        with pytest.raises(PhoneChangeCodeInvalidError):
+            resend_phone_change_code(
+                session, account, token_secret=CONTACT_TOKEN_SECRET, resend_cooldown=timedelta(0)
+            )
+        with pytest.raises(PhoneChangeCodeInvalidError):
+            confirm_phone_change(
+                session,
+                account,
+                code=proposed.phone_confirmation_code,
+                token_secret=CONTACT_TOKEN_SECRET,
+                max_failed_attempts=10,
+                code_ttl=timedelta(minutes=10),
+            )
+        with pytest.raises(EmailChangeTokenInvalidError):
+            confirm_email_change(
+                session,
+                confirmation_token=proposed.confirmation_token,
+                token_secret=CONTACT_TOKEN_SECRET,
+                clinic_id=account.clinic_id,
+                token_ttl=timedelta(days=1),
+            )
+        assert account.email != "changed@example.test"
+        assert account.phone_number is None

@@ -860,28 +860,88 @@ def test_hl7_message_control_id_respects_the_v251_bound() -> None:
         )
 
 
-def test_document_reference_search_compartment_rejects_another_patients_subject() -> None:
-    """A foreign or unrecognized subject must return an empty patient compartment."""
-    app = migrated_development_app()
-    client = TestClient(app)
+@pytest.mark.parametrize(
+    "public_base",
+    [
+        "https://portal.example.test",
+        "https://portal.example.test/clinical-portal/regions/north-with-a-long-deployment-path",
+    ],
+    ids=["origin", "long-deployment-path"],
+)
+def test_document_reference_subject_search_resolves_the_published_patient_url(
+    public_base: str,
+) -> None:
+    app = migrated_development_app(public_base_url=public_base)
+    client = TestClient(app, base_url="https://portal.example.test")
     activate_seeded_patient_account(app, client)
     patient_token = sign_in_patient_api_session(client)
     auth_headers = bearer_headers(patient_token)
 
-    own_subject = f"Patient/{build_fhir_patient_id('default', 1234)}"
-    other_subject = f"Patient/{build_fhir_patient_id('default', 5678)}"
+    with app.state.session_factory.begin() as session:
+        document_ids = {}
+        for clinic_id, demographic_no in (
+            ("default", 1234),
+            ("default", 5678),
+            ("other-clinic", 1234),
+        ):
+            created = create_unlock_secret(
+                session,
+                clinic_id=clinic_id,
+                demographic_no=demographic_no,
+                secret_type=UNLOCK_SECRET_TYPE_EMAIL,
+                created_by="Synthetic Staff",
+                encryption_secret=UNLOCK_SECRET_ENCRYPTION_SECRET,
+            )
+            document_ids[(clinic_id, demographic_no)] = str(created.unlock_secret.id)
 
-    own = client.get(f"/fhir/DocumentReference?subject={own_subject}", headers=auth_headers)
-    foreign = client.get(f"/fhir/DocumentReference?subject={other_subject}", headers=auth_headers)
-    bare_id = client.get("/fhir/DocumentReference?subject=nonsense", headers=auth_headers)
+    metadata = client.get("/fhir/metadata")
+    assert metadata.status_code == 200
+    fhir_base = metadata.json()["implementation"]["url"]
+    assert fhir_base == f"{public_base}/fhir"
+    patient = client.get("/fhir/Patient", headers=auth_headers)
+    assert patient.status_code == 200
+    (patient_entry,) = patient.json()["entry"]
+    patient_id = patient_entry["resource"]["id"]
+    own_subject = f"Patient/{patient_id}"
+    full_url = patient_entry["fullUrl"]
+    assert full_url == f"{fhir_base}/{own_subject}"
 
-    assert own.status_code == 200
-    assert own.json()["resourceType"] == "Bundle"
-    assert foreign.status_code == 200
-    assert foreign.json()["total"] == 0, "another patient's compartment must return nothing"
-    assert foreign.json().get("entry", []) == []
-    assert bare_id.json()["total"] == 0
-    Bundle(foreign.json())
+    def search(subject: str, *, document_id: str | None = None) -> dict:
+        params = {"subject": subject}
+        if document_id is not None:
+            params["_id"] = document_id
+        response = client.get("/fhir/DocumentReference", params=params, headers=auth_headers)
+        assert response.status_code == 200
+        bundle = response.json()
+        Bundle(bundle)
+        return bundle
+
+    for subject in (patient_id, own_subject, full_url):
+        bundle = search(subject)
+        assert bundle["total"] == 1
+        assert [entry["resource"]["id"] for entry in bundle["entry"]] == [
+            document_ids[("default", 1234)]
+        ]
+    assert search(full_url, document_id=document_ids[("default", 1234)])["total"] == 1
+
+    other_patient_id = build_fhir_patient_id("default", 5678)
+    other_clinic_id = build_fhir_patient_id("other-clinic", 1234)
+    for subject in (
+        f"Patient/{other_patient_id}",
+        f"{fhir_base}/Patient/{other_patient_id}",
+        f"{fhir_base}/Patient/{other_clinic_id}",
+        full_url.replace("portal.example.test", "other.example.test"),
+        f"{fhir_base}/other-base/{own_subject}",
+        "nonsense",
+    ):
+        bundle = search(subject)
+        assert bundle["total"] == 0
+        assert bundle.get("entry", []) == []
+
+    for compartment in (("default", 5678), ("other-clinic", 1234)):
+        bundle = search(full_url, document_id=document_ids[compartment])
+        assert bundle["total"] == 0
+        assert bundle.get("entry", []) == []
 
 
 def test_fhir_idle_expiry_commits_revocation_and_private_failure_audit_before_replay() -> None:

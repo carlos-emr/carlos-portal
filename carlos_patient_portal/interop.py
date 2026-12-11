@@ -302,7 +302,11 @@ def build_fhir_r4_capability_statement(
 def fhir_search_parameters(resource_type: str) -> list[dict[str, str]]:
     common = [
         {"name": "_id", "type": "token", "documentation": "FHIR logical resource id."},
-        {"name": "_count", "type": "number", "documentation": "Page size, from 1 to 100."},
+        {
+            "name": "_count",
+            "type": "number",
+            "documentation": "Page size up to 100. Zero returns only the total matching resources.",
+        },
         {
             "name": "_offset",
             "type": "number",

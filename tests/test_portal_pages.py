@@ -367,6 +367,31 @@ def test_source_code_url_is_autoescaped_in_the_footer() -> None:
     )
 
 
+def test_email_only_contact_change_can_keep_an_existing_non_ascii_phone() -> None:
+    sms_sender = RecordingPortalSmsSender()
+    app = migrated_development_app(sms_sender=sms_sender)
+    client = TestClient(app)
+    account_id = browser_sign_in_seeded_patient(app, client)
+    legacy_phone = "+1613555019٩"
+    with app.state.session_factory.begin() as session:
+        session.get(PatientPortalAccount, account_id).phone_number = legacy_phone
+
+    refused = submit_contact_change(app, client, phone_number="+1613555019８")
+    assert refused.status_code == 400
+    with app.state.session_factory() as session:
+        assert session.scalar(select(PatientPortalEmailChangeRequest)) is None
+
+    requested = submit_contact_change(app, client, phone_number=legacy_phone)
+    assert requested.status_code == 303
+    assert requested.headers["location"] == "/portal/account?status=email-confirmation-required"
+    assert not sms_sender.messages
+    with app.state.session_factory() as session:
+        proposal = session.scalars(select(PatientPortalEmailChangeRequest)).one()
+        assert proposal.new_phone_number == legacy_phone
+        assert proposal.phone_code_hash is None
+        assert session.get(PatientPortalAccount, account_id).phone_number == legacy_phone
+
+
 def test_account_contact_update_creates_staff_review_request() -> None:
     sender = RecordingPortalEmailSender()
     sms_sender = RecordingPortalSmsSender()

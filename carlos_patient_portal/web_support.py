@@ -726,6 +726,7 @@ def deployment_cookie_path(settings: Settings, application_path: str) -> str:
 def logout_browser_session_cookie_token(
     session: Session,
     *,
+    clinic_id: str,
     session_token: str | None,
     session_token_secret: str,
     idle_timeout: timedelta,
@@ -735,6 +736,7 @@ def logout_browser_session_cookie_token(
     try:
         logout_patient_session(
             session,
+            clinic_id=clinic_id,
             session_token=session_token,
             session_token_secret=session_token_secret,
             idle_timeout=idle_timeout,
