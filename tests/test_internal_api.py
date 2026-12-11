@@ -1834,6 +1834,7 @@ STAFF = "staff"
 BOOKING_SYNC_JOB = "job:booking-sync"
 SIGNUP_POLL_JOB = "job:signup-poll"
 INTERNAL_ROUTE_PERMISSIONS = (
+    ("GET", "/internal/carlos/email-footer-attempts", STAFF, "portal.email.audit.read"),
     ("POST", "/internal/carlos/patients/1234/invites", STAFF, "portal.invite.manage"),
     ("POST", "/internal/carlos/patients/1234/invites/prepare", STAFF, "portal.invite.manage"),
     ("GET", "/internal/carlos/patients/1234/invites", STAFF, "portal.invite.manage"),
@@ -1965,6 +1966,7 @@ def test_internal_openapi_contract_is_stable() -> None:
         "/internal/carlos/booking-prompts/{prompt_id}/withdraw": ["post"],
         "/internal/carlos/contact-reviews": ["get"],
         "/internal/carlos/contact-reviews/{review_request_id}/decision": ["post"],
+        "/internal/carlos/email-footer-attempts": ["get"],
         "/internal/carlos/payment-requests/{request_id}/confirm": ["post"],
         "/internal/carlos/payment-requests/{request_id}/paid": ["post"],
         "/internal/carlos/payment-requests/{request_id}/withdraw": ["post"],

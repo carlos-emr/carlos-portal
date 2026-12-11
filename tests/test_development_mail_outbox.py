@@ -18,6 +18,7 @@ from carlos_patient_portal.email_delivery import (
     SmtpPortalEmailSender,
     build_portal_email_sender,
 )
+from tests.footer_support import fake_footer, trust_fake_footer
 from tests.support import (
     STRONG_PASSWORD,
     activate_seeded_patient_account,
@@ -25,6 +26,13 @@ from tests.support import (
     migrated_development_app,
     production_settings,
 )
+
+
+@pytest.fixture(autouse=True)
+def trusted_clinic_footer(monkeypatch, tmp_path):
+    # The outbox is portal email: it takes the clinic footer like SMTP (tested on its own in
+    # test_development_mail_outbox_footer.py). Here it is configured, with fake branding.
+    trust_fake_footer(monkeypatch, tmp_path / "footer-audit")
 
 
 def lines(path: Path) -> list[dict[str, object]]:
@@ -75,8 +83,9 @@ def test_each_kind_of_message_is_one_json_line_with_its_secret_and_no_other(tmp_
     assert records[0]["code"] == "123456" and records[0]["expires_in_seconds"] == 600
     assert records[1]["reset_url"].endswith("#token=FAKE")
     assert records[5]["confirmation_url"] == "https://p/c#token=Z"
-    # A notice carries no secret at all.
-    assert set(records[2]) == {"at", "kind", "recipient"}
+    # A notice carries no secret at all; like every email, it carries the clinic footer.
+    assert set(records[2]) == {"at", "kind", "recipient", "footer"}
+    assert all(record["footer"] == fake_footer().plain for record in records)
 
 
 def test_the_file_is_private_and_appended_to_not_replaced(tmp_path) -> None:
