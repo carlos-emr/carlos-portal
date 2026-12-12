@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from carlos_patient_portal.audit import record_audit_event
 from carlos_patient_portal.auth import AuthenticatedPortalSession
-from carlos_patient_portal.config import Settings
+from carlos_patient_portal.config import MAX_PUBLIC_BASE_URL_LENGTH, Settings
 from carlos_patient_portal.interop import (
     build_fhir_organization_id,
     build_fhir_patient_id,
@@ -70,6 +70,7 @@ from carlos_patient_portal.unlock_secrets import (
 )
 
 FHIR_JSON_MEDIA_TYPE = "application/fhir+json"
+MAX_FHIR_SUBJECT_LENGTH = MAX_PUBLIC_BASE_URL_LENGTH + len("/fhir/Patient/") + 64
 
 
 def fhir_search_url(
@@ -119,6 +120,8 @@ def fhir_bundle_links(
         )
 
     self_link = build_link(offset)
+    if count == 0:
+        return self_link, None, None
     previous_link = build_link(max(0, offset - count)) if offset > 0 else None
     next_link = build_link(offset + count) if offset + count < total else None
     return self_link, previous_link, next_link
@@ -190,22 +193,23 @@ def find_fhir_practitioner(
     return None
 
 
+def issued_document_number(resource_id: str) -> bool:
+    """A document logical id is the canonical ASCII spelling of a positive database id."""
+    return (
+        re.fullmatch(r"[1-9][0-9]{0,9}", resource_id) is not None
+        and int(resource_id) <= MAX_DATABASE_ID
+    )
+
+
 def parse_fhir_numeric_id(resource_id: str) -> int:
-    try:
-        parsed_id = int(resource_id)
-    except ValueError as exc:
-        raise fhir_not_found() from exc
-    # Python ints are unbounded; anything beyond the column's range must be rejected here rather
-    # than raising OverflowError/DataError inside the driver and surfacing as a 500.
-    if not 0 < parsed_id <= MAX_DATABASE_ID:
+    if not issued_document_number(resource_id):
         raise fhir_not_found()
-    return parsed_id
+    return int(resource_id)
 
 
-# The ids this portal issues: `build_fhir_id`'s "portal-" and 56 hex digits (Patient, Organization,
-# Practitioner), the same as the patient reference a search without `_id` is audited under
-# ("Patient/portal-..."), and a document's database number.
-ISSUED_FHIR_ID = re.compile(r"(?:Patient/)?portal-[0-9a-f]{56}|[1-9][0-9]{0,18}")
+# Only a document has a numeric id. For any other resource a typed number is not an id this portal
+# issued, and could be a health card number, so its audit row gets the marker instead.
+ISSUED_FHIR_HASH_ID = re.compile(r"(?:Patient/)?portal-[0-9a-f]{56}")
 UNRECOGNIZED_AUDIT_RESOURCE_ID = "unrecognized"
 
 
@@ -226,7 +230,11 @@ def record_fhir_access(
     # What is stored is also plain ASCII and well inside the 128-character column, so it can never
     # break the column's length check either (an audit write that raises would turn a clean 404
     # into a 500).
-    if resource_id is not None and not ISSUED_FHIR_ID.fullmatch(resource_id):
+    if (
+        resource_id is not None
+        and not ISSUED_FHIR_HASH_ID.fullmatch(resource_id)
+        and not (resource_type == "DocumentReference" and issued_document_number(resource_id))
+    ):
         resource_id = UNRECOGNIZED_AUDIT_RESOURCE_ID
     record_audit_event(
         session,
@@ -271,13 +279,15 @@ def register_fhir_routes(
         ],
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         resource_id: Annotated[str | None, Query(alias="_id", max_length=64)] = None,
-        count: Annotated[int, Query(alias="_count", ge=1, le=100)] = 20,
+        count: Annotated[int, Query(alias="_count", ge=0, le=100)] = 20,
         offset: Annotated[int, Query(alias="_offset", ge=0, le=MAX_PAGE_OFFSET)] = 0,
     ) -> JSONResponse:
         account = authenticated_session.account
-        patient = build_fhir_r4_portal_patient(account)
-        matches = resource_id is None or resource_id == patient["id"]
-        resources = [patient] if matches and offset == 0 else []
+        patient_id = build_fhir_patient_id(account.clinic_id, account.demographic_no)
+        matches = resource_id is None or resource_id == patient_id
+        resources = (
+            [build_fhir_r4_portal_patient(account)] if matches and count > 0 and offset == 0 else []
+        )
         total = 1 if matches else 0
         base_url = fhir_base_url(settings, request)
         self_link, previous_link, next_link = fhir_bundle_links(
@@ -293,7 +303,9 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="Patient",
-            resource_id=str(patient["id"]),
+            # The `_id` asked for, as the Organization and Practitioner searches record it (a typed
+            # number gets the marker); a search without one, under the patient's own id.
+            resource_id=resource_id if resource_id is not None else patient_id,
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )
@@ -351,14 +363,18 @@ def register_fhir_routes(
         ],
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         resource_id: Annotated[str | None, Query(alias="_id", max_length=64)] = None,
-        subject: Annotated[str | None, Query(max_length=128)] = None,
-        count: Annotated[int, Query(alias="_count", ge=1, le=100)] = 20,
+        subject: Annotated[str | None, Query(max_length=MAX_FHIR_SUBJECT_LENGTH)] = None,
+        count: Annotated[int, Query(alias="_count", ge=0, le=100)] = 20,
         offset: Annotated[int, Query(alias="_offset", ge=0, le=MAX_PAGE_OFFSET)] = 0,
     ) -> JSONResponse:
         account = authenticated_session.account
+        base_url = fhir_base_url(settings, request)
         patient_reference = fhir_patient_reference(account)
-        subject_matches = subject is None or subject.removeprefix("Patient/") == (
-            patient_reference.removeprefix("Patient/")
+        subject_matches = subject in (
+            None,
+            patient_reference.removeprefix("Patient/"),
+            patient_reference,
+            f"{base_url}/{patient_reference}",
         )
         records: list[PatientPortalUnlockSecret] = []
         total = 0
@@ -373,7 +389,7 @@ def register_fhir_routes(
                 )
                 if record.status == UNLOCK_SECRET_STATUS_ACTIVE:
                     total = 1
-                    if offset == 0:
+                    if count > 0 and offset == 0:
                         records = [record]
             except (FhirApiError, UnlockSecretNotFoundError):
                 # A search for an id that is malformed or out of scope is an empty bundle, not an
@@ -389,14 +405,15 @@ def register_fhir_routes(
                 demographic_no=account.demographic_no,
                 secret_type=UNLOCK_SECRET_TYPE_EMAIL,
             )
-            records = list_unlock_secrets(
-                session,
-                clinic_id=account.clinic_id,
-                demographic_no=account.demographic_no,
-                secret_type=UNLOCK_SECRET_TYPE_EMAIL,
-                limit=count,
-                offset=offset,
-            )
+            if count:
+                records = list_unlock_secrets(
+                    session,
+                    clinic_id=account.clinic_id,
+                    demographic_no=account.demographic_no,
+                    secret_type=UNLOCK_SECRET_TYPE_EMAIL,
+                    limit=count,
+                    offset=offset,
+                )
         resources = [
             build_fhir_r4_document_reference(
                 record,
@@ -404,7 +421,6 @@ def register_fhir_routes(
             )
             for record in records
         ]
-        base_url = fhir_base_url(settings, request)
         self_link, previous_link, next_link = fhir_bundle_links(
             base_url=base_url,
             resource_type="DocumentReference",
@@ -419,7 +435,7 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="DocumentReference",
-            resource_id=resource_id or patient_reference,
+            resource_id=resource_id if resource_id is not None else patient_reference,
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )
@@ -503,17 +519,20 @@ def register_fhir_routes(
         ],
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         resource_id: Annotated[str | None, Query(alias="_id", max_length=64)] = None,
-        count: Annotated[int, Query(alias="_count", ge=1, le=100)] = 20,
+        count: Annotated[int, Query(alias="_count", ge=0, le=100)] = 20,
         offset: Annotated[int, Query(alias="_offset", ge=0, le=MAX_PAGE_OFFSET)] = 0,
     ) -> JSONResponse:
         account = authenticated_session.account
-        organization = build_fhir_r4_organization(
-            clinic_id=account.clinic_id,
-            clinic_name=settings.clinic_name,
-        )
-        matches = resource_id is None or resource_id == organization["id"]
+        organization_id = build_fhir_organization_id(account.clinic_id)
+        matches = resource_id is None or resource_id == organization_id
         total = 1 if matches else 0
-        resources = [organization] if matches and offset == 0 else []
+        resources = []
+        if matches and count > 0 and offset == 0:
+            resources.append(
+                build_fhir_r4_organization(
+                    clinic_id=account.clinic_id, clinic_name=settings.clinic_name
+                )
+            )
         base_url = fhir_base_url(settings, request)
         self_link, previous_link, next_link = fhir_bundle_links(
             base_url=base_url,
@@ -528,7 +547,10 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="Organization",
-            resource_id=str(organization["id"]),
+            # The `_id` asked for, as the Practitioner search records it (stored only when it has
+            # an issued id's shape; an empty one is kept as asked, so it gets the marker); a
+            # search without one, under the clinic's own organization.
+            resource_id=resource_id if resource_id is not None else organization_id,
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )
@@ -590,29 +612,32 @@ def register_fhir_routes(
         ],
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         resource_id: Annotated[str | None, Query(alias="_id", max_length=64)] = None,
-        count: Annotated[int, Query(alias="_count", ge=1, le=100)] = 20,
+        count: Annotated[int, Query(alias="_count", ge=0, le=100)] = 20,
         offset: Annotated[int, Query(alias="_offset", ge=0, le=MAX_PAGE_OFFSET)] = 0,
     ) -> JSONResponse:
         account = authenticated_session.account
-        total = count_unlock_secret_providers(
-            session,
-            clinic_id=account.clinic_id,
-            demographic_no=account.demographic_no,
-            secret_type=UNLOCK_SECRET_TYPE_EMAIL,
-        )
+        provider_rows = []
         if resource_id is None:
-            provider_rows = list_unlock_secret_provider_identities(
+            total = count_unlock_secret_providers(
                 session,
                 clinic_id=account.clinic_id,
                 demographic_no=account.demographic_no,
                 secret_type=UNLOCK_SECRET_TYPE_EMAIL,
-                limit=count,
-                offset=offset,
             )
+            if count:
+                provider_rows = list_unlock_secret_provider_identities(
+                    session,
+                    clinic_id=account.clinic_id,
+                    demographic_no=account.demographic_no,
+                    secret_type=UNLOCK_SECRET_TYPE_EMAIL,
+                    limit=count,
+                    offset=offset,
+                )
         else:
             provider = find_fhir_practitioner(session, account, resource_id)
-            provider_rows = [provider] if provider is not None and offset == 0 else []
             total = 1 if provider is not None else 0
+            if provider is not None and count > 0 and offset == 0:
+                provider_rows = [provider]
         resources = []
         for provider_id, name in provider_rows:
             practitioner = build_fhir_r4_practitioner(
@@ -636,7 +661,7 @@ def register_fhir_routes(
             account,
             event_type=AUDIT_EVENT_FHIR_SEARCH,
             resource_type="Practitioner",
-            resource_id=resource_id or fhir_patient_reference(account),
+            resource_id=resource_id if resource_id is not None else fhir_patient_reference(account),
             outcome=AUDIT_OUTCOME_SUCCESS,
             reason="search",
         )

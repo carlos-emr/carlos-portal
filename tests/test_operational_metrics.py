@@ -184,18 +184,36 @@ def _blocks_while_lock_is_held(metrics: PortalOperationalMetrics, operation) -> 
     """True if ``operation`` cannot finish while the collector's lock is held elsewhere.
 
     Holding the lock here and watching the worker is deterministic: an operation that skipped the
-    lock would finish at once and this would return False. (A racing-threads test alone could pass
+    lock would never ask for it and fails the assert below. (A racing-threads test alone could pass
     by luck, because the interpreter rarely switches threads inside these short updates.)
+
+    The collector's lock is swapped for one that reports when the operation asks for it, and the
+    wait below starts only after that. Waiting on a "worker started" signal instead would let a
+    lockless operation pass whenever its thread was descheduled before running it.
     """
+    real_lock = metrics._lock
+    requested = threading.Event()
     finished = threading.Event()
+
+    class ReportingLock:
+        def __enter__(self) -> None:
+            requested.set()
+            real_lock.acquire()
+
+        def __exit__(self, *exc_info: object) -> None:
+            real_lock.release()
+
+    metrics._lock = ReportingLock()
 
     def run() -> None:
         operation()
         finished.set()
 
-    with metrics._lock:
+    # This thread holds the real lock directly, so only the operation sets `requested`.
+    with real_lock:
         worker = threading.Thread(target=run, daemon=True)
         worker.start()
+        assert requested.wait(5), "the operation never asked for the collector's lock"
         finished_while_held = finished.wait(LOCK_WAIT_SECONDS)
     worker.join(timeout=5)
     assert finished.is_set(), "the operation never finished after the lock was released"

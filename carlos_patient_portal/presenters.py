@@ -26,9 +26,9 @@ from datetime import time as datetime_time
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from carlos_patient_portal.account_settings import current_contact_proposal
 from carlos_patient_portal.booking_choices import latest_choice
 from carlos_patient_portal.booking_offers import as_utc, current_offered_slots
 from carlos_patient_portal.booking_prompts import list_active_prompts_for_account
@@ -51,7 +51,6 @@ from carlos_patient_portal.models import (
     BOOKING_PROMPT_STATUS_CHOICE_PENDING,
     BOOKING_PROMPT_STATUS_READ,
     BOOKING_PROMPT_STATUS_SENT,
-    EMAIL_CHANGE_STATUS_PENDING,
     MYCARLOS_DEVICE_STATUS_ACTIVE,
     PAYMENT_REQUEST_STATUS_PAID,
     PAYMENT_REQUEST_STATUS_SENT,
@@ -61,19 +60,18 @@ from carlos_patient_portal.models import (
     PatientPortalBookingChoice,
     PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
-    PatientPortalEmailChangeRequest,
     PatientPortalPaymentRequest,
     PatientPortalUnlockSecret,
     utc_now,
 )
 from carlos_patient_portal.mycarlos_devices import devices_for_account
 from carlos_patient_portal.payment_requests import list_visible_requests_for_account
+from carlos_patient_portal.runtime import MAX_DATABASE_ID
 from carlos_patient_portal.unlock_secrets import (
     DEFAULT_UNLOCK_SECRET_LIST_LIMIT,
     MAX_UNLOCK_SECRET_SEARCH_LENGTH,
-    count_unlock_secrets,
     list_unlock_secret_provider_options,
-    list_unlock_secrets,
+    page_unlock_secrets,
 )
 from carlos_patient_portal.view_models import (
     BOOKING_VIEW_BOOKED,
@@ -226,33 +224,13 @@ def assemble_email_password_dashboard(
     has_filters = any((normalized_search, normalized_provider, date_from, date_to))
     created_from = _dashboard_created_from(date_from, timezone_name=timezone_name)
     created_before = dashboard_created_before(date_to, timezone_name=timezone_name)
+    # An oversized page still clamps to the last page. Keep its SQL parameter in range.
+    requested_offset = min((max(page, 1) - 1) * EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE, MAX_DATABASE_ID)
     # A rejected filter must not run a query whose bounds were never valid.
-    total_records = (
-        0
+    total_records, records = (
+        (0, [])
         if has_filter_error
-        else count_unlock_secrets(
-            session,
-            clinic_id=account.clinic_id,
-            account_id=account.id,
-            demographic_no=account.demographic_no,
-            secret_type=UNLOCK_SECRET_TYPE_EMAIL,
-            search=normalized_search,
-            provider=normalized_provider,
-            created_from=created_from,
-            created_before=created_before,
-        )
-    )
-    total_pages = max(
-        1,
-        (total_records + EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE - 1)
-        // EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
-    )
-    normalized_page = min(max(page, 1), total_pages)
-    offset = (normalized_page - 1) * EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
-    records = (
-        []
-        if has_filter_error
-        else list_unlock_secrets(
+        else page_unlock_secrets(
             session,
             clinic_id=account.clinic_id,
             account_id=account.id,
@@ -263,9 +241,15 @@ def assemble_email_password_dashboard(
             created_from=created_from,
             created_before=created_before,
             limit=EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
-            offset=offset,
+            requested_offset=requested_offset,
         )
     )
+    total_pages = max(
+        1,
+        (total_records + EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE - 1)
+        // EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
+    )
+    normalized_page = min(max(page, 1), total_pages)
     provider_options = list_unlock_secret_provider_options(
         session,
         clinic_id=account.clinic_id,
@@ -367,8 +351,13 @@ def assemble_booking_offer(
     timezone_name: str,
     locale: str,
     booking_phone: str | None = None,
+    self_booking_on: bool = True,
 ) -> BookingOfferViewModel:
-    """The booking part of one opened prompt: the times to pick, the wait, or the booked time."""
+    """The booking part of one opened prompt: the times to pick, the wait, or the booked time.
+
+    With the clinic's self-booking off, the choice and decline routes are switched off with it, so
+    an open prompt offers no times: it says to contact the clinic, as one that never offered any.
+    A booked time or a pick already waiting for CARLOS is still shown; neither posts anything."""
 
     def slot_text(
         slot: PatientPortalBookingOfferedSlot | PatientPortalBookingChoice,
@@ -438,6 +427,10 @@ def assemble_booking_offer(
     }.get(closed_unanswered, (None, None))
     taken_notice = text[pick_again_key] if pick_again_key else None
     slots = current_offered_slots(session, prompt.id, now=now) if open_for_choice else []
+    # Self-booking off changes only a prompt with times left to pick: the choice and decline routes
+    # are off, so it says to contact the clinic. One with nothing left keeps its closed state below.
+    if slots and not self_booking_on:
+        return BookingOfferViewModel(state=BOOKING_VIEW_CONTACT)
     if slots:
         slot_views = []
         for slot in slots:
@@ -558,6 +551,7 @@ def assemble_messages(
     error: str | None = None,
     messages_on: bool = True,
     payment_requests_on: bool = True,
+    self_booking_on: bool = True,
 ) -> MessagesViewModel:
     """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's.
 
@@ -606,6 +600,7 @@ def assemble_messages(
                 timezone_name=timezone_name,
                 locale=locale,
                 booking_phone=booking_phone,
+                self_booking_on=self_booking_on,
             ),
         )
         if selected_prompt is not None
@@ -722,14 +717,7 @@ def assemble_phone_confirmation(
     refusing with nothing pending whatever the page shows: a hidden form is not the boundary.
     """
     moment = _utc(now or utc_now())
-    request = session.scalar(
-        select(PatientPortalEmailChangeRequest)
-        .where(
-            PatientPortalEmailChangeRequest.account_id == account.id,
-            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
-        )
-        .order_by(PatientPortalEmailChangeRequest.id.desc())
-    )
+    request = session.scalar(current_contact_proposal(account))
     if (
         request is None
         or request.new_phone_number is None

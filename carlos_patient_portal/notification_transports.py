@@ -14,8 +14,8 @@ resolves the token (``resolve_notice_token``).
 
 All HTTP goes through one injected
 ``HttpClient``; credentials come from injected sources; nothing here reads settings, the
-environment or a file, opens a socket, or logs. Default off and not wired: no route, worker or
-setting constructs these classes yet.
+environment or a file, opens a socket, or logs. The portal can enable the APNs adapter through
+the iPhone push setting.
 
 Outcome mapping (status code only; a response body, header or exception text is never read into
 a decision):
@@ -378,13 +378,18 @@ class ApnsTokenTransport:
             platform, (PushPlatform.IOS_APNS, PushPlatform.MACOS_APNS), ttl_seconds, collapse_key
         )
         handle = self._handles.handle_for(destination_id)
-        if handle is None or not _APNS_TOKEN.fullmatch(handle):
-            return ProviderResult.INVALID_DESTINATION
+        if handle is None:
+            # The device can bind its token after an intent was queued.
+            return ProviderResult.TRANSIENT_FAILURE
+        if not _APNS_TOKEN.fullmatch(handle):
+            return ProviderResult.PERMANENT_FAILURE
         sandbox: bool | None = None
         if self._environments is not None:
             environment = self._environments.environment_for(destination_id)
+            if environment is None:
+                return ProviderResult.TRANSIENT_FAILURE
             if environment not in ("sandbox", "production"):
-                return ProviderResult.INVALID_DESTINATION
+                return ProviderResult.PERMANENT_FAILURE
             sandbox = environment == "sandbox"
         request = self.build_request(
             handle=handle,

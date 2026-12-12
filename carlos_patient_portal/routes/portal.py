@@ -64,6 +64,7 @@ from carlos_patient_portal.booking_choices import (
     CHOICE_REFUSED_NOT_AVAILABLE,
     CHOICE_REFUSED_PROMPT_CLOSED,
     CHOICE_REFUSED_SLOT_UNAVAILABLE,
+    BookingAccountInactiveError,
     BookingChoiceUnavailableError,
     BookingSlotUnavailableError,
     choose_offered_slot,
@@ -1050,6 +1051,12 @@ def register_portal_routes(
             prompt_id=prompt_id,
             reason=reason,
         )
+        if status_code == status.HTTP_303_SEE_OTHER:
+            # The account was disabled after authentication. End the browser session here
+            # before rendering any of its messages.
+            response = RedirectResponse(request.url_for("index").path, status_code=status_code)
+            clear_portal_session_cookie(response, settings=settings)
+            return response
         prompt = (
             None
             if reason == CHOICE_REFUSED_NOT_AVAILABLE
@@ -1107,6 +1114,8 @@ def register_portal_routes(
                 offered_slot_id,
                 account=authenticated_session.account,
             )
+        except BookingAccountInactiveError:
+            refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_303_SEE_OTHER)
         except BookingPromptNotFoundError:
             refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_404_NOT_FOUND)
         except BookingChoiceUnavailableError:
@@ -1154,6 +1163,8 @@ def register_portal_routes(
                 prompt_id,
                 account=authenticated_session.account,
             )
+        except BookingAccountInactiveError:
+            refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_303_SEE_OTHER)
         except BookingPromptNotFoundError:
             refusal = (CHOICE_REFUSED_NOT_AVAILABLE, status.HTTP_404_NOT_FOUND)
         except BookingChoiceUnavailableError:
@@ -1259,6 +1270,7 @@ def register_portal_routes(
         await run_in_threadpool(
             logout_browser_session_cookie_token,
             session,
+            clinic_id=runtime.settings.clinic_id,
             session_token=request.cookies.get(PORTAL_SESSION_COOKIE_NAME),
             session_token_secret=runtime.token_keys.session,
             idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -1299,6 +1311,7 @@ def register_portal_routes(
             authenticated = await run_in_threadpool(
                 keep_session_alive,
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 session_token=session_token,
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,

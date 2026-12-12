@@ -40,7 +40,7 @@ class AvailabilityError(ValueError):
 
 
 class TransportFailure(Exception):
-    """The one exception a transport may raise for a provider-side failure worth retrying.
+    """A retryable transport failure, including a temporarily unreadable local destination.
 
     Anything else a transport raises is a wiring or programming fault, not a provider outage,
     and dispatch() reports it as a content-free transport_error decision instead of retrying.

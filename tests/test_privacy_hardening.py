@@ -38,7 +38,7 @@ from carlos_patient_portal.interop import (
 from carlos_patient_portal.mailbox_codec import MAX_UPLOAD
 from carlos_patient_portal.models import PatientPortalAuditEvent
 from carlos_patient_portal.routes.fhir import (
-    ISSUED_FHIR_ID,
+    ISSUED_FHIR_HASH_ID,
     UNRECOGNIZED_AUDIT_RESOURCE_ID,
 )
 from tests.support import (
@@ -121,7 +121,8 @@ def test_a_name_pasted_into_a_fhir_url_or_search_never_reaches_the_audit_row() -
         "portal-Jane-Fake-Doe",  # starts like an issued id
         "portal-" + "G" * 56,  # the right length, not hex
         "007",  # a number with a leading zero is not a number this portal issues
-        "9" * 20,  # one digit too many
+        str(2**31),  # outside the document database id range
+        "9" * 20,
     ]
     for value in typed:
         for path in (
@@ -139,7 +140,7 @@ def test_a_name_pasted_into_a_fhir_url_or_search_never_reaches_the_audit_row() -
     # Every row is the marker or an id the portal itself issued (a search that found the
     # patient's own record names it), never what was typed.
     assert all(
-        row == UNRECOGNIZED_AUDIT_RESOURCE_ID or ISSUED_FHIR_ID.fullmatch(row or "")
+        row == UNRECOGNIZED_AUDIT_RESOURCE_ID or ISSUED_FHIR_HASH_ID.fullmatch(row or "")
         for row in stored
     ), set(stored)
     for value in typed:
@@ -165,6 +166,33 @@ def test_an_id_this_portal_issues_is_still_stored_as_it_was_asked_for() -> None:
         f"Patient/{patient_id}",
         f"Patient/{patient_id}",
     ]
+
+
+def test_a_number_is_stored_only_as_a_document_id_and_an_empty_search_id_as_the_marker() -> None:
+    app = migrated_development_app()
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    headers = bearer_headers(sign_in_patient_api_session(client))
+    number = "1234567890"  # the shape of a health card number, and of a document's number
+
+    for path in (
+        f"/fhir/Patient/{number}",
+        f"/fhir/Practitioner/{number}",
+        f"/fhir/Organization/{number}",
+        f"/fhir/Patient?_id={number}",
+        f"/fhir/Practitioner?_id={number}",
+        f"/fhir/Organization?_id={number}",
+    ):
+        client.get(path, headers=headers)
+    client.get(f"/fhir/DocumentReference?_id={number}", headers=headers)
+    # An empty `_id` was asked for: it is not recorded as the clinic's or the patient's own id.
+    client.get("/fhir/Organization?_id=", headers=headers)
+    client.get("/fhir/Practitioner?_id=", headers=headers)
+
+    assert (
+        fhir_read_ids(app)
+        == [UNRECOGNIZED_AUDIT_RESOURCE_ID] * 6 + [number] + [UNRECOGNIZED_AUDIT_RESOURCE_ID] * 2
+    )
 
 
 # --------------------------------------------------------------------------------------------

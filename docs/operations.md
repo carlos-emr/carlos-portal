@@ -32,7 +32,21 @@ One image runs every portal process:
 [preflight](glossary.md#preflight), and only then starts the web process and the
 [outbox worker](glossary.md#outbox-worker). Schedule the maintenance commands with the host's
 audited scheduler and alert on their exit status. A missed `cleanup-transient-auth` keeps sign-in
-material and offered times longer than documented.
+material and offered times longer than documented. When myCarlos pickup is switched off,
+the same command also expires previously accepted sealed copies for this clinic. Each run
+checks up to 100 due copies (or the smaller `--batch-size`), using their original expiry.
+This bound also applies to residual copies on a removed device. When expiring a residual copy,
+cleanup also records the device removal if its notification is still outstanding. The
+copy count excludes that notification. Device unlink and the enabled mailbox worker
+retain their separate removal reconciliation.
+Dry-run reports `mailbox_due`; a write reports `mailbox_expired`. Run another batch if the
+first fills. Physical deletion depends on the maintenance schedule and backlog.
+
+The mailbox worker clears expired device approval codes for its clinic on its one-minute sweep,
+up to 100 attempts per sweep. Scheduled `cleanup-transient-auth` also clears these values, even
+when approval or mailbox routes are disabled. The `approval_codes` count covers up to
+`--batch-size` attempts per run. Dry runs count eligible attempts. Each attempt keeps its sequence
+and submission time after its code is cleared.
 
 ### Health, readiness and metrics
 

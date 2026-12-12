@@ -83,6 +83,7 @@ DEFAULT_DEVELOPMENT_SMTP_FROM_ADDRESS = "carlos-test@openo-dev.local"
 MIN_PRODUCTION_SECRET_LENGTH = 32
 MAX_CLINIC_ID_LENGTH = 64
 MAX_CONFIG_CLINIC_ID_LENGTH = 20
+MAX_PUBLIC_BASE_URL_LENGTH = 2048
 CLINIC_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 STAFF_ASSERTION_KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 JOB_ASSERTION_KEYRING_VARIABLE = "PATIENT_PORTAL_INTERNAL_JOB_ASSERTION_PUBLIC_KEYRING"
@@ -434,7 +435,7 @@ class Settings(BaseSettings):
     # The floor is 7 days until stage 3 ships: today's CARLOS seals every copy for 7 days, so a
     # shorter hold would refuse them all. Stage 3 (CARLOS writes the hold per device) lowers it.
     mycarlos_mailbox_hold_days: int = Field(default=30, ge=7, le=90)
-    public_base_url: str | None = Field(default=None, max_length=2048)
+    public_base_url: str | None = Field(default=None, max_length=MAX_PUBLIC_BASE_URL_LENGTH)
     # Linked from every page footer as the "Source code" offer AGPL-3.0 section 13 requires. Never
     # optional: the offer must be present on every page, so a blank value fails startup.
     source_code_url: str = Field(default=DEFAULT_SOURCE_CODE_URL, max_length=2048)
@@ -601,11 +602,18 @@ class Settings(BaseSettings):
         ge=60 * 60,
         le=7 * 24 * 60 * 60,
     )
-    # Database limits, counted from audit events so every web worker shares them. A request over
-    # either limit is answered with the same page as any other and nothing is stored.
+    # Database limits, shared by every web worker: the per-client one counts sign-up audit events,
+    # the per-card one the counter table patient_portal_signup_card_attempts (no audit row holds a
+    # card's hash). A request over either limit is answered with the same page as any other and
+    # nothing is stored. Every web worker must run with the same values.
     self_signup_max_requests_per_client: int = Field(default=5, ge=1, le=1000)
     self_signup_client_window_seconds: int = Field(default=60 * 60, ge=60, le=24 * 60 * 60)
     self_signup_max_requests_per_health_card: int = Field(default=3, ge=1, le=100)
+    # The per-card counter keeps its rows this long plus a margin (SIGNUP_CARD_PURGE_MARGIN); the
+    # cleanup job keeps them for the upper bound plus the margin, whatever this is set to. After the
+    # window is lengthened, rows already deleted under the shorter one cannot count, so the new
+    # window fills in gradually.
+    # The upper bound is MAX_SIGNUP_HEALTH_CARD_WINDOW (self_signup.py); keep the two equal.
     self_signup_health_card_window_seconds: int = Field(
         default=24 * 60 * 60,
         ge=60 * 60,

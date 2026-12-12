@@ -14,11 +14,13 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from secrets import token_bytes
 from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -34,10 +36,13 @@ from carlos_patient_portal.mycarlos_availability_store import (
     revoke_for_removed_device,
 )
 from carlos_patient_portal.mycarlos_push_handles import (
+    NONCE_BYTES,
     HandleKeys,
     HandleRequest,
     SqlDestinationHandles,
+    _associated_data,
     _decrypt,
+    _key,
     bind,
     parse_handle,
 )
@@ -320,7 +325,7 @@ def test_a_token_is_bound_to_its_destination_platform_and_environment(portal) ->
     (row,) = rows(app)
     assert _decrypt(KEYS, row) == TOKEN_A
     # A row copied under another destination, or with another environment or platform, is not
-    # readable: the lookup answers None, which the transport turns into "gone".
+    # readable with the changed associated data.
     for change in (
         {"destination_id": second},
         {"environment": "production"},
@@ -445,6 +450,96 @@ def test_forgetting_nothing_or_an_unknown_destination_is_harmless(db) -> None:  
         assert forget_push_handles(session, [str(uuid4())]) == 0
 
 
+@pytest.mark.parametrize("missing_key", [False, True], ids=["unbound", "unreadable"])
+def test_local_handle_recovery_keeps_enrollment_and_retries_the_notice(db, caplog, missing_key):  # noqa: F811
+    owner, sid, destination = enrolled(db, "apns-local", platform="ios_apns")
+    binding = HandleRequest(str(destination), "ios_apns", "sandbox", TOKEN_A)
+    keys = KEYS
+    if missing_key:
+        with db.begin() as session:
+            bind(session, owner, binding, KEYS)
+        keys = HandleKeys({"next": "FAKE replacement handle encryption key for tests"}, "next")
+    clock = Clock()
+    http = RecordingHttpClient(200)
+
+    def dispatcher(keyring):
+        handles = SqlDestinationHandles(db, keyring)
+        transport = ApnsTokenTransport(
+            ApnsConfig("FAKETEAM01", "FAKEKEYID1", Path("/nonexistent/fake.p8"), "ca.example.fake"),
+            http,
+            handles,
+            FixedToken(),
+            clock,
+            environments=handles,
+        )
+        return worker(db, clock, {PushPlatform.IOS_APNS: transport})
+
+    new_copy(db, owner, 1)
+    run = dispatcher(keys)
+    assert run.process_one() == "retry"
+    assert run.process_one() is None
+    assert http.requests == []
+    enrollment = subscription(db, sid)
+    assert enrollment.revoked_at is None and enrollment.remote_enabled
+    token = SqlDestinationHandles(db, KEYS).handle_for(destination)
+    assert token == (TOKEN_A if missing_key else None)
+    diagnostics = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "carlos_patient_portal.mycarlos_push_handles"
+    ]
+    assert diagnostics == (["APNs device token could not be decrypted"] if missing_key else [])
+    [row] = outbox(db)
+    assert row.next_attempt_at == clock.now + 30
+    if not missing_key:
+        with db.begin() as session:
+            bind(session, owner, binding, KEYS)
+    clock.now = row.next_attempt_at
+    assert dispatcher(KEYS).process_one() == "provider_accepted"
+    assert len(http.requests) == 1
+    assert subscription(db, sid).revoked_at is None
+
+
+@pytest.mark.parametrize("plaintext", [b"g" * 64, b"a" * 64 + b"\xff"], ids=["nonhex", "nonascii"])
+def test_authenticated_malformed_token_finishes_notice_without_revoking(db, plaintext):  # noqa: F811
+    owner, sid, destination = enrolled(db, "apns-malformed", platform="ios_apns")
+    binding = HandleRequest(str(destination), "ios_apns", "sandbox", TOKEN_A)
+    with db.begin() as session:
+        bind(session, owner, binding, KEYS)
+        row = session.scalars(select(PatientPortalMyCarlosPushHandle)).one()
+        row.nonce = token_bytes(NONCE_BYTES)
+        row.ciphertext = AESGCM(_key(SECRET)).encrypt(
+            row.nonce,
+            plaintext,
+            _associated_data(row.destination_id, row.platform, row.environment),
+        )
+
+    clock = Clock()
+    http = RecordingHttpClient(200)
+    handles = SqlDestinationHandles(db, KEYS)
+    transport = ApnsTokenTransport(
+        ApnsConfig("FAKETEAM01", "FAKEKEYID1", Path("/nonexistent/fake.p8"), "ca.example.fake"),
+        http,
+        handles,
+        FixedToken(),
+        clock,
+        environments=handles,
+    )
+    run = worker(db, clock, {PushPlatform.IOS_APNS: transport})
+    new_copy(db, owner, 1)
+    assert run.process_one() == "permanent_failure"
+    assert [row.status for row in outbox(db)] == ["done"]
+    assert http.requests == []
+    enrollment = subscription(db, sid)
+    assert enrollment.revoked_at is None and enrollment.remote_enabled
+
+    with db.begin() as session:
+        assert bind(session, owner, binding, KEYS) is False  # replaces the retained row
+    new_copy(db, owner, 2)
+    assert run.process_one() == "provider_accepted"
+    assert len(http.requests) == 1
+
+
 def test_apns_saying_410_revokes_the_destination_and_deletes_the_token(db) -> None:  # noqa: F811
     owner, sid, destination = enrolled(db, "apns-gone", platform="ios_apns")
     with db() as session, session.begin():
@@ -478,8 +573,9 @@ def test_the_revision_follows_the_signup_claim_and_the_line_has_one_head() -> No
     (head,) = script.get_heads()
     # Later revisions follow it (0027 added the audit outcome "resumed", 0028 payment requests,
     # 0029 and 0030 the sign-up invite, 0036 spent invite proofs, 0031 payment request confirm,
-    # 0037 the mailbox hold length): one line, no branch.
-    assert head == "0037_mycarlos_hold_length"
+    # 0037 the mailbox hold length, 0032 the sign-up card counter, 0033 blanked audit card
+    # hashes): one line, no branch.
+    assert head == "0033_blank_signup_card_hashes"
     revision = script.get_revision("0026_mycarlos_push_handles")
     assert revision is not None
     assert revision.down_revision == "0025_signup_claim"

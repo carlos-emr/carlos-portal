@@ -219,7 +219,7 @@ async function checkAccessiblePreferences(page) {
     'Tab did not go from the colour scheme to the language choice');
 
   await assertAccessiblePage(page, 'Preferences page');
-  await assertLargeWorkspaceFits(page, 'Preferences');
+  await assertLargeWorkspaceFits(page, 'Preferences', 4);
 
   // French gives the same navigation and theme controls longer labels.
   await page.locator('.language-switch a[lang="fr"]').click();
@@ -229,7 +229,7 @@ async function checkAccessiblePreferences(page) {
   }).count() === 1, 'French Preferences lacks the long document-passwords link');
   assert(await page.getByRole('radio', { name: 'Système', exact: true }).count() === 1,
     'French Preferences lacks the System theme control');
-  await assertLargeWorkspaceFits(page, 'French Preferences');
+  await assertLargeWorkspaceFits(page, 'French Preferences', 4);
   await page.locator('.language-switch a[lang="en"]').click();
   await page.locator('html[lang="en"]').waitFor();
 }
@@ -277,16 +277,29 @@ async function assertLargeDateOfBirthFits(page, surface) {
   });
 }
 
-async function assertLargeWorkspaceFits(page, surface) {
+// themeChoices is how many Appearance choices the page shows: 4 on Preferences, 0 elsewhere. It is
+// asserted, so a selector that matches nothing can no longer pass the clipping check unseen.
+async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
   await withDoubledDefaultText(page, async (doubledSize) => {
     const layout = await page.evaluate(() => {
       const nav = document.querySelector('.module-nav');
       const documentPasswords = nav.querySelector('a[href$="/portal/email-passwords"]');
       const navBox = nav.getBoundingClientRect();
       const linkBox = documentPasswords?.getBoundingClientRect();
-      const clipped = [...document.querySelectorAll('.segmented-control-three .segmented-option')]
+      const themeLabels = [...document.querySelectorAll('.segmented-control-four .segmented-option')];
+      // A label hidden by CSS stays in the DOM with a zero-sized box at one left edge: it would pass
+      // the count, column and clipping checks, so each must be counted as rendered first.
+      const hiddenThemeLabels = themeLabels
+        .filter((label) => {
+          const box = label.getBoundingClientRect();
+          return box.width < 1 || box.height < 1 || !label.checkVisibility({ visibilityProperty: true });
+        })
+        .map((label) => label.textContent.trim());
+      const clipped = themeLabels
         .filter((label) => label.scrollWidth > label.clientWidth + 1)
         .map((label) => label.textContent.trim());
+      // At 320px with 200% text the choices stack, one per row: every label starts at the same left edge.
+      const themeColumns = new Set(themeLabels.map((label) => Math.round(label.getBoundingClientRect().left))).size;
       const outside = [...document.querySelectorAll(
         '#module-content input:not([type="hidden"]), #module-content select, #module-content button',
       )].filter((control) => {
@@ -302,6 +315,9 @@ async function assertLargeWorkspaceFits(page, surface) {
         navScrollWidth: nav.scrollWidth,
         navBounds: { left: navBox.left, right: navBox.right },
         linkBounds: linkBox && { left: linkBox.left, right: linkBox.right },
+        themeLabelCount: themeLabels.length,
+        hiddenThemeLabels,
+        themeColumns,
         clipped,
         outside,
       };
@@ -316,6 +332,12 @@ async function assertLargeWorkspaceFits(page, surface) {
       layout.linkBounds.left >= layout.navBounds.left - 1 && layout.linkBounds.right <= layout.navBounds.right + 1,
       `${surface} clips the document-passwords navigation link (${layout.linkBounds.left}–${layout.linkBounds.right}px)`,
     );
+    assert(layout.themeLabelCount === themeChoices,
+      `${surface} shows ${layout.themeLabelCount} theme choices, expected ${themeChoices}`);
+    assert(layout.hiddenThemeLabels.length === 0,
+      `${surface} hides theme choices: ${layout.hiddenThemeLabels.join(', ')}`);
+    assert(themeChoices === 0 || layout.themeColumns === 1,
+      `${surface} theme choices did not stack at 320px with 200% text (${layout.themeColumns} columns)`);
     assert(layout.clipped.length === 0, `${surface} theme choices clip ${layout.clipped.join(', ')}`);
     assert(layout.outside.length === 0, `${surface} controls exceed the viewport: ${layout.outside.join(', ')}`);
   });

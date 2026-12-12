@@ -140,3 +140,9 @@ platform and environment bound in), in their own table `patient_portal_mycarlos_
 deleted when the device turns remote notices off, when its destination or device is removed, and when Apple
 answers that the token is no longer active (HTTP 410). A new token replaces the old one. Rotating the outbox
 keyring keeps old rows readable while the old key stays in the keyring.
+
+When a notice is ready before the device has bound its token, the worker retries within the
+notice’s existing attempt and expiry limits. It also retries when it cannot decrypt a stored
+token. In that case it logs `APNs device token could not be decrypted`. Check the outbox keyring
+and restore the key used to encrypt existing tokens. The subscription and encrypted token survive
+these retries and their exhaustion.

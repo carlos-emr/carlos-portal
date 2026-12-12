@@ -44,6 +44,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, aliased
 
+from carlos_patient_portal.approvals import erase_stale_codes
 from carlos_patient_portal.booking_choices import close_lapsed_choices
 from carlos_patient_portal.booking_offers import (
     BOOKED_TIME_RETENTION_AFTER_START,
@@ -80,7 +81,12 @@ from carlos_patient_portal.models import (
     PatientPortalSignupRequest,
     utc_now,
 )
-from carlos_patient_portal.self_signup import purge_expired_signup_requests
+from carlos_patient_portal.self_signup import (
+    MAX_SIGNUP_HEALTH_CARD_WINDOW,
+    SIGNUP_CARD_PURGE_MARGIN,
+    purge_expired_signup_requests,
+    purge_signup_card_attempts,
+)
 
 DEFAULT_AUDIT_PRUNE_BATCH_SIZE = 1000
 MIN_AUDIT_PRUNE_BATCH_SIZE = 1
@@ -107,8 +113,11 @@ class TransientCleanupResult:
     lapsed_booking_choices: int = 0
     # Self sign-up requests past their TTL that CARLOS never collected.
     signup_requests: int = 0
+    # Per-card sign-up counter rows past the per-card window, which can no longer count.
+    signup_card_attempts: int = 0
     # Identity proofs of finished invites that a transition had not already wiped (not rows).
     invite_proofs: int = 0
+    approval_codes: int = 0
 
     @property
     def total(self) -> int:
@@ -124,7 +133,9 @@ class TransientCleanupResult:
             + self.booking_choice_times
             + self.lapsed_booking_choices
             + self.signup_requests
+            + self.signup_card_attempts
             + self.invite_proofs
+            + self.approval_codes
         )
 
 
@@ -228,6 +239,7 @@ def cleanup_transient_auth_rows(
     session: Session,
     *,
     before: datetime,
+    clinic_id: str | None = None,
     batch_size: int = DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     dry_run: bool = False,
     now: datetime | None = None,
@@ -238,7 +250,13 @@ def cleanup_transient_auth_rows(
     times do not: they are the portal's only appointment data, so they go at the first run after
     they stop being useful, whatever the retention window. Nor do self sign-up requests, which
     hold a health card number, a date of birth and an email address: they go at the first run
-    after their TTL passes.
+    after their TTL passes. The per-card sign-up counter's rows go once they are older than the
+    longest per-card window the settings allow plus SIGNUP_CARD_PURGE_MARGIN. Not the configured
+    window: this job may run with other settings than the sign-up workers, and does not take their
+    admission lock, so a shorter window here, a clock ahead of theirs or a submission in flight
+    could otherwise delete a row a worker still counts. Each submission already deletes rows past
+    its own window, so this only bounds what a quiet portal keeps. When a clinic is supplied,
+    clear its expired approval codes independently of clinic polling and the retention cutoff.
     """
     normalized_batch_size = normalize_prune_batch_size(batch_size)
     current_time = now or utc_now()
@@ -478,12 +496,26 @@ def cleanup_transient_auth_rows(
         batch_size=normalized_batch_size,
         dry_run=dry_run,
     )
+    counts["signup_card_attempts"] = purge_signup_card_attempts(
+        session,
+        before=current_time - MAX_SIGNUP_HEALTH_CARD_WINDOW - SIGNUP_CARD_PURGE_MARGIN,
+        batch_size=normalized_batch_size,
+        dry_run=dry_run,
+    )
     # After the sign-up purge, so an accepted invite whose request has just gone is released.
     counts["invite_proofs"] = wipe_spent_invite_proofs(
         session,
         batch_size=normalized_batch_size,
         dry_run=dry_run,
     )
+    if clinic_id is not None:
+        counts["approval_codes"] = erase_stale_codes(
+            session,
+            clinic_id,
+            int(current_time.timestamp()),
+            limit=normalized_batch_size,
+            dry_run=dry_run,
+        )
     return TransientCleanupResult(**counts)
 
 

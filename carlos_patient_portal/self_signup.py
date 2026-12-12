@@ -28,8 +28,9 @@ The seam for carlos-portal#16, the internal API CARLOS polls:
 - `pending_signup_request_predicate` is the filter a claim must use, so a request past its TTL is
   never handed out.
 - `decrypt_signup_request` turns a claimed row back into `SignupRequestDetails`.
-- Reporting a result deletes the row. `health_card_hash` on the row is the keyed hash the
-  `signup.request` audit events carry, so a claim or result can be audited without decrypting.
+- Reporting a result deletes the row's details. Audit events name a request by its id
+  (`SIGNUP_REQUEST_RESOURCE_TYPE`) and never carry the card's hash: the per-card limit counts
+  `PatientPortalSignupCardAttempt` rows, which are deleted once they leave its window.
 
 carlos-portal#16 added what the claim itself needs (`signup_claims.py`): the lease columns, the
 `portal.signup.manage` permission, and the `signup.claim` and `signup.result` audit event types.
@@ -59,6 +60,7 @@ from carlos_patient_portal.models import (
     AUDIT_OUTCOME_THROTTLED,
     SIGNUP_REQUEST_NONCE_LENGTH,
     PatientPortalAuditEvent,
+    PatientPortalSignupCardAttempt,
     PatientPortalSignupRequest,
     utc_now,
 )
@@ -71,20 +73,33 @@ MAX_SIGNUP_PAYLOAD_BYTES = 1024
 # Keyed-hash purposes, so these hashes never equal one made for activation or sign-in.
 SIGNUP_CLIENT_HASH_PURPOSE = "signup_client"
 SIGNUP_HEALTH_CARD_HASH_PURPOSE = "signup_health_card"
-# The audit row's resource is the keyed hash of the health card, never the number itself. The
-# existing (resource_type, resource_id, created_at) index serves the per-card count.
-SIGNUP_HEALTH_CARD_RESOURCE_TYPE = "signup_health_card"
+# An audit row about a stored request names it by its id. No audit row carries the card's hash,
+# which the audit trail would otherwise keep for its whole retention (migration 0033 blanks the
+# hashes earlier rows carried as resource type "signup_health_card").
+SIGNUP_REQUEST_RESOURCE_TYPE = "signup_request"
 SIGNUP_REASON_CLIENT_RATE_LIMITED = "client_rate_limited"
 SIGNUP_REASON_HEALTH_CARD_RATE_LIMITED = "health_card_rate_limited"
 SIGNUP_OUTCOME_STORED = "stored"
 SIGNUP_OUTCOME_RATE_LIMITED = "rate_limited"
 # PostgreSQL transaction-scoped advisory lock ("CPSIGNUP"), as the password-reset queue uses: it
-# makes the backlog count, both rate-limit counts and the insert one atomic decision across every
-# web worker. Sign-up traffic is low, so one lock costs nothing that matters.
+# makes the backlog count, both rate-limit counts, the per-card counter's purge and the inserts
+# one atomic decision across every web worker. Sign-up traffic is low, so one lock costs nothing
+# that matters.
 SIGNUP_ADMISSION_LOCK_ID = 0x43505349474E5550
 # Each submission also deletes up to this many expired requests, so a TTL is kept even between
 # cleanup-transient-auth runs. The work does not depend on what was typed.
 SIGNUP_PURGE_BATCH_SIZE = 100
+# The longest per-card window the settings allow (self_signup_health_card_window_seconds). The
+# cleanup job keeps counter rows this long plus SIGNUP_CARD_PURGE_MARGIN, whatever window it is
+# configured with, so no worker's window, however set, loses a row it still counts.
+MAX_SIGNUP_HEALTH_CARD_WINDOW = timedelta(days=30)
+# A counter row is deleted only this long after it left a window. A submission reads its clock
+# after it holds the admission lock, so two submissions on one clock never purge past each other;
+# the margin covers what that cannot: another host's clock running ahead, and a cleanup that does
+# not take the lock. Rows are safe while (how far a deleting clock runs ahead of a counting one) +
+# (how long a counting submission waited before it read its clock, which is zero after the lock)
+# stays under this margin.
+SIGNUP_CARD_PURGE_MARGIN = timedelta(hours=1)
 
 
 class SignupQueueFullError(Exception):
@@ -271,31 +286,81 @@ def count_recent_signup_requests(
     session: Session,
     *,
     since: datetime,
-    client_reference_hash: str | None = None,
-    health_card_hash: str | None = None,
+    client_reference_hash: str,
 ) -> int:
-    """Stored requests since `since` from one client, or for one card, from the audit trail.
+    """Stored requests since `since` from one client, from the audit trail.
 
     Only stored requests count. A refused one is audited too, but counting it would let a flood
-    keep a patient locked out indefinitely.
+    keep a patient locked out indefinitely. The per-card count is `count_recent_card_attempts`.
     """
-    if (client_reference_hash is None) == (health_card_hash is None):
-        raise ValueError("pass exactly one of client_reference_hash or health_card_hash")
-    statement = select(func.count(PatientPortalAuditEvent.id)).where(
-        PatientPortalAuditEvent.event_type == AUDIT_EVENT_SIGNUP_REQUEST,
-        PatientPortalAuditEvent.outcome == AUDIT_OUTCOME_SUCCESS,
-        PatientPortalAuditEvent.created_at >= since,
+    return int(
+        session.scalar(
+            select(func.count(PatientPortalAuditEvent.id)).where(
+                PatientPortalAuditEvent.event_type == AUDIT_EVENT_SIGNUP_REQUEST,
+                PatientPortalAuditEvent.outcome == AUDIT_OUTCOME_SUCCESS,
+                PatientPortalAuditEvent.created_at >= since,
+                PatientPortalAuditEvent.client_reference_hash == client_reference_hash,
+            )
+        )
+        or 0
     )
-    if client_reference_hash is not None:
-        statement = statement.where(
-            PatientPortalAuditEvent.client_reference_hash == client_reference_hash
+
+
+def count_recent_card_attempts(
+    session: Session,
+    *,
+    clinic_id: str,
+    health_card_hash: str,
+    since: datetime,
+) -> int:
+    """Stored requests since `since` for one card, from the per-card counter.
+
+    As with the client count, only stored requests are counted: a refused one adds no row.
+    """
+    return int(
+        session.scalar(
+            select(func.count(PatientPortalSignupCardAttempt.id)).where(
+                PatientPortalSignupCardAttempt.clinic_id == clinic_id,
+                PatientPortalSignupCardAttempt.health_card_hash == health_card_hash,
+                PatientPortalSignupCardAttempt.created_at >= since,
+            )
         )
-    else:
-        statement = statement.where(
-            PatientPortalAuditEvent.resource_type == SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
-            PatientPortalAuditEvent.resource_id == health_card_hash,
+        or 0
+    )
+
+
+def purge_signup_card_attempts(
+    session: Session,
+    *,
+    before: datetime,
+    batch_size: int = SIGNUP_PURGE_BATCH_SIZE,
+    dry_run: bool = False,
+) -> int:
+    """Delete up to `batch_size` counter rows created before `before`; return how many.
+
+    Callers pass the start of a per-card window less SIGNUP_CARD_PURGE_MARGIN: an older row can no
+    longer count, wherever its counting clock stands, so it goes.
+    """
+    outside_window = PatientPortalSignupCardAttempt.created_at < before
+    attempt_ids = list(
+        session.scalars(
+            select(PatientPortalSignupCardAttempt.id)
+            .where(outside_window)
+            # The order of ix_pp_signup_card_attempts_created, so the batch is read from that index
+            # and nothing is scanned when no row has expired (this runs under the admission lock).
+            .order_by(PatientPortalSignupCardAttempt.created_at, PatientPortalSignupCardAttempt.id)
+            .limit(batch_size)
         )
-    return int(session.scalar(statement) or 0)
+    )
+    if dry_run or not attempt_ids:
+        return len(attempt_ids)
+    result = session.execute(
+        delete(PatientPortalSignupCardAttempt).where(
+            PatientPortalSignupCardAttempt.id.in_(attempt_ids),
+            outside_window,
+        )
+    )
+    return int(result.rowcount or 0)
 
 
 def purge_expired_signup_requests(
@@ -368,13 +433,18 @@ def submit_signup_request(  # NOSONAR
 
     The work does not depend on who the details belong to: nothing is looked up, and both counts
     are always taken. A request over either limit is refused before anything is stored, and is
-    audited with its keyed hashes only. Raises SignupQueueFullError when the backlog is full; the
-    caller rolls back so the advisory lock is released at once.
+    audited with the client's keyed hash only. A stored one adds a per-card counter row and is
+    audited by its request id; no audit row carries the card's hash. Raises SignupQueueFullError
+    when the backlog is full; the caller rolls back so the advisory lock is released at once.
     """
-    current_time = now or utc_now()
     if session.get_bind().dialect.name == "postgresql":
         session.execute(select(func.pg_advisory_xact_lock(SIGNUP_ADMISSION_LOCK_ID)))
+    # The clock is read only once the lock is held: a submission that waited behind another never
+    # counts from an earlier time than the one before it purged from.
+    current_time = now or utc_now()
+    health_card_since = current_time - policy.health_card_window
     purge_expired_signup_requests(session, now=current_time)
+    purge_signup_card_attempts(session, before=health_card_since - SIGNUP_CARD_PURGE_MARGIN)
     backlog = session.scalar(
         select(func.count(PatientPortalSignupRequest.id)).where(
             pending_signup_request_predicate(current_time)
@@ -388,10 +458,11 @@ def submit_signup_request(  # NOSONAR
         since=current_time - policy.client_window,
         client_reference_hash=client_reference_hash,
     )
-    health_card_count = count_recent_signup_requests(
+    health_card_count = count_recent_card_attempts(
         session,
-        since=current_time - policy.health_card_window,
+        clinic_id=clinic_id,
         health_card_hash=health_card_hash,
+        since=health_card_since,
     )
     refusal_reason = None
     if client_count >= policy.max_requests_per_client:
@@ -406,8 +477,6 @@ def submit_signup_request(  # NOSONAR
             actor_type=AUDIT_ACTOR_TYPE_PATIENT,
             clinic_id=clinic_id,
             client_reference_hash=client_reference_hash,
-            resource_type=SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
-            resource_id=health_card_hash,
             reason=refusal_reason,
         )
         return SIGNUP_OUTCOME_RATE_LIMITED
@@ -418,15 +487,21 @@ def submit_signup_request(  # NOSONAR
         clinic_id=clinic_id,
         health_card_hash=health_card_hash,
     )
+    signup_request = PatientPortalSignupRequest(
+        clinic_id=clinic_id,
+        health_card_hash=health_card_hash,
+        encrypted_payload=ciphertext,
+        encryption_nonce=nonce,
+        encryption_key_id=encryption_key_id,
+        created_at=current_time,
+        expires_at=current_time + policy.request_ttl,
+    )
+    session.add(signup_request)
     session.add(
-        PatientPortalSignupRequest(
+        PatientPortalSignupCardAttempt(
             clinic_id=clinic_id,
             health_card_hash=health_card_hash,
-            encrypted_payload=ciphertext,
-            encryption_nonce=nonce,
-            encryption_key_id=encryption_key_id,
             created_at=current_time,
-            expires_at=current_time + policy.request_ttl,
         )
     )
     session.flush()
@@ -437,7 +512,7 @@ def submit_signup_request(  # NOSONAR
         actor_type=AUDIT_ACTOR_TYPE_PATIENT,
         clinic_id=clinic_id,
         client_reference_hash=client_reference_hash,
-        resource_type=SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
-        resource_id=health_card_hash,
+        resource_type=SIGNUP_REQUEST_RESOURCE_TYPE,
+        resource_id=str(signup_request.id),
     )
     return SIGNUP_OUTCOME_STORED

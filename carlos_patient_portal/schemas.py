@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from carlos_patient_portal.auth import normalize_phone_number
+from carlos_patient_portal.auth import normalize_submitted_phone_number
 from carlos_patient_portal.credentials import (
     MAX_PASSWORD_LENGTH,
     validate_username,
@@ -134,7 +134,7 @@ class ActivationRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_mfa_enrollment(self) -> "ActivationRequest":
-        normalized_phone = normalize_phone_number(self.phone_number)
+        normalized_phone = normalize_submitted_phone_number(self.phone_number)
         if self.mfa_delivery_method == "sms" and normalized_phone is None:
             raise ValueError("phone_number is required for SMS MFA")
         self.phone_number = normalized_phone

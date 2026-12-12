@@ -74,6 +74,8 @@ from carlos_patient_portal.models import (
     AUDIT_OUTCOME_RESUMED,
     AUDIT_OUTCOME_SUCCESS,
     AUDIT_OUTCOME_THROTTLED,
+    EMAIL_CHANGE_STATUS_PENDING,
+    EMAIL_CHANGE_STATUS_REVOKED,
     MAX_PHONE_NUMBER_LENGTH,
     MFA_CHALLENGE_STATUS_CANCELLED,
     MFA_CHALLENGE_STATUS_PENDING,
@@ -87,6 +89,7 @@ from carlos_patient_portal.models import (
     SESSION_REVOKED_REASON_LOGOUT,
     SESSION_REVOKED_REASON_PASSWORD_RESET,
     PatientPortalAccount,
+    PatientPortalEmailChangeRequest,
     PatientPortalMfaChallenge,
     PatientPortalPasswordResetToken,
     PatientPortalSession,
@@ -289,6 +292,16 @@ def normalize_phone_number(phone_number: str | None) -> str | None:
     if not 8 <= len(digits) <= 15:
         raise ValueError("phone_number must contain between 8 and 15 digits")
     return e164_number
+
+
+def normalize_submitted_phone_number(phone_number: str | None) -> str | None:
+    """Validate a new patient contact before dropping visual separators."""
+    number = phone_number.strip().removeprefix("+") if phone_number is not None else ""
+    if any(not (char in "0123456789().-" or char.isspace()) for char in number):
+        raise ValueError(
+            "phone_number must use ASCII digits, without extension or dialing instructions"
+        )
+    return normalize_phone_number(phone_number)
 
 
 def hash_mfa_code(secret: str, challenge_token: str, code: str) -> str:
@@ -515,6 +528,18 @@ def revoke_pending_password_reset_tokens(
         reset_token.status = PASSWORD_RESET_STATUS_REVOKED
 
 
+def revoke_pending_contact_change(session: Session, account_id: int) -> None:
+    """Require fresh authorization before a pending recovery destination can be applied."""
+    session.execute(
+        update(PatientPortalEmailChangeRequest)
+        .where(
+            PatientPortalEmailChangeRequest.account_id == account_id,
+            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
+        )
+        .values(status=EMAIL_CHANGE_STATUS_REVOKED)
+    )
+
+
 def lock_is_staff_initiated(account: PatientPortalAccount) -> bool:
     """Report whether a lock was applied by staff rather than by the failure-budget automation.
 
@@ -599,6 +624,7 @@ def lock_account(
             )
         cancel_pending_mfa_challenges(session, account.id, now=now)
         revoke_pending_password_reset_tokens(session, account.id)
+        revoke_pending_contact_change(session, account.id)
         record_audit_event(
             session,
             event_type=AUDIT_EVENT_ACCOUNT_LOCK,
@@ -991,12 +1017,16 @@ def get_mfa_challenge_for_token(
     session: Session,
     challenge_token: str,
     *,
+    clinic_id: str,
     challenge_token_secret: str,
 ) -> PatientPortalMfaChallenge | None:
     return session.scalar(
-        select(PatientPortalMfaChallenge).where(
+        select(PatientPortalMfaChallenge)
+        .join(PatientPortalAccount, PatientPortalAccount.id == PatientPortalMfaChallenge.account_id)
+        .where(
+            PatientPortalAccount.clinic_id == clinic_id,
             PatientPortalMfaChallenge.challenge_token_hash
-            == hash_auth_token(challenge_token_secret, "mfa_challenge", challenge_token)
+            == hash_auth_token(challenge_token_secret, "mfa_challenge", challenge_token),
         )
     )
 
@@ -1030,6 +1060,7 @@ def get_mfa_challenge_delivery_state(
     session: Session,
     challenge_token: str,
     *,
+    clinic_id: str,
     challenge_token_secret: str,
     preferred_delivery_method: str | None = None,
     allow_email: bool = True,
@@ -1037,6 +1068,7 @@ def get_mfa_challenge_delivery_state(
     challenge = get_mfa_challenge_for_token(
         session,
         challenge_token,
+        clinic_id=clinic_id,
         challenge_token_secret=challenge_token_secret,
     )
     if challenge is None or challenge.status != MFA_CHALLENGE_STATUS_PENDING:
@@ -1100,6 +1132,7 @@ def resume_pending_mfa_challenge(
     challenge = get_mfa_challenge_for_token(
         session,
         challenge_token,
+        clinic_id=account.clinic_id,
         challenge_token_secret=challenge_token_secret,
     )
     if (
@@ -1113,6 +1146,7 @@ def resume_pending_mfa_challenge(
     delivery = get_mfa_challenge_delivery_state(
         session,
         challenge_token,
+        clinic_id=account.clinic_id,
         challenge_token_secret=challenge_token_secret,
         preferred_delivery_method=delivery_method,
         allow_email=allow_email,
@@ -1125,6 +1159,7 @@ def resume_pending_mfa_challenge(
 def resend_mfa_challenge(
     session: Session,
     *,
+    clinic_id: str,
     challenge_token: str,
     delivery_method: str,
     policy: AuthPolicy,
@@ -1135,6 +1170,7 @@ def resend_mfa_challenge(
     challenge = get_mfa_challenge_for_token(
         session,
         challenge_token,
+        clinic_id=clinic_id,
         challenge_token_secret=challenge_token_secret,
     )
     if challenge is None:
@@ -1422,6 +1458,7 @@ def record_mfa_delivery_outcome(
 def verify_mfa_challenge(
     session: Session,
     *,
+    clinic_id: str,
     challenge_token: str,
     code: str,
     policy: AuthPolicy,
@@ -1433,6 +1470,7 @@ def verify_mfa_challenge(
     challenge = get_mfa_challenge_for_token(
         session,
         challenge_token,
+        clinic_id=clinic_id,
         challenge_token_secret=challenge_token_secret,
     )
     if challenge is None:
@@ -1817,6 +1855,7 @@ def complete_password_reset(
     account.updated_at = now
     reset_record.status = PASSWORD_RESET_STATUS_USED
     reset_record.used_at = now
+    revoke_pending_contact_change(session, account.id)
     revoke_account_sessions(
         session,
         account.id,
@@ -1840,6 +1879,7 @@ def complete_password_reset(
 def authenticate_session_token(
     session: Session,
     *,
+    clinic_id: str,
     session_token: str,
     session_token_secret: str,
     idle_timeout: timedelta,
@@ -1848,9 +1888,12 @@ def authenticate_session_token(
         raise ValueError("idle_timeout must be positive")
     now = utc_now()
     portal_session = session.scalar(
-        select(PatientPortalSession).where(
+        select(PatientPortalSession)
+        .join(PatientPortalAccount, PatientPortalAccount.id == PatientPortalSession.account_id)
+        .where(
+            PatientPortalAccount.clinic_id == clinic_id,
             PatientPortalSession.token_hash
-            == hash_auth_token(session_token_secret, "session", session_token)
+            == hash_auth_token(session_token_secret, "session", session_token),
         )
     )
     if (
@@ -1932,6 +1975,7 @@ def _as_utc(value: datetime) -> datetime:
 def keep_session_alive(
     session: Session,
     *,
+    clinic_id: str,
     session_token: str,
     session_token_secret: str,
     idle_timeout: timedelta,
@@ -1946,6 +1990,7 @@ def keep_session_alive(
     """
     authenticated = authenticate_session_token(
         session,
+        clinic_id=clinic_id,
         session_token=session_token,
         session_token_secret=session_token_secret,
         idle_timeout=idle_timeout,
@@ -1975,12 +2020,14 @@ def keep_session_alive(
 def logout_patient_session(
     session: Session,
     *,
+    clinic_id: str,
     session_token: str,
     session_token_secret: str,
     idle_timeout: timedelta,
 ) -> None:
     authenticated_session = authenticate_session_token(
         session,
+        clinic_id=clinic_id,
         session_token=session_token,
         session_token_secret=session_token_secret,
         idle_timeout=idle_timeout,
@@ -2041,6 +2088,8 @@ def unlock_patient_account(
         now=now,
     )
     cancel_pending_mfa_challenges(session, account.id, now=now)
+    revoke_pending_password_reset_tokens(session, account.id)
+    revoke_pending_contact_change(session, account.id)
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_ACCOUNT_UNLOCK,
@@ -2109,6 +2158,7 @@ def set_patient_account_access(
             )
             cancel_pending_mfa_challenges(session, account.id, now=now)
             revoke_pending_password_reset_tokens(session, account.id)
+            revoke_pending_contact_change(session, account.id)
 
     record_audit_event(
         session,

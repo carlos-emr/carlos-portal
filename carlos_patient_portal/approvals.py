@@ -369,24 +369,35 @@ def submit_code(
     session.flush()
 
 
-def erase_stale_codes(session: Session, clinic: str, now: int) -> None:
-    """Erase submitted codes whose request is no longer open (decided rows are erased already)."""
+def erase_stale_codes(
+    session: Session, clinic: str, now: int, *, limit: int | None = None, dry_run: bool = False
+) -> int:
+    """Clear spent code values, retaining the attempts and the clinic's feed sequence."""
     open_request = exists().where(
         ApprovalRequest.clinic_id == ApprovalCode.clinic_id,
         ApprovalRequest.request_id == ApprovalCode.request_id,
         ApprovalRequest.status == "challenge_ready",
         ApprovalRequest.expires_at > now,
     )
-    session.execute(
+    stale = (
+        ApprovalCode.clinic_id == clinic,
+        ApprovalCode.code_r.is_not(None),
+        ~open_request,
+    )
+    candidates = select(ApprovalCode.code_sequence).where(*stale)
+    if limit is not None:
+        candidates = candidates.order_by(ApprovalCode.code_sequence).limit(limit)
+    if dry_run:
+        return session.scalar(select(func.count()).select_from(candidates.subquery())) or 0
+    if limit is not None:
+        stale += (ApprovalCode.code_sequence.in_(candidates),)
+    result = session.execute(
         update(ApprovalCode)
-        .where(
-            ApprovalCode.clinic_id == clinic,
-            ApprovalCode.code_r.is_not(None),
-            ~open_request,
-        )
+        .where(*stale)
         .values(code_r=None)
         .execution_options(synchronize_session=False)
     )
+    return result.rowcount
 
 
 def consume_code(session: Session, clinic: str, request_id: str, attempt: int, now: int) -> None:

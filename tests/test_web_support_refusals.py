@@ -219,6 +219,7 @@ def test_logging_out_without_a_session_token_does_nothing() -> None:
 
     ws.logout_browser_session_cookie_token(
         None,  # type: ignore[arg-type]
+        clinic_id="default",
         session_token=None,
         session_token_secret=SECRET,
         idle_timeout=timedelta(minutes=5),

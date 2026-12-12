@@ -2,6 +2,12 @@
 #
 # Description:
 # Runs the Python and browser checks for the CARLOS patient portal.
+#
+# Two jobs run side by side: `patient-portal` (Python 3.11 and 3.12: audits, Ruff, the test suite
+# with coverage, compile, SQLite migrations) and `patient-portal-integration` (Python 3.12 only:
+# PostgreSQL migrations and security tests, FHIR validation, Playwright, the wheel, the runtime lock
+# and the production container smoke test). The matrix job keeps its name, so its two checks are
+# reported exactly as before.
 
 name: Check Patient Portal
 
@@ -10,16 +16,8 @@ env:
   FHIR_VALIDATOR_VERSION: 6.9.12
 
 on:
+  # Every pull request, whatever its base: a pull request stacked on another branch is checked too.
   pull_request:
-    branches:
-      - main
-      - feat/mycarlos-linking-schema
-      - feat/mycarlos-internal-routes
-      - feat/mycarlos-device-identity
-      - feat/mycarlos-link-route
-      - ci/agent3-portal48-postgresql-20261023
-      - feat/agent3-portal-mycarlos-ui-20261023
-      - feat/agent3-portal-mycarlos-qr-20261023
   push:
     branches:
       - main
@@ -27,15 +25,67 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the run in progress; the final head of a pull request
+# always gets a complete run. Pushes to main each get their own group and are never cancelled.
+concurrency:
+  group: check-patient-portal-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   patient-portal:
     # Pinned: Playwright 1.60 cannot install Chromium on Ubuntu 26.04, which ubuntu-latest
     # now gives. Return to ubuntu-latest once Playwright supports Ubuntu 26.04.
     runs-on: ubuntu-24.04
+    # The test suite takes about 45 min on 3.11 and up to about 65 min on 3.12.
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Install dependencies
+        run: python -m pip install --require-hashes -r requirements.lock
+
+      - name: Audit dependencies
+        run: |
+          python -m pip_audit --strict --require-hashes --progress-spinner off -r requirements-runtime.lock
+          python -m pip_audit --strict --require-hashes --progress-spinner off -r requirements.lock
+
+      - name: Run Ruff
+        run: python -m ruff check .
+
+      - name: Run tests
+        run: >-
+          python -m pytest
+          --cov=carlos_patient_portal
+          --cov-report=term-missing
+          --cov-report=xml:coverage.xml
+
+      - name: Compile Python files
+        run: python -m compileall carlos_patient_portal tests
+
+      - name: Run migrations
+        env:
+          PATIENT_PORTAL_ENVIRONMENT: development
+          PATIENT_PORTAL_DATABASE_URL: "sqlite+pysqlite:///:memory:"
+        run: alembic -c alembic.ini upgrade head
+
+  patient-portal-integration:
+    # Pinned: Playwright 1.60 cannot install Chromium on Ubuntu 26.04, which ubuntu-latest
+    # now gives. Return to ubuntu-latest once Playwright supports Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    # About 15 min today, most of it the production stack smoke test.
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16.15-bookworm@sha256:bb3e1a57e5407e0a5280b4211980a5e537f4abd234a87014ac979849a78dd825
@@ -55,22 +105,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements.lock
 
       - name: Set up Node.js
-        if: matrix.python-version == '3.12'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
 
       - name: Set up Java 21
-        if: matrix.python-version == '3.12'
-        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5.6.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: "temurin"
           java-version: "21"
@@ -79,7 +127,6 @@ jobs:
         run: python -m pip install --require-hashes -r requirements.lock
 
       - name: Install browser test dependencies
-        if: matrix.python-version == '3.12'
         run: |
           npm ci
           # Playwright downloads its own pinned Chromium. Avoid allowing the
@@ -89,30 +136,10 @@ jobs:
             | sudo xargs -0r rm -f
           npx playwright install --with-deps chromium
 
-      - name: Audit dependencies
-        run: |
-          python -m pip_audit --strict --require-hashes --progress-spinner off -r requirements-runtime.lock
-          python -m pip_audit --strict --require-hashes --progress-spinner off -r requirements.lock
-
       - name: Audit browser dependencies
-        if: matrix.python-version == '3.12'
         run: npm audit --audit-level=high
 
-      - name: Run Ruff
-        run: python -m ruff check .
-
-      - name: Run tests
-        run: >-
-          python -m pytest
-          --cov=carlos_patient_portal
-          --cov-report=term-missing
-          --cov-report=xml:coverage.xml
-
-      - name: Compile Python files
-        run: python -m compileall carlos_patient_portal tests
-
       - name: Cache FHIR validator CLI
-        if: matrix.python-version == '3.12'
         id: cache-fhir-validator
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -120,7 +147,7 @@ jobs:
           key: fhir-validator-${{ env.FHIR_VALIDATOR_VERSION }}-${{ env.FHIR_VALIDATOR_SHA256 }}
 
       - name: Download FHIR validator CLI
-        if: matrix.python-version == '3.12' && steps.cache-fhir-validator.outputs.cache-hit != 'true'
+        if: steps.cache-fhir-validator.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/fhir-validator"
           curl -fsSL --retry 3 --proto '=https' --tlsv1.2 \
@@ -128,7 +155,6 @@ jobs:
             "https://github.com/hapifhir/org.hl7.fhir.core/releases/download/${FHIR_VALIDATOR_VERSION}/validator_cli.jar"
 
       - name: Verify FHIR validator CLI checksum
-        if: matrix.python-version == '3.12'
         run: |
           printf '%s  %s\n' \
             "$FHIR_VALIDATOR_SHA256" \
@@ -136,14 +162,12 @@ jobs:
           sha256sum -c "$RUNNER_TEMP/fhir-validator/validator.sha256"
 
       - name: Cache FHIR package cache
-        if: matrix.python-version == '3.12'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.fhir/packages
           key: fhir-package-cache-r4-4.0.1-validator-${{ env.FHIR_VALIDATOR_VERSION }}
 
       - name: Validate FHIR examples
-        if: matrix.python-version == '3.12'
         run: |
           python tests/fhir_examples.py "$RUNNER_TEMP/fhir-examples"
           java -jar "$RUNNER_TEMP/fhir-validator/validator_cli.jar" \
@@ -153,14 +177,7 @@ jobs:
             -level errors \
             -output-style compact
 
-      - name: Run migrations
-        env:
-          PATIENT_PORTAL_ENVIRONMENT: development
-          PATIENT_PORTAL_DATABASE_URL: "sqlite+pysqlite:///:memory:"
-        run: alembic -c alembic.ini upgrade head
-
       - name: Run PostgreSQL migrations
-        if: matrix.python-version == '3.12'
         env:
           PATIENT_PORTAL_ENVIRONMENT: development
           PATIENT_PORTAL_DATABASE_URL: "postgresql+psycopg://carlos_portal:carlos_portal@127.0.0.1:5432/carlos_portal"
@@ -170,7 +187,6 @@ jobs:
           alembic -c alembic.ini upgrade head
 
       - name: Run PostgreSQL security integration tests
-        if: matrix.python-version == '3.12'
         env:
           PORTAL_TEST_POSTGRES_URL: "postgresql+psycopg://carlos_portal:carlos_portal@127.0.0.1:5432/carlos_portal"
         run: >-
@@ -185,7 +201,6 @@ jobs:
           tests/test_mycarlos_waiting_postgresql.py
 
       - name: Run patient portal Playwright browser checks
-        if: matrix.python-version == '3.12'
         env:
           PATIENT_PORTAL_ENVIRONMENT: development
           PATIENT_PORTAL_DATABASE_URL: "sqlite+pysqlite:////tmp/patient-portal-browser.db"
@@ -196,7 +211,6 @@ jobs:
           PYTHONPATH: "."
           PORTAL_BASE_URL: "http://127.0.0.1:8090"
           PORTAL_BROWSER_FIXTURE_FILE: "/tmp/patient-portal-browser-fixtures.json"
-          PORTAL_USE_DEVELOPMENT_MFA_CODE: "true"
           PORTAL_SCREENSHOT_DIR: "/tmp/patient-portal-playwright"
         run: |
           npm run test:patient-portal-mail-capture
@@ -217,8 +231,8 @@ jobs:
           npm run test:patient-portal-playwright
 
       - name: Upload Playwright diagnostics
-        if: failure() && matrix.python-version == '3.12'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: patient-portal-playwright
           path: |
@@ -226,11 +240,9 @@ jobs:
             /tmp/patient-portal-uvicorn.log
 
       - name: Build wheel
-        if: matrix.python-version == '3.12'
         run: python -m build --wheel --no-isolation
 
       - name: Validate runtime lock
-        if: matrix.python-version == '3.12'
         run: |
           python -m venv "$RUNNER_TEMP/patient-portal-runtime"
           . "$RUNNER_TEMP/patient-portal-runtime/bin/activate"
@@ -239,7 +251,6 @@ jobs:
           python -m pip check
 
       - name: Build production container
-        if: matrix.python-version == '3.12'
         run: |
           docker build \
             --build-arg "OCI_REVISION=$GITHUB_SHA" \
@@ -250,7 +261,6 @@ jobs:
             -c 'import carlos_patient_portal; print(carlos_patient_portal.__file__)'
 
       - name: Run production stack smoke test
-        if: matrix.python-version == '3.12'
         env:
           PORTAL_IMAGE: carlos-patient-portal:${{ github.sha }}
         run: tests/production_stack_smoke.sh

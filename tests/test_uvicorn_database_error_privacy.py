@@ -40,6 +40,14 @@ class MemoryTransport(asyncio.Transport):
 def test_database_error_details_stay_out_of_uvicorn_logs_after_safe_application_response(
     fault, expected_status, exception_type, caplog: pytest.LogCaptureFixture
 ) -> None:
+    check_server_error(fault, expected_status, exception_type, caplog)
+
+
+def test_unexpected_portal_error_and_cause_are_redacted_in_server_log(caplog):
+    check_server_error("unexpected", 500, RuntimeError, caplog)
+
+
+def check_server_error(fault, expected_status, exception_type, caplog):
     app = migrated_development_app(
         email_sender=RecordingPortalEmailSender(),
         sms_sender=RecordingPortalSmsSender(),
@@ -48,6 +56,7 @@ def test_database_error_details_stay_out_of_uvicorn_logs_after_safe_application_
     )
     engine = app.state.database_engine
     marker = "FAKE-private-database-binding-9e1f"
+    cause_marker = "FAKE-private-cause"
     failures = []
     path = "/FAKE/database-error"
     with engine.begin() as connection:
@@ -59,6 +68,11 @@ def test_database_error_details_stay_out_of_uvicorn_logs_after_safe_application_
     @app.get(path, include_in_schema=False)
     def private_fixture_fault():
         try:
+            if fault == "unexpected":
+                try:
+                    raise ValueError(cause_marker)
+                except ValueError as cause:
+                    raise RuntimeError(marker) from cause
             with app.state.session_factory() as session, session.begin():
                 statement = (
                     "INSERT INTO fake_log_source (value) VALUES (:value)"
@@ -66,10 +80,10 @@ def test_database_error_details_stay_out_of_uvicorn_logs_after_safe_application_
                     else "SELECT value FROM fake_missing_source WHERE value = :value"
                 )
                 session.execute(text(statement), {"value": marker})
-        except SQLAlchemyError as exc:
+        except (SQLAlchemyError, RuntimeError) as exc:
             assert isinstance(exc, exception_type)
             assert marker in str(exc)
-            failures.append(type(exc).__name__)
+            failures.append(exc)
             raise
 
     async def request_over_memory():
@@ -128,18 +142,18 @@ def test_database_error_details_stay_out_of_uvicorn_logs_after_safe_application_
     caplog.set_level(logging.WARNING)
     try:
         response_status, response_headers, body = asyncio.run(request_over_memory())
-        assert failures == [exception_type.__name__]
+        assert len(failures) == 1 and isinstance(failures[0], exception_type)
         assert response_status == expected_status
         assert response_headers[b"content-type"].startswith(b"application/json")
         assert json.loads(body) == {
             "detail": "the request could not be completed"
-            if fault == "integrity"
+            if expected_status == 500
             else SERVICE_UNAVAILABLE_DETAIL
         }
         assert marker not in body.decode()
         if fault == "operational":
             assert response_headers[b"retry-after"] == b"1"
-        failure_signal = "unhandled_exception" if fault == "integrity" else "database"
+        failure_signal = "unhandled_exception" if expected_status == 500 else "database"
         assert app.state.operational_metrics.snapshot()["failures"][failure_signal] == 1
         app_logs = [
             record for record in caplog.records if record.name == "carlos_patient_portal.main"
@@ -147,5 +161,22 @@ def test_database_error_details_stay_out_of_uvicorn_logs_after_safe_application_
         assert any(exception_type.__name__ in record.getMessage() for record in app_logs)
         assert all(record.exc_info is None for record in app_logs)
         assert marker not in caplog.text
+        if fault == "unexpected":
+            server_logs = [r for r in caplog.records if r.name == "uvicorn.error"]
+            assert len(server_logs) == 1
+            assert "RuntimeError" in server_logs[0].getMessage()
+            assert server_logs[0].exc_info is None
+            assert server_logs[0].exc_text is None
+            assert cause_marker not in caplog.text
+            assert cause_marker not in body.decode()
+
+            assert str(failures[0]) == marker
+            assert str(failures[0].__cause__) == cause_marker
+            # Other applications and cancellations retain Uvicorn's ordinary diagnostics.
+            for other in (RuntimeError("unrelated synthetic fault"), asyncio.CancelledError()):
+                logging.getLogger("uvicorn.error").error(
+                    "Exception in ASGI application\n", exc_info=other
+                )
+                assert caplog.records[-1].exc_info[1] is other
     finally:
         engine.dispose()

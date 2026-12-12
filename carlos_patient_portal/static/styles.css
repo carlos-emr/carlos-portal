@@ -1490,13 +1490,11 @@ a.module-tile:focus-visible {
     overflow-wrap: anywhere;
   }
 
-  .segmented-control-three {
+  /* The Appearance choices stack one per row, so a long translated label ("Systemowy",
+     "Contraste élevé") keeps its whole width. The 1px gap of .segmented-control-four already
+     draws the line between rows. */
+  .segmented-control-four {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .segmented-control-three .segmented-option + .segmented-option {
-    border-left: 0;
-    border-top: 1px solid var(--border-control);
   }
 }
 

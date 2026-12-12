@@ -1,7 +1,7 @@
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, timedelta
 from threading import Barrier, Event, Lock
 from uuid import uuid4
@@ -59,6 +59,7 @@ from carlos_patient_portal.invites import (
     PendingInviteExistsError,
     activate_prepared_invite,
     create_invite,
+    get_invite,
     prepare_create_invite,
     prepare_resend_invite,
 )
@@ -72,6 +73,7 @@ from carlos_patient_portal.models import (
     OUTBOX_STATUS_DELIVERED,
     OUTBOX_STATUS_PENDING,
     PatientPortalAccount,
+    PatientPortalAuditEvent,
     PatientPortalBookingChoice,
     PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
@@ -80,6 +82,7 @@ from carlos_patient_portal.models import (
     PatientPortalInvite,
     PatientPortalOutboundDelivery,
     PatientPortalSession,
+    PatientPortalSignupCardAttempt,
     PatientPortalSignupRequest,
     PatientPortalStaffAssertionUse,
     utc_now,
@@ -1345,6 +1348,28 @@ def expired_postgres_invite():
         engine.dispose()
 
 
+def test_scoped_invite_lookup_locks_only_the_owning_clinics_row(expired_postgres_invite) -> None:
+    engine, invite_id, _ = expired_postgres_invite
+    available = (
+        select(PatientPortalInvite.id)
+        .where(PatientPortalInvite.id == invite_id)
+        .with_for_update(skip_locked=True)
+    )
+    with Session(engine) as lookup, lookup.begin():
+        with pytest.raises(InviteNotFoundError):
+            get_invite(lookup, invite_id, clinic_id="other-clinic", lock=True)
+        # The owner can still acquire the row lock while the refused lookup is open.
+        with Session(engine) as observer:
+            assert observer.scalar(available) == invite_id
+
+        assert get_invite(lookup, invite_id, clinic_id="postgres-clinic", lock=True).id == invite_id
+        with Session(engine) as observer:
+            assert observer.scalar(available) is None
+
+    with Session(engine) as observer:
+        assert observer.scalar(available) == invite_id
+
+
 def prepare_cleanup_race_resend(session, original_id):
     return prepare_resend_invite(
         session,
@@ -1848,6 +1873,109 @@ def test_postgresql_simultaneous_identical_results_record_once_and_notify_once()
         engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "order", ["disable_before_pick", "disable_before_decline", "pick_before_disable"]
+)
+def test_postgresql_booking_decision_and_account_disable_serialize(order) -> None:
+    """Observe the actual prompt lock wait and verify the final offer in both lock orders."""
+    from tests.test_mycarlos_mailbox_postgresql import observe_block
+
+    assert POSTGRES_URL is not None
+    clean_postgresql_database()
+    account_id = insert_postgres_account(username="booking.decision", demographic_no=1234)
+    engine = create_portal_engine(POSTGRES_URL)
+    worker_pid: Future[int] = Future()
+    patient_first = order == "pick_before_disable"
+
+    def disable(session):
+        set_patient_account_access(
+            session, account_id, "Synthetic Staff", enabled=False, clinic_id="postgres-clinic"
+        )
+        cancel_pending_choices_for_account(
+            session, account_id, actor="Synthetic Staff", actor_id=None
+        )
+
+    def waiting_writer():
+        with Session(engine) as session, session.begin():
+            session.execute(text("SET LOCAL statement_timeout = '15s'"))
+            worker_pid.set_result(session.scalar(text("SELECT pg_backend_pid()")))
+            if patient_first:
+                disable(session)
+                return
+            # The disable has not committed, so this is the active account the patient
+            # authenticated with. The decision must read current status after its lock wait.
+            account = session.get(PatientPortalAccount, account_id)
+            assert account.status == ACCOUNT_STATUS_ACTIVE
+            with pytest.raises(booking_choices.BookingAccountInactiveError):
+                if order == "disable_before_decline":
+                    decline_offered_slots(session, prompt_id, account=account)
+                else:
+                    choose_offered_slot(session, prompt_id, slot_ids[0], account=account)
+
+    try:
+        prompt_id, slot_ids = create_postgres_offer(engine, operation_id="decision-disable")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with Session(engine) as holder, holder.begin():
+                holder.execute(text("SET LOCAL statement_timeout = '15s'"))
+                holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+                if patient_first:
+                    # Hold the same prompt row as the patient decision. Staff must have
+                    # reached this prompt holding the account before the patient continues.
+                    holder.scalar(
+                        select(PatientPortalBookingPrompt.id)
+                        .where(PatientPortalBookingPrompt.id == prompt_id)
+                        .with_for_update()
+                    )
+                else:
+                    disable(holder)
+                worker = pool.submit(waiting_writer)
+                observe_block(engine, holder_pid, worker_pid.result(timeout=5), worker)
+                if patient_first:
+                    account = holder.get(PatientPortalAccount, account_id)
+                    choose_offered_slot(holder, prompt_id, slot_ids[0], account=account)
+            worker.result(timeout=15)
+
+        with Session(engine) as session:
+            assert session.get(PatientPortalAccount, account_id).status == "disabled"
+            prompt = session.get(PatientPortalBookingPrompt, prompt_id)
+            assert (
+                list(
+                    session.scalars(
+                        select(PatientPortalBookingOfferedSlot.id)
+                        .where(PatientPortalBookingOfferedSlot.prompt_id == prompt_id)
+                        .order_by(PatientPortalBookingOfferedSlot.position)
+                    )
+                )
+                == slot_ids
+            )
+            choices = list(
+                session.scalars(
+                    select(PatientPortalBookingChoice).where(
+                        PatientPortalBookingChoice.prompt_id == prompt_id
+                    )
+                )
+            )
+            if patient_first:
+                assert prompt.status == "read"
+                (choice,) = choices
+                assert choice.state == "withdrawn"
+                assert all(
+                    value is None
+                    for value in (
+                        choice.slot_id,
+                        choice.starts_at,
+                        choice.duration_minutes,
+                        choice.visit_mode,
+                        choice.location_code,
+                    )
+                )
+            else:
+                assert prompt.status == "sent"
+                assert not choices
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize("action", ["choose_expired_prompt", "choose_started_slot", "decline"])
 def test_postgresql_choice_rechecks_time_after_waiting_for_prompt_lock(monkeypatch, action) -> None:
     assert POSTGRES_URL is not None
@@ -2083,8 +2211,29 @@ def test_postgresql_self_signup_limits_hold_across_workers() -> None:
         assert one_client == ["rate_limited"] * 3 + ["stored"] * 5
         assert stored == 8
         assert backlog == ["queue_full"] * 2 + ["stored"] * 10
+        one_card_hash = hash_signup_health_card(audit_secret, "9876543210")
         with Session(engine) as session:
             assert session.scalar(select(func.count(PatientPortalSignupRequest.id))) == 18
+            # The per-card counter took exactly the three stored requests of the raced card, and
+            # one row per stored request in all.
+            assert (
+                session.scalar(
+                    select(func.count(PatientPortalSignupCardAttempt.id)).where(
+                        PatientPortalSignupCardAttempt.health_card_hash == one_card_hash
+                    )
+                )
+                == 3
+            )
+            assert session.scalar(select(func.count(PatientPortalSignupCardAttempt.id))) == 18
+            # No audit row carries a card's hash.
+            assert (
+                session.scalar(
+                    select(func.count(PatientPortalAuditEvent.id)).where(
+                        PatientPortalAuditEvent.resource_id == one_card_hash
+                    )
+                )
+                == 0
+            )
     finally:
         engine.dispose()
 

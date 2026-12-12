@@ -81,7 +81,7 @@ from carlos_patient_portal.models import (
     utc_now,
 )
 from carlos_patient_portal.self_signup import (
-    SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
+    SIGNUP_REQUEST_RESOURCE_TYPE,
     SignupRequestDetails,
     SignupRequestKeyUnavailableError,
     SignupRequestPayloadError,
@@ -98,14 +98,18 @@ LEASE_TOKEN_BYTES = 32
 
 
 class SignupResultRefusal(Exception):
-    """A result the portal refuses. `reason` and `health_card_hash` are for the audit trail only:
-    the caller is told one fixed text per class, never which reason or whose request."""
+    """A result the portal refuses. `reason` and `request_id` are for the audit trail only:
+    the caller is told one fixed text per class, never which reason or whose request.
+
+    `request_id` is the id of a request the portal found, never an id the caller sent that names
+    none. The audit row links to the request by it and holds no health card hash.
+    """
 
     reason = "refused"
 
-    def __init__(self, health_card_hash: str | None = None) -> None:
+    def __init__(self, request_id: int | None = None) -> None:
         super().__init__()
-        self.health_card_hash = health_card_hash
+        self.request_id = request_id
 
 
 class SignupRequestNotFoundError(SignupResultRefusal):
@@ -177,8 +181,8 @@ class SignupInviteRefusedError(SignupResultRefusal):
     audits every one: a refusal that was only raised would be rolled back and leave no row.
     """
 
-    def __init__(self, health_card_hash: str | None, reason: str) -> None:
-        super().__init__(health_card_hash)
+    def __init__(self, request_id: int | None, reason: str) -> None:
+        super().__init__(request_id)
         self.reason = reason
 
 
@@ -255,7 +259,7 @@ def _audited_invite_call(
         SupersededInviteError,
     ) as exc:
         reason = _invite_refusal_reason(exc) or INVITE_REFUSAL_CONFLICT
-        raise SignupInviteRefusedError(signup_request.health_card_hash, reason) from exc
+        raise SignupInviteRefusedError(signup_request.id, reason) from exc
 
 
 class SignupInviteUnavailableError(Exception):
@@ -400,8 +404,8 @@ def claim_signup_requests(  # NOSONAR
                 actor=actor,
                 actor_id=actor_id,
                 clinic_id=clinic_id,
-                resource_type=SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
-                resource_id=signup_request.health_card_hash,
+                resource_type=SIGNUP_REQUEST_RESOURCE_TYPE,
+                resource_id=str(signup_request.id),
                 reason=SIGNUP_CLAIM_REASON_UNREADABLE,
                 assertion_key_id=assertion_key_id,
                 assertion_id=assertion_id,
@@ -419,8 +423,8 @@ def claim_signup_requests(  # NOSONAR
             actor=actor,
             actor_id=actor_id,
             clinic_id=clinic_id,
-            resource_type=SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
-            resource_id=signup_request.health_card_hash,
+            resource_type=SIGNUP_REQUEST_RESOURCE_TYPE,
+            resource_id=str(signup_request.id),
             assertion_key_id=assertion_key_id,
             assertion_id=assertion_id,
         )
@@ -470,14 +474,14 @@ def _lock_request(
     if signup_request is None:
         raise SignupRequestNotFoundError()
     if stored_hash is None or not token_matches:
-        raise SignupLeaseTokenMismatchError(signup_request.health_card_hash)
+        raise SignupLeaseTokenMismatchError(signup_request.id)
     return signup_request
 
 
 def _require_running_lease(signup_request: PatientPortalSignupRequest, now: datetime) -> None:
     lease_expires_at = signup_request.lease_expires_at
     if lease_expires_at is None or _as_utc(lease_expires_at) <= now:
-        raise SignupLeaseExpiredError(signup_request.health_card_hash)
+        raise SignupLeaseExpiredError(signup_request.id)
 
 
 def _invite_is_live(invite: PatientPortalInvite, now: datetime) -> bool:
@@ -508,7 +512,7 @@ def _require_invite_for_request(
     One refusal for every reason (no such invite, another clinic's, not live, older than the
     request, other details, details that cannot be read), so the answer says nothing about which.
     """
-    refusal_hash = signup_request.health_card_hash
+    refusal_request = signup_request.id
     invite = session.scalar(
         select(PatientPortalInvite).where(
             PatientPortalInvite.id == invite_id,
@@ -522,7 +526,7 @@ def _require_invite_for_request(
             or not _invite_is_live(invite, now)
             or _as_utc(invite.created_at) < _as_utc(signup_request.created_at)
         ):
-            raise SignupResultInvalidError(refusal_hash)
+            raise SignupResultInvalidError(refusal_request)
         details = decrypt_signup_request(signup_request, encryption_keys=encryption_keys)
         proof = IdentityProof(
             email=details.email,
@@ -530,7 +534,7 @@ def _require_invite_for_request(
             health_card_number=details.health_card_number,
         )
     except (SignupRequestKeyUnavailableError, SignupRequestPayloadError) as exc:
-        raise SignupDetailsUnreadableError(refusal_hash) from exc
+        raise SignupDetailsUnreadableError(refusal_request) from exc
     if not verify_identity_proof(
         proof,
         identity_proof_secret,
@@ -539,7 +543,7 @@ def _require_invite_for_request(
         date_of_birth_hash=invite.proof_date_of_birth_hash,
         health_card_hash=invite.proof_health_card_hash,
     ):
-        raise SignupResultInvalidError(refusal_hash)
+        raise SignupResultInvalidError(refusal_request)
 
 
 def _wipe_proof_of_accepted_invite(
@@ -616,11 +620,11 @@ def record_signup_result(  # NOSONAR
                 invite_id=invite_id,
                 recorded=False,
             )
-        raise SignupResultConflictError(signup_request.health_card_hash)
+        raise SignupResultConflictError(signup_request.id)
 
     lease_expires_at = signup_request.lease_expires_at
     if lease_expires_at is None or _as_utc(lease_expires_at) <= current_time:
-        raise SignupLeaseExpiredError(signup_request.health_card_hash)
+        raise SignupLeaseExpiredError(signup_request.id)
 
     if result == SIGNUP_RESULT_MATCHED:
         _require_invite_for_request(
@@ -649,8 +653,8 @@ def record_signup_result(  # NOSONAR
         actor_id=actor_id,
         clinic_id=clinic_id,
         invite_id=invite_id,
-        resource_type=SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
-        resource_id=signup_request.health_card_hash,
+        resource_type=SIGNUP_REQUEST_RESOURCE_TYPE,
+        resource_id=str(signup_request.id),
         reason=result,
         assertion_key_id=assertion_key_id,
         assertion_id=assertion_id,
@@ -698,7 +702,7 @@ def prepare_signup_invite(  # NOSONAR
         session, request_id, clinic_id=clinic_id, lease_token=lease_token
     )
     if signup_request.result is not None:
-        raise SignupRequestClosedError(signup_request.health_card_hash)
+        raise SignupRequestClosedError(signup_request.id)
     _require_running_lease(signup_request, current_time)
     if signup_request.prepared_invite_id is not None:
         prepared = session.get(PatientPortalInvite, signup_request.prepared_invite_id)
@@ -707,7 +711,7 @@ def prepare_signup_invite(  # NOSONAR
             or prepared.status != INVITE_STATUS_PREPARED
             or prepared.delivery_operation_id != delivery_operation_id
         ):
-            raise SignupInviteConflictError(signup_request.health_card_hash)
+            raise SignupInviteConflictError(signup_request.id)
     # An operation id that already names an invite belonging to ANOTHER request is a conflict,
     # decided before anything is written: the invite layer would otherwise answer a repeat for the
     # same patient and details with that other request's prepared invite and token, and assigning it
@@ -726,7 +730,7 @@ def prepare_signup_invite(  # NOSONAR
         )
     )
     if operation_owner is not None:
-        raise SignupInviteConflictError(signup_request.health_card_hash)
+        raise SignupInviteConflictError(signup_request.id)
     try:
         details = decrypt_signup_request(signup_request, encryption_keys=encryption_keys)
     except (SignupRequestKeyUnavailableError, SignupRequestPayloadError) as exc:
@@ -780,10 +784,10 @@ def commit_signup_invite(  # NOSONAR
         session, request_id, clinic_id=clinic_id, lease_token=lease_token
     )
     if signup_request.result is not None:
-        raise SignupRequestClosedError(signup_request.health_card_hash)
+        raise SignupRequestClosedError(signup_request.id)
     _require_running_lease(signup_request, current_time)
     if signup_request.prepared_invite_id is None:
-        raise SignupInviteConflictError(signup_request.health_card_hash)
+        raise SignupInviteConflictError(signup_request.id)
     return activate_prepared_invite(
         session,
         signup_request.prepared_invite_id,
@@ -824,7 +828,7 @@ def _pending_invite_of_the_person(
         or original.proof_salt is None
         or not _carries_the_typed_details(original, details, identity_proof_secret)
     ):
-        raise SignupInviteConflictError(signup_request.health_card_hash)
+        raise SignupInviteConflictError(signup_request.id)
     return original
 
 
@@ -882,7 +886,7 @@ def prepare_signup_invite_resend(  # NOSONAR
         session, request_id, clinic_id=clinic_id, lease_token=lease_token
     )
     if signup_request.result is not None:
-        raise SignupRequestClosedError(signup_request.health_card_hash)
+        raise SignupRequestClosedError(signup_request.id)
     _require_running_lease(signup_request, current_time)
     try:
         details = decrypt_signup_request(signup_request, encryption_keys=encryption_keys)
@@ -951,7 +955,7 @@ def commit_signup_invite_resend(  # NOSONAR
         session, request_id, clinic_id=clinic_id, lease_token=lease_token
     )
     if signup_request.result is not None:
-        raise SignupRequestClosedError(signup_request.health_card_hash)
+        raise SignupRequestClosedError(signup_request.id)
     _require_running_lease(signup_request, current_time)
     replacement = session.scalar(
         select(PatientPortalInvite)
@@ -968,7 +972,7 @@ def commit_signup_invite_resend(  # NOSONAR
         or replacement.supersedes_invite_id is None
         or replacement.created_by_id != actor_id
     ):
-        raise SignupInviteConflictError(signup_request.health_card_hash)
+        raise SignupInviteConflictError(signup_request.id)
     try:
         details = decrypt_signup_request(signup_request, encryption_keys=encryption_keys)
     except (SignupRequestKeyUnavailableError, SignupRequestPayloadError) as exc:
@@ -982,7 +986,7 @@ def commit_signup_invite_resend(  # NOSONAR
     if other_owner is not None or not _carries_the_typed_details(
         replacement, details, identity_proof_secret
     ):
-        raise SignupInviteConflictError(signup_request.health_card_hash)
+        raise SignupInviteConflictError(signup_request.id)
     invite = activate_prepared_invite(
         session,
         replacement.id,
@@ -1013,8 +1017,8 @@ def record_signup_refusal(
     The step ran in a savepoint (`signup_step`) that the refusal rolled back, so this row is all
     the transaction holds besides the call's assertion nonce, and the route commits it with the
     answer. The row carries the reason (which the caller is never told), the job as
-    the actor, the call's key id and assertion id, and, when the request exists, its keyed
-    health-card hash. Never the lease token, the details, or the id the caller sent.
+    the actor, the call's key id and assertion id, and, when the request exists, its id. Never the
+    lease token, the details, a health card hash, or an id the caller sent that names no request.
     """
     record_audit_event(
         session,
@@ -1024,8 +1028,8 @@ def record_signup_refusal(
         actor=actor,
         actor_id=actor_id,
         clinic_id=clinic_id,
-        resource_type=SIGNUP_HEALTH_CARD_RESOURCE_TYPE if refusal.health_card_hash else None,
-        resource_id=refusal.health_card_hash,
+        resource_type=SIGNUP_REQUEST_RESOURCE_TYPE if refusal.request_id is not None else None,
+        resource_id=str(refusal.request_id) if refusal.request_id is not None else None,
         reason=refusal.reason,
         assertion_key_id=assertion_key_id,
         assertion_id=assertion_id,

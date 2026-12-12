@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from jinja2 import meta
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from carlos_patient_portal import main, presenters, web_support
 from carlos_patient_portal.config import (
@@ -367,6 +367,31 @@ def test_source_code_url_is_autoescaped_in_the_footer() -> None:
     )
 
 
+def test_email_only_contact_change_can_keep_an_existing_non_ascii_phone() -> None:
+    sms_sender = RecordingPortalSmsSender()
+    app = migrated_development_app(sms_sender=sms_sender)
+    client = TestClient(app)
+    account_id = browser_sign_in_seeded_patient(app, client)
+    legacy_phone = "+1613555019٩"
+    with app.state.session_factory.begin() as session:
+        session.get(PatientPortalAccount, account_id).phone_number = legacy_phone
+
+    refused = submit_contact_change(app, client, phone_number="+1613555019８")
+    assert refused.status_code == 400
+    with app.state.session_factory() as session:
+        assert session.scalar(select(PatientPortalEmailChangeRequest)) is None
+
+    requested = submit_contact_change(app, client, phone_number=legacy_phone)
+    assert requested.status_code == 303
+    assert requested.headers["location"] == "/portal/account?status=email-confirmation-required"
+    assert not sms_sender.messages
+    with app.state.session_factory() as session:
+        proposal = session.scalars(select(PatientPortalEmailChangeRequest)).one()
+        assert proposal.new_phone_number == legacy_phone
+        assert proposal.phone_code_hash is None
+        assert session.get(PatientPortalAccount, account_id).phone_number == legacy_phone
+
+
 def test_account_contact_update_creates_staff_review_request() -> None:
     sender = RecordingPortalEmailSender()
     sms_sender = RecordingPortalSmsSender()
@@ -661,6 +686,62 @@ def test_email_password_dashboard_populated_search_pagination_and_copy_controls(
 
         assert len(read_events) == 1
         assert all(event.actor_type == "patient" for event in read_events)
+
+
+def test_email_password_dashboard_keeps_one_snapshot_during_withdrawal() -> None:
+    app = migrated_development_app()
+    account_id = activate_seeded_patient_account(app, TestClient(app))
+    page_size = presenters.EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
+
+    with app.state.session_factory() as session, session.begin():
+        secret_ids = [
+            create_unlock_secret(
+                session,
+                clinic_id="default",
+                demographic_no=1234,
+                account_id=account_id,
+                created_by="Test provider",
+                encryption_secret=UNLOCK_SECRET_ENCRYPTION_SECRET,
+            ).unlock_secret.id
+            for _ in range(page_size + 1)
+        ]
+
+    with app.state.session_factory() as session:
+        account = session.get(PatientPortalAccount, account_id)
+        assert account is not None
+        withdrawn = False
+
+        @event.listens_for(session, "do_orm_execute", retval=True)
+        def withdraw_after_first_select(execution):
+            nonlocal withdrawn
+            if withdrawn or not execution.is_select:
+                return None
+            # Materialize this statement before moving to the next database state. On PostgreSQL
+            # READ COMMITTED a concurrent commit can become visible at that same boundary.
+            result = execution.invoke_statement().freeze()
+            withdrawn = True
+            revoke_unlock_secret(
+                session,
+                secret_ids[-1],
+                clinic_id=account.clinic_id,
+                demographic_no=account.demographic_no,
+                revoked_by="Test provider",
+            )
+            session.flush()
+            return result()
+
+        before = presenters.assemble_email_password_dashboard(
+            session, account, search=None, provider=None, date_from=None, date_to=None, page=2
+        )
+        after = presenters.assemble_email_password_dashboard(
+            session, account, search=None, provider=None, date_from=None, date_to=None, page=2
+        )
+
+    assert withdrawn
+    assert (before.page, before.total_pages) == (2, 2)
+    assert [row.id for row in before.rows] == secret_ids[:1]
+    assert (after.page, after.total_pages) == (1, 1)
+    assert [row.id for row in after.rows] == list(reversed(secret_ids[:-1]))
 
 
 def test_email_password_dashboard_empty_search_and_unavailable_password_states() -> None:

@@ -9,6 +9,7 @@ with the FAKE clinic key already in the shared approval fixture; no new key mate
 import hashlib
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from sqlalchemy import inspect, select
 
+from carlos_patient_portal import cli, mailbox_worker, maintenance
 from carlos_patient_portal.approval_codec import compact_hash, object_claims
 from carlos_patient_portal.approval_models import (
     ApprovalBase,
@@ -46,6 +48,7 @@ from tests.test_approval_http import (  # noqa: F401 -- reused owned migrated fi
     body,
     device_headers,
     job_headers,
+    make_approval_http,
     post_intent,
     put_challenge,
 )
@@ -272,6 +275,61 @@ def test_expired_code_request_is_410_and_the_listing_erases_its_codes(code_reque
     assert late.status_code == 410 and late.json() == {"code": "approval_expired"}
     assert list_codes(client).json()["codes"][0]["code_r"] is None
     assert stored(app) == [(1, None, None)]
+
+
+def test_worker_clears_expired_code_without_a_clinic_poll(code_request, monkeypatch):
+    app, client = code_request
+    assert submit(client).status_code == 202
+    expires_at = FLOW["challenge"]["claims"]["expires_at"]
+    monkeypatch.setattr(mailbox_worker, "time", lambda: expires_at - 1)
+    mailbox_worker.sweep(app.state)
+    assert stored(app) == [(1, "482193", None)]
+    monkeypatch.setattr(mailbox_worker, "time", lambda: expires_at)
+    mailbox_worker.sweep(app.state)
+    mailbox_worker.sweep(app.state)
+    assert stored(app) == [(1, None, None)]
+
+
+def test_scheduled_cleanup_clears_only_due_codes_for_its_clinic(tmp_path, monkeypatch, capsys):
+    app, client = make_approval_http(
+        monkeypatch, database_url=f"sqlite+pysqlite:///{tmp_path / 'clinic.db'}"
+    )
+    assert post_intent(client).status_code == 201
+    assert put_challenge(client, CODE_CHALLENGE).status_code == 200
+    for code in ("123456", "234567"):
+        assert submit(client, code).status_code == 202
+    original = stored(app)
+    expires_at = FLOW["challenge"]["claims"]["expires_at"]
+    when = datetime.fromtimestamp(expires_at - 1, UTC)
+    monkeypatch.setattr(maintenance, "utc_now", lambda: when)
+    settings = app.state.settings.model_copy(
+        update={
+            "mycarlos_delivery_enabled": False,
+            "mycarlos_mailbox_enabled": False,
+            "mycarlos_approval_enabled": False,
+        }
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    def cleanup(expected, *flags):
+        cli.maintenance(["cleanup-transient-auth", "--batch-size", "1", *flags])
+        assert f"approval_codes={expected} " in capsys.readouterr().out
+
+    cleanup(0)
+    assert stored(app) == original
+    when = datetime.fromtimestamp(expires_at, UTC)
+    other_clinic = settings.model_copy(update={"clinic_id": "other-clinic"})
+    monkeypatch.setattr(cli, "get_settings", lambda: other_clinic)
+    cleanup(0)
+    assert stored(app) == original
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    cleanup(1, "--dry-run")
+    assert stored(app) == original
+    cleanup(1)
+    assert stored(app) == [(1, None, None), original[1]]
+    cleanup(1)
+    cleanup(0)
+    assert stored(app) == [(1, None, None), (2, None, None)]
 
 
 def test_another_device_or_request_gets_the_same_404(code_request):
