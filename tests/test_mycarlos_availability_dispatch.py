@@ -518,9 +518,10 @@ def test_a_retry_after_revocation_does_not_bring_the_intent_back(db) -> None:
     with db() as session, session.begin():
         decision = DispatchDecision("retry", retry_at=NOW + 30)
         revoke(session, owner, sid)
-        assert settle(
-            session, claim.row_id, claim.lease, decision, clinic_id="clinic-a", now=NOW
-        ) == "suppressed"
+        assert (
+            settle(session, claim.row_id, claim.lease, decision, clinic_id="clinic-a", now=NOW)
+            == "suppressed"
+        )
     assert [(r.status, r.last_decision) for r in outbox(db)] == [("done", "suppressed")]
 
 
@@ -593,7 +594,9 @@ def test_each_dispatcher_delivers_and_prunes_only_its_clinics_notices(db, monkey
     assert local_worker.claim() is None
     other_row, local_row = outbox(db)
     assert (other_row.subscription_id, other_row.status, other_row.attempts) == (
-        str(other_sid), "leased" if reclaim else "pending", int(reclaim),
+        str(other_sid),
+        "leased" if reclaim else "pending",
+        int(reclaim),
     )
     assert (local_row.subscription_id, local_row.status) == (str(local_sid), "done")
     claim = other_worker.claim()

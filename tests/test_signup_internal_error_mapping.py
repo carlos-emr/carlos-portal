@@ -198,9 +198,7 @@ def test_a_refusal_that_names_a_request_carries_only_its_request_id(monkeypatch,
         "resend_commit": "commit_signup_invite_resend",
     }[route]
     before = len(_results(app))
-    monkeypatch.setattr(
-        signup_internal, function, _raising(SignupRequestNotFoundError(request_id))
-    )
+    monkeypatch.setattr(signup_internal, function, _raising(SignupRequestNotFoundError(request_id)))
 
     response = CALLS[route](client, request_id, token)
 

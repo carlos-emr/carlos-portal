@@ -131,9 +131,7 @@ class SelfSignupPolicy:
             request_ttl=timedelta(seconds=settings.self_signup_request_ttl_seconds),
             client_window=timedelta(seconds=settings.self_signup_client_window_seconds),
             max_requests_per_client=settings.self_signup_max_requests_per_client,
-            health_card_window=timedelta(
-                seconds=settings.self_signup_health_card_window_seconds
-            ),
+            health_card_window=timedelta(seconds=settings.self_signup_health_card_window_seconds),
             max_requests_per_health_card=settings.self_signup_max_requests_per_health_card,
             max_pending=settings.self_signup_queue_max_pending,
         )
@@ -350,9 +348,7 @@ def purge_signup_card_attempts(
             .where(outside_window)
             # The order of ix_pp_signup_card_attempts_created, so the batch is read from that index
             # and nothing is scanned when no row has expired (this runs under the admission lock).
-            .order_by(
-                PatientPortalSignupCardAttempt.created_at, PatientPortalSignupCardAttempt.id
-            )
+            .order_by(PatientPortalSignupCardAttempt.created_at, PatientPortalSignupCardAttempt.id)
             .limit(batch_size)
         )
     )

@@ -190,9 +190,10 @@ def _postgresql_connection_identity(
     expected_search_path: str,
 ) -> tuple[str, str, str, str, bool, bool]:
     with engine.connect() as connection:
-        values = connection.execute(
-            text(
-                """
+        values = (
+            connection.execute(
+                text(
+                    """
                 SELECT
                   control_record.system_identifier::text AS system_identifier,
                   database_record.oid::text AS database_oid,
@@ -215,8 +216,11 @@ def _postgresql_connection_identity(
                 JOIN pg_database database_record
                   ON database_record.datname = current_database()
                 """
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         driver_connection = connection.connection.driver_connection
         postgres_connection = getattr(driver_connection, "pgconn", None)
         tls_enabled = bool(getattr(postgres_connection, "ssl_in_use", False))
@@ -541,15 +545,12 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
     database_url = settings.database_url
     if args.command == "prune-audit" and not args.dry_run:
         if settings.maintenance_database_url is None:
-            parser.error(
-                "PATIENT_PORTAL_MAINTENANCE_DATABASE_URL is required for audit deletion"
-            )
+            parser.error("PATIENT_PORTAL_MAINTENANCE_DATABASE_URL is required for audit deletion")
         runtime_url = make_url(settings.database_url)
         maintenance_url = make_url(settings.maintenance_database_url)
         same_database = (
             runtime_url.get_backend_name() == maintenance_url.get_backend_name()
-            and (runtime_url.host or "").casefold()
-            == (maintenance_url.host or "").casefold()
+            and (runtime_url.host or "").casefold() == (maintenance_url.host or "").casefold()
             and (runtime_url.port or 5432) == (maintenance_url.port or 5432)
             and runtime_url.database == maintenance_url.database
         )

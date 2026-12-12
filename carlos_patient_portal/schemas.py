@@ -233,6 +233,7 @@ class PasswordResetCompleteRequest(BaseModel):
     reset_token: str = Field(min_length=1)
     new_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH, repr=False)
 
+
 class PasswordResetCompleteResponse(BaseModel):
     status: Literal["password_reset"]
     username: str

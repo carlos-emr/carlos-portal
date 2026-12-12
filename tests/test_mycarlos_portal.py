@@ -471,7 +471,7 @@ def test_linked_devices_are_cards_on_the_link_page_and_account_only_points_to_th
     account_page = client.get("/portal/account").text
     assert "FAKE Pixel phone" not in account_page
     assert 'id="mycarlos-devices-heading"' not in account_page
-    assert "/portal/mycarlos#mycarlos-devices-heading\"" in account_page
+    assert '/portal/mycarlos#mycarlos-devices-heading"' in account_page
     assert "Manage your linked devices on the Link myCarlos page." in account_page
 
 
@@ -586,11 +586,12 @@ def test_removing_a_device_comes_back_to_the_link_page_with_the_result_announced
     assert heading is not None
     assert 'tabindex="-1"' in heading.group(0)
     assert 'aria-describedby="mycarlos-devices-notice"' in heading.group(0)
-    section = after.text[heading.end():]
+    section = after.text[heading.end() :]
     assert re.match(r"[^<]*</h2>\s*<p class=\"form-notice\" role=\"status\"", section)
     # Without a removal there is nothing to describe the heading with.
     assert 'aria-describedby="mycarlos-devices-notice"' not in client.get("/portal/mycarlos").text
     # An unknown status says nothing.
-    assert 'class="form-notice" role="status"' not in client.get(
-        "/portal/mycarlos?status=anything"
-    ).text
+    assert (
+        'class="form-notice" role="status"'
+        not in client.get("/portal/mycarlos?status=anything").text
+    )

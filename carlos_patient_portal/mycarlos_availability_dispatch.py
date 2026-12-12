@@ -220,8 +220,12 @@ class AvailabilityDispatcher:
             return decision.status
         with self.session_factory() as session, session.begin():
             return settle(
-                session, claim.row_id, claim.lease, decision,
-                clinic_id=self.clinic_id, now=self.clock(),
+                session,
+                claim.row_id,
+                claim.lease,
+                decision,
+                clinic_id=self.clinic_id,
+                now=self.clock(),
             )
 
     def prune(self) -> int:
@@ -259,7 +263,7 @@ class AvailabilityDispatcher:
                         (outbox.status == STATUS_PENDING)
                         & (outbox.next_attempt_at.is_(None) | (outbox.next_attempt_at <= now)),
                         (outbox.status == STATUS_LEASED) & (outbox.lease_until <= now),
-                    )
+                    ),
                 )
                 .order_by(outbox.id)
                 .limit(1)
@@ -359,8 +363,13 @@ def _release(
 
 
 def settle(
-    session: Session, row_id: int, lease: DispatchLease, decision: DispatchDecision,
-    *, clinic_id: str, now: int
+    session: Session,
+    row_id: int,
+    lease: DispatchLease,
+    decision: DispatchDecision,
+    *,
+    clinic_id: str,
+    now: int,
 ) -> str:
     """Writes `decision` only while `lease` still holds the row, unexpired; what was written.
 
@@ -370,9 +379,7 @@ def settle(
     """
     outbox = PatientPortalMyCarlosAvailabilityOutbox
     row = session.scalars(
-        select(outbox)
-        .where(outbox.id == row_id, _outbox_for_clinic(clinic_id))
-        .with_for_update()
+        select(outbox).where(outbox.id == row_id, _outbox_for_clinic(clinic_id)).with_for_update()
     ).first()
     if (
         row is None

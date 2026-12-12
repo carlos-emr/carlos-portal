@@ -275,9 +275,7 @@ def evaluate_runtime_database_allowlist(
             violations.append(f"missing_sequence:{sequence_name}")
             continue
         granted = frozenset(
-            privilege
-            for privilege in ("usage", "select")
-            if values.get(f"can_{privilege}") is True
+            privilege for privilege in ("usage", "select") if values.get(f"can_{privilege}") is True
         )
         if granted != expected:
             violations.append(f"sequence:{sequence_name}")
@@ -385,9 +383,10 @@ def query_declared_database_roles(
     maintenance_role: str,
 ) -> PreflightCheck:
     """Inspect declared non-runtime roles through PostgreSQL's public system catalogs."""
-    values = session.execute(
-        text(
-            """
+    values = (
+        session.execute(
+            text(
+                """
             WITH maintenance_role_record AS (
               SELECT oid
               FROM pg_roles
@@ -676,12 +675,15 @@ def query_declared_database_roles(
                   )
               ) AS maintenance_function_execute
             """
-        ),
-        {
-            "schema_owner_role": schema_owner_role,
-            "maintenance_role": maintenance_role,
-        },
-    ).mappings().one()
+            ),
+            {
+                "schema_owner_role": schema_owner_role,
+                "maintenance_role": maintenance_role,
+            },
+        )
+        .mappings()
+        .one()
+    )
     return evaluate_declared_database_roles(values)
 
 
@@ -691,9 +693,10 @@ def query_runtime_role_policy(
     schema_owner_role: str = "portal_schema_owner",
     maintenance_role: str = "portal_audit_maintenance",
 ) -> PreflightCheck:
-    values = session.execute(
-        text(
-            """
+    values = (
+        session.execute(
+            text(
+                """
             WITH trusted_role_oids AS (
               SELECT oid
               FROM pg_roles
@@ -978,12 +981,15 @@ def query_runtime_role_policy(
                   AND t.typowner NOT IN (SELECT oid FROM declared_owner_oids)
               ) AS unexpected_object_owner
             """
-        ),
-        {
-            "schema_owner_role": schema_owner_role,
-            "maintenance_role": maintenance_role,
-        },
-    ).mappings().one()
+            ),
+            {
+                "schema_owner_role": schema_owner_role,
+                "maintenance_role": maintenance_role,
+            },
+        )
+        .mappings()
+        .one()
+    )
     return evaluate_runtime_role_policy(values)
 
 

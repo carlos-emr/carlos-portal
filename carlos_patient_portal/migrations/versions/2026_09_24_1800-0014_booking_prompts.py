@@ -39,9 +39,7 @@ _OUTBOX_TABLE = "patient_portal_outbound_deliveries"
 _AUDIT_TABLE = "patient_portal_audit_events"
 _PROMPT_TABLE = "patient_portal_booking_prompts"
 
-_KINDS = (
-    "kind in ('password_reset_request', 'password_reset', 'contact_change', 'booking_prompt')"
-)
+_KINDS = "kind in ('password_reset_request', 'password_reset', 'contact_change', 'booking_prompt')"
 _KIND_FIELDS = (
     "(kind = 'password_reset' and account_id is not null and reset_token_id is not null) or "
     "(kind = 'contact_change' and account_id is not null and reset_token_id is null) or "

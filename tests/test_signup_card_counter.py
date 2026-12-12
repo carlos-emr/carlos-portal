@@ -190,9 +190,10 @@ def test_cleanup_keeps_every_row_the_longest_window_could_count_whatever_is_conf
 
 
 def test_cleanup_takes_no_window_so_none_shorter_than_a_workers_can_be_passed() -> None:
-    assert "signup_health_card_window" not in pyinspect.signature(
-        cleanup_transient_auth_rows
-    ).parameters
+    assert (
+        "signup_health_card_window"
+        not in pyinspect.signature(cleanup_transient_auth_rows).parameters
+    )
 
 
 def test_a_cleanup_whose_clock_runs_ahead_leaves_rows_a_submission_still_counts() -> None:
@@ -239,9 +240,7 @@ def test_a_submission_purges_rows_only_once_they_are_past_its_window_and_the_mar
     kept = now - window - SIGNUP_CARD_PURGE_MARGIN + timedelta(minutes=1)
     add_attempts(app, gone, kept)
 
-    assert submit(app, at=now, client="203.0.113.73", card="1234567890") == (
-        SIGNUP_OUTCOME_STORED
-    )
+    assert submit(app, at=now, client="203.0.113.73", card="1234567890") == (SIGNUP_OUTCOME_STORED)
 
     assert attempt_times(app) == [kept, now]
 
@@ -380,9 +379,9 @@ def test_the_migration_seeds_the_counter_from_the_last_thirty_days_of_stored_req
             ]
             # The audit rows themselves are untouched here (0033 decides about them).
             assert session.scalar(
-                select(func.count()).select_from(_AUDIT).where(
-                    _AUDIT.c.resource_type == "signup_health_card"
-                )
+                select(func.count())
+                .select_from(_AUDIT)
+                .where(_AUDIT.c.resource_type == "signup_health_card")
             ) == len(seeded)
 
         command.downgrade(config, "0030_signup_invite_unique")

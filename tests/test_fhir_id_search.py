@@ -105,9 +105,10 @@ def test_document_id_search_preserves_compartment_visibility_and_single_result_p
 
         alternate_spelling = f"0{ids['chosen']}"
         assert search(alternate_spelling)["total"] == 0
-        assert client.get(
-            f"/fhir/DocumentReference/{alternate_spelling}", headers=headers
-        ).status_code == 404
+        assert (
+            client.get(f"/fhir/DocumentReference/{alternate_spelling}", headers=headers).status_code
+            == 404
+        )
 
         wrong_subject = "Patient/" + build_fhir_patient_id("default", 5678)
         mismatched = search(ids["chosen"], subject=wrong_subject)
@@ -164,13 +165,17 @@ def test_zero_count_returns_only_the_scoped_total_and_self_link() -> None:
         assert bundle["type"] == "searchset"
         assert bundle["total"] == expected
         assert bundle.get("entry", []) == []
-        self_link, = bundle["link"]
+        (self_link,) = bundle["link"]
         assert self_link["relation"] == "self"
         query = parse_qs(urlsplit(self_link["url"]).query)
         assert all(query[key] == [value] for key, value in params.items())
 
-    for resource, total in (("Patient", 1), ("Organization", 1), ("Practitioner", 1),
-                            ("DocumentReference", 2)):
+    for resource, total in (
+        ("Patient", 1),
+        ("Organization", 1),
+        ("Practitioner", 1),
+        ("DocumentReference", 2),
+    ):
         check(resource, total)
         check(resource, total, _offset="17")
         check(resource, 0, _id="FAKE-not-issued")

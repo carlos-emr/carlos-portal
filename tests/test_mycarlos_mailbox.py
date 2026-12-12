@@ -759,8 +759,9 @@ def test_scheduled_cleanup_expires_only_due_copies_of_the_disabled_clinic(
         if removed:
             expected_events.insert(0, ("clinic-a", None, "device_removed"))
         events = session.execute(
-            select(MailboxEvent.clinic_id, MailboxEvent.delivery_id, MailboxEvent.kind)
-            .order_by(MailboxEvent.sequence)
+            select(MailboxEvent.clinic_id, MailboxEvent.delivery_id, MailboxEvent.kind).order_by(
+                MailboxEvent.sequence
+            )
         ).all()
         assert events == expected_events
         assert session.get(MailboxClinic, "clinic-a").waiting_count == 1

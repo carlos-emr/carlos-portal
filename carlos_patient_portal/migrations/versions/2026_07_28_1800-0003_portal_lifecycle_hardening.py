@@ -46,15 +46,19 @@ _AUDIT_EVENT_TYPE_CHECK_V3 = (
     "'unlock_secret.publish', 'unlock_secret.revoke')"
 )
 
-_AUDIT_EVENT_TYPE_CHECK_V2 = _AUDIT_EVENT_TYPE_CHECK_V3.replace(
-    "'account.contact_update', 'account.disable', 'account.enable', ",
-    "'account.contact_update', ",
-).replace(
-    "'unlock_secret.publish', ",
-    "",
-).replace(
-    "'staff.action', ",
-    "",
+_AUDIT_EVENT_TYPE_CHECK_V2 = (
+    _AUDIT_EVENT_TYPE_CHECK_V3.replace(
+        "'account.contact_update', 'account.disable', 'account.enable', ",
+        "'account.contact_update', ",
+    )
+    .replace(
+        "'unlock_secret.publish', ",
+        "",
+    )
+    .replace(
+        "'staff.action', ",
+        "",
+    )
 )
 
 
@@ -129,8 +133,7 @@ def upgrade() -> None:
         )
     connection.execute(
         sa.text(
-            "update patient_portal_unlock_secrets "
-            "set status = 'available' where status = 'active'"
+            "update patient_portal_unlock_secrets set status = 'available' where status = 'active'"
         )
     )
     with op.batch_alter_table("patient_portal_unlock_secrets") as batch_op:
@@ -168,9 +171,7 @@ def downgrade() -> None:
         )
     ).scalar_one()
     pending_secret_count = connection.execute(
-        sa.text(
-            "select count(*) from patient_portal_unlock_secrets where status = 'pending'"
-        )
+        sa.text("select count(*) from patient_portal_unlock_secrets where status = 'pending'")
     ).scalar_one()
     version_two_secret_count = connection.execute(
         sa.text(
@@ -234,8 +235,7 @@ def downgrade() -> None:
         )
     connection.execute(
         sa.text(
-            "update patient_portal_unlock_secrets "
-            "set status = 'active' where status = 'available'"
+            "update patient_portal_unlock_secrets set status = 'active' where status = 'available'"
         )
     )
     with op.batch_alter_table("patient_portal_unlock_secrets") as batch_op:

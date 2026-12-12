@@ -184,9 +184,7 @@ def _lock_prompt(
 def _lock_patient_decision_prompt(
     session: Session, prompt_id: int, account: PatientPortalAccount
 ) -> PatientPortalBookingPrompt | None:
-    prompt = _lock_prompt(
-        session, prompt_id, clinic_id=account.clinic_id, account_id=account.id
-    )
+    prompt = _lock_prompt(session, prompt_id, clinic_id=account.clinic_id, account_id=account.id)
     # Staff disable locks the account before its open prompts. After the prompt lock, read
     # current status without taking an account lock in the opposite order.
     if (
@@ -563,8 +561,7 @@ def record_choice_result(
             if slot.slot_id != choice.slot_id
         }
         if any(
-            slot.slot_id in remaining_ids or slot.slot_id == choice.slot_id
-            for slot in replacements
+            slot.slot_id in remaining_ids or slot.slot_id == choice.slot_id for slot in replacements
         ):
             raise ValueError("a replacement slot_id is already offered, or was just taken")
         if len(remaining_ids) + len(replacements) > MAX_OFFERED_SLOTS:
@@ -684,8 +681,9 @@ def close_lapsed_choices(
         return len(list(session.scalars(statement)))
     prompts = list(
         session.scalars(
-            statement.with_for_update(of=PatientPortalBookingPrompt, skip_locked=True)
-            .execution_options(populate_existing=True)
+            statement.with_for_update(
+                of=PatientPortalBookingPrompt, skip_locked=True
+            ).execution_options(populate_existing=True)
         )
     )
     closed = 0

@@ -528,9 +528,11 @@ def register_fhir_routes(
         total = 1 if matches else 0
         resources = []
         if matches and count > 0 and offset == 0:
-            resources.append(build_fhir_r4_organization(
-                clinic_id=account.clinic_id, clinic_name=settings.clinic_name
-            ))
+            resources.append(
+                build_fhir_r4_organization(
+                    clinic_id=account.clinic_id, clinic_name=settings.clinic_name
+                )
+            )
         base_url = fhir_base_url(settings, request)
         self_link, previous_link, next_link = fhir_bundle_links(
             base_url=base_url,
