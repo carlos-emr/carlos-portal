@@ -203,7 +203,7 @@ def test_the_page_without_a_status_keeps_the_section_anchors_and_shows_no_notice
     assert set(SECTIONS) <= set(parts)
 
 
-@pytest.mark.parametrize("locale", sorted(SUPPORTED_LOCALES))
+@pytest.mark.parametrize("locale", [option.code for option in SUPPORTED_LOCALES])
 def test_every_locale_shows_its_own_existing_text_in_the_section(
     client: TestClient, locale: str
 ) -> None:

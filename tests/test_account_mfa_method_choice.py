@@ -167,9 +167,10 @@ def test_email_is_not_offered_where_email_codes_are_not(monkeypatch: pytest.Monk
 def test_choosing_a_card_saves_the_same_value_through_the_same_route(method: str) -> None:
     other = "email" if method == "sms" else "sms"
     app, client = signed_in(sms=True, phone=PHONE, method=other)
-    page = client.get("/portal/account")
     form = mfa_form(client)
     assert 'action="/portal/account/mfa"' in form or "/portal/account/mfa" in form
+    # The token comes from the page as it was last rendered, as it would in a browser.
+    page = client.get("/portal/account")
 
     response = client.post(
         "/portal/account/mfa",
@@ -187,7 +188,7 @@ def test_choosing_a_card_saves_the_same_value_through_the_same_route(method: str
     assert " checked" in radios(mfa_form(client))[method]
 
 
-@pytest.mark.parametrize("locale", sorted(SUPPORTED_LOCALES))
+@pytest.mark.parametrize("locale", [option.code for option in SUPPORTED_LOCALES])
 def test_every_locale_has_both_reasons_and_shows_its_own(locale: str) -> None:
     text = portal_text(locale)
     for key in ("mfa_sms_unavailable_no_phone", "mfa_sms_unavailable_off"):
