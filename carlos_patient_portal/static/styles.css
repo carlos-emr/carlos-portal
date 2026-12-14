@@ -636,6 +636,75 @@ h2 {
   font-weight: bold;
 }
 
+/* Two-step verification: the method as two large choice buttons (#252). Each is a label around
+   its radio button, side by side, and one above the other on a narrow screen. */
+.choice-cards {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.choice-card {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 10px 12px;
+  color: var(--brand-text);
+  background: var(--surface);
+  border: 2px solid var(--border-control);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.choice-card input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.choice-card-name {
+  font-size: 0.9375rem;
+  font-weight: bold;
+}
+
+.choice-card-reason {
+  color: var(--text-soft);
+  font-size: 0.8125rem;
+  font-weight: normal;
+  line-height: 1.35;
+}
+
+.choice-card:has(input:checked) {
+  color: var(--on-accent);
+  background: var(--carlos-blue);
+  border-color: var(--carlos-blue);
+}
+
+.choice-card:has(input:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.choice-card.disabled {
+  color: var(--text-soft);
+  background: var(--surface-muted);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+@media (max-width: 390px) {
+  .choice-cards {
+    flex-direction: column;
+  }
+}
+
 .checkbox-row {
   display: flex;
   align-items: center;
@@ -1782,6 +1851,7 @@ main[tabindex="-1"]:focus,
   }
 
   .segmented-option:has(input:checked),
+  .choice-card:has(input:checked),
   .booking-slot:has(input:checked) {
     border: 3px solid Highlight;
   }
