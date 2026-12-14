@@ -981,7 +981,7 @@ def test_a_providers_own_new_request_replaces_the_pending_reask():
         assert reask(reason, retries_issued=2, provider_asked_again=True) == "superseded"
     superseded = reask(provider_asked_again=True)
     # Later polls never re-ask, even once the provider's own request has closed.
-    assert reask(previous_decision=superseded, now=3700) == "no_retry"
+    assert reask(previous_decision=superseded, now=3700) == "superseded"
     assert reask("expired", provider_asked_again=True) == "no_retry"
 
 
@@ -989,7 +989,31 @@ def test_a_refusal_arriving_while_requested_sending_is_off_is_not_reasked():
     for reason in ("chain_mismatch", "hash_mismatch", "scan_unavailable"):
         arrived = reask(reason, requested_enabled=False)
         assert arrived == "cancel"
-        assert reask(reason, previous_decision=arrived, now=3700) == "no_retry"
+        assert reask(reason, previous_decision=arrived, now=3700) == "cancelled"
+
+
+def test_a_settled_retry_and_the_providers_screen_hold_on_every_later_poll():
+    settled = {
+        "reasked": (reask(), "retry_status"),
+        "superseded": (reask(provider_asked_again=True), "own_new_request"),
+        "cancelled": (reask(requested_enabled=False), "make_a_new_request"),
+        "expired": (reask(now=100 + 7 * 86_400), "make_a_new_request"),
+        "no_retry": (reask("too_large"), "make_a_new_request"),
+    }
+    for state, (first, screen) in settled.items():
+        assert reference.reask_provider_sees(first) == screen
+        decision = first
+        # Polls later, with every input as favourable to a re-ask as it can be.
+        for now in (101, 3700, 100 + 6 * 86_400, 100 + 30 * 86_400):
+            decision = reask(previous_decision=decision, retries_issued=1, now=now)
+            assert decision == state
+            assert reference.reask_provider_sees(decision) == screen
+    try:
+        reask(previous_decision="retrying")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unknown carried decision must not be read as a new refusal")
 
 
 def test_the_provider_sees_make_a_new_request_once_no_retry_is_coming():
@@ -1013,5 +1037,5 @@ def test_switching_requested_sending_back_on_does_not_revive_a_cancelled_retry()
     cancelled = reask(previous_decision=waiting, retries_issued=1, now=101, requested_enabled=False)
     assert cancelled == "cancel"
     resumed = reask(previous_decision=cancelled, retries_issued=1, now=3700)
-    assert resumed == "no_retry"
-    assert reask(previous_decision=resumed, retries_issued=1, now=3701) == "no_retry"
+    assert resumed == "cancelled"
+    assert reask(previous_decision=resumed, retries_issued=1, now=3701) == "cancelled"

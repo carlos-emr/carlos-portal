@@ -318,7 +318,15 @@ crashed app cannot hold a window shut.
    the original deadline would never let CARLOS re-ask. Its re-request also **waits for the scanner**:
    CARLOS issues it only once the scanner answers again, so the patient is asked again when the clinic
    can scan what they send. At or after the deadline that applies, stop retrying and notify the
-   requesting provider with the manual instruction.
+   requesting provider with the manual instruction. The original deadline stays the first request's:
+   if the answer to a request CARLOS issued after a scanner outage is then damaged on the way after
+   that first request has ended, it is not re-asked, and the provider sees the manual instruction.
+
+   **Once settled, it stays settled.** A retry ends when CARLOS issues the fresh request, the deadline
+   passes, the switch cancels it or the provider's own request replaces it. What the provider sees then
+   ("CARLOS has asked the patient again", "Make a new request", or their own new request) stays the same
+   on every later look; a later scheduler poll neither repeats the action nor changes the screen. A
+   further qualifying refusal of the fresh request is a new refusal with its own retry.
 
    **The switch.** Turning off the clinic's requested sending switch cancels any pending retry, even
    during backoff or while waiting for the scanner; a qualifying refusal that **arrives while the switch
@@ -335,7 +343,12 @@ crashed app cannot hold a window shut.
    local to CARLOS. The signed objects and routes stay the same.
    A request the portal keeps
    `submitted` with no answer CARLOS can file or close still expires on CARLOS's side at its own
-   `expires_at`, which is the provider's cue to ask again. The patient sees the message refused and the
+   `expires_at`, which is the provider's cue to ask again. **An answer CARLOS has collected is one it
+   can still file or close:** while that answer waits for the scanner, its request stays open on
+   CARLOS's side past its `expires_at`, until the answer is filed or refused. So a late
+   `scan_unavailable` refusal of an answer the patient sent in time still finds its request open, closes
+   it as `answer_refused` and is re-asked, and while it waits the provider's own open request for this
+   patient is that one (point 9), so any request of their own comes after the refusal. The patient sees the message refused and the
    request as used: the clinic may make a new request, or, while the any-time switch is on, the patient
    may send a new message without one.
 9. **Single use is per request, not per patient.** A second request is a new `request_ref`; CARLOS decides
@@ -814,7 +827,8 @@ Transitions: `pending_scan` to `clean`, `rejected` or `scanner_unavailable`; `sc
   `scan_unavailable` and deletes the quarantine copy. A message that answered a request closes that
   request as refused on both sides (point 8 of the request window). CARLOS then re-asks the patient by
   itself under the rules in point 8 (decision 4): this refusal has its own deadline, **7 days after the
-  refusal** (the request itself has usually ended by then), and the re-request is issued only once the
+  refusal** (the request's own `expires_at` has usually passed by then; CARLOS kept the request open
+  because it held the answer, point 8), and the re-request is issued only once the
   scanner answers again, so the patient is asked when the clinic can scan what they send. While the
   any-time switch is on, the patient may also send a new message without a request. The adapter shows administrators the count and the oldest age of messages waiting for the
   scanner, and audits each scanner outage.

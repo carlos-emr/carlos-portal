@@ -15,7 +15,7 @@
 
 """Reference vectors for `mycarlos-send/1` (patient to clinic); never imported by production code.
 
-DRAFT for review (docs/architecture/mycarlos-send.md). No server code exists for this contract. This
+Approved 14 Dec 2026 (docs/architecture/mycarlos-send.md). No server code exists for it yet. This
 generator uses only the standard library, no keys and no randomness: every identifier, hash and
 "ciphertext" below is FAKE and fixed. It produces:
 
@@ -758,6 +758,16 @@ def refusal_closes_the_request(reason, *, authenticated):
 SCAN_UNAVAILABLE_RETRY_SECONDS = 7 * 86_400
 # Decisions that leave the retry pending: only these can lead to a later action.
 REASK_WAITING = ("wait_for_delay", "wait_for_scanner", "wait_for_slot")
+# A decision that ends the refusal's retry, carried forward as the settled state it leaves, so a
+# later poll neither repeats an action (a second fresh request, a second notice) nor changes what
+# the provider sees.
+REASK_SETTLED = {
+    "issue_fresh_request": "reasked",
+    "expire_and_notify_provider": "expired",
+    "cancel": "cancelled",
+    "superseded": "superseded",
+    "no_retry": "no_retry",
+}
 
 
 def reask_decision(
@@ -777,7 +787,8 @@ def reask_decision(
     """Advance one refusal on its arrival, a switch change, a new request by the provider or a
     scheduler poll (times in seconds). Start each new qualifying refusal with
     previous_decision=None. For the same refusal, carry the last decision forward. Only waiting
-    decisions (REASK_WAITING) can produce another action.
+    decisions (REASK_WAITING) can produce another action; a decision that ended the retry is
+    carried forward as its settled state (REASK_SETTLED), which never changes again.
 
     `original_expires_at`: the first request's end, the deadline for damage on the way.
     `provider_asked_again`: the requesting provider has made a request of their own for this
@@ -785,8 +796,12 @@ def reask_decision(
     automatic one, so the patient is not asked twice; it also holds the provider's one open
     request for this patient, so only the patient's three-request cap can make a retry wait.
     """
+    if previous_decision in REASK_SETTLED:
+        return REASK_SETTLED[previous_decision]
+    if previous_decision in REASK_SETTLED.values():
+        return previous_decision
     if previous_decision not in (None, *REASK_WAITING):
-        return "no_retry"
+        raise ValueError(f"not a re-ask decision: {previous_decision}")
     if not refusal_closes_the_request(reason, authenticated=authenticated) or reason not in (
         *REFUSALS_SHOWN_AS_TRANSIT_DAMAGE,
         "scan_unavailable",
@@ -816,12 +831,12 @@ def reask_provider_sees(decision):
     """What the requesting provider's screen shows for the refused answer after a decision: the
     retry status while CARLOS is re-asking, the manual "Make a new request" instruction once no
     retry is coming (never a dead retry status), and their own new request once it replaced the
-    retry."""
-    if decision in (*REASK_WAITING, "issue_fresh_request"):
+    retry. A settled state shows what the decision that settled it showed, on every later poll."""
+    if decision in (*REASK_WAITING, "issue_fresh_request", "reasked"):
         return "retry_status"
     if decision == "superseded":
         return "own_new_request"
-    if decision in ("cancel", "expire_and_notify_provider", "no_retry"):
+    if decision in ("cancel", "cancelled", "expire_and_notify_provider", "expired", "no_retry"):
         return "make_a_new_request"
     raise ValueError(f"not a re-ask decision: {decision}")
 
