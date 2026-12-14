@@ -637,23 +637,27 @@ h2 {
 }
 
 /* Two-step verification: the method as two large choice buttons (#252). Each is a label around
-   its radio button, side by side, and one above the other on a narrow screen. */
+   its radio button, side by side, and one above the other on a narrow screen. The card rules
+   also name the form, so that the form's own label rule (a small bold grid) does not win over
+   them. */
 .choice-cards {
   display: flex;
   gap: 8px;
   width: 100%;
 }
 
+.form-stack .choice-card,
 .choice-card {
   position: relative;
   flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   gap: 4px;
   min-height: 56px;
+  text-align: center;
   padding: 10px 12px;
   color: var(--brand-text);
   background: var(--surface);
@@ -662,10 +666,12 @@ h2 {
   cursor: pointer;
 }
 
+.form-stack .choice-card input,
 .choice-card input {
   position: absolute;
   width: 1px;
   height: 1px;
+  min-height: 0;
   opacity: 0;
 }
 
@@ -681,6 +687,7 @@ h2 {
   line-height: 1.35;
 }
 
+.form-stack .choice-card:has(input:checked),
 .choice-card:has(input:checked) {
   color: var(--on-accent);
   background: var(--carlos-blue);
@@ -692,6 +699,7 @@ h2 {
   outline-offset: 2px;
 }
 
+.form-stack .choice-card.disabled,
 .choice-card.disabled {
   color: var(--text-soft);
   background: var(--surface-muted);

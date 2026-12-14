@@ -138,6 +138,7 @@ from carlos_patient_portal.web_support import (
     SECURITY_HEADERS,
     SERVICE_UNAVAILABLE_DETAIL,
     AccountSectionNotice,
+    account_form_error_notice,
     clear_portal_session_cookie,
     constant_time_text_equals,
     create_csrf_token,
@@ -1165,12 +1166,17 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         *,
         status_code: int,
     ) -> Response:
+        # The error goes in the section of the form that was refused (#251). The line at the top
+        # of the page is kept only for an address that is none of the three forms.
+        message = portal_text(request_locale(request))["account_change_error"]
+        notice = account_form_error_notice(message, request.url.path)
         return render_portal_page(
             request,
             session,
             active_module="account",
             status_code=status_code,
-            account_error=portal_text(request_locale(request))["account_change_error"],
+            account_section_notice=notice,
+            account_error=None if notice else message,
         )
 
     return RouteDependencies(

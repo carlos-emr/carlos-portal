@@ -295,6 +295,9 @@ ACCOUNT_SECTION_PASSWORD = "password"
 ACCOUNT_SECTION_CONTACT = "contact"
 ACCOUNT_SECTION_PHONE_CONFIRMATION = "phone-confirmation"
 ACCOUNT_SECTION_MFA = "mfa"
+# The two "contact-updated" results are kept for links made before a finished contact change
+# signed the patient out: no route sends the Account page there now, but an old link still
+# shows its text in the Contact section.
 ACCOUNT_NOTICE_SECTIONS = {
     "password-updated": ACCOUNT_SECTION_PASSWORD,
     "contact-updated": ACCOUNT_SECTION_CONTACT,
@@ -360,6 +363,22 @@ def account_section_notice(
     return AccountSectionNotice(
         message=message, section=section, is_error=status_key in ACCOUNT_ERROR_STATUSES
     )
+
+
+def account_form_error_notice(message: str, form_path: str) -> AccountSectionNotice | None:
+    """A refused Account form's error, placed in the section of the form that was sent.
+
+    A refused form is answered in place (400 or 403), with no redirect, so the section comes from
+    the form's own address. ``None`` for an address that is not one of the three forms.
+    """
+    section = {
+        "password": ACCOUNT_SECTION_PASSWORD,
+        "contact": ACCOUNT_SECTION_CONTACT,
+        "mfa": ACCOUNT_SECTION_MFA,
+    }.get(form_path.rstrip("/").rsplit("/", 1)[-1])
+    if section is None:
+        return None
+    return AccountSectionNotice(message=message, section=section, is_error=True)
 
 
 def account_status_location(account_path: str, status_key: str, section: str | None = None) -> str:

@@ -27,6 +27,7 @@ from carlos_patient_portal.web_support import (
     ACCOUNT_ERROR_STATUSES,
     ACCOUNT_NOTICE_MESSAGE_KEYS,
     ACCOUNT_NOTICE_SECTIONS,
+    account_form_error_notice,
     account_notice_section,
     account_section_notice,
     account_status_location,
@@ -35,6 +36,7 @@ from tests.support import (
     RecordingPortalEmailSender,
     RecordingPortalSmsSender,
     browser_sign_in_seeded_patient,
+    csrf_token_from_response,
     migrated_development_app,
 )
 
@@ -249,3 +251,69 @@ def test_the_notice_view_is_none_for_no_status_and_for_a_status_without_a_place(
     assert notice is not None
     assert (notice.section, notice.is_error) == ("phone-confirmation", True)
     assert notice.message == text["account_status_phone_confirmation_invalid"]
+
+
+# A refused form (wrong current password, or a value the form does not accept) is answered in
+# place with 400 or 403 and no redirect. Its error belongs in the form's section too.
+REFUSED_FORMS = {
+    "password": (
+        "/portal/account/password",
+        {
+            "current_password": "not-the-password",
+            "new_password": "A-new-strong-password-91!",
+            "new_password_confirmation": "A-new-strong-password-91!",
+        },
+        403,
+    ),
+    "password-mismatch": (
+        "/portal/account/password",
+        {
+            "current_password": "not-the-password",
+            "new_password": "A-new-strong-password-91!",
+            "new_password_confirmation": "another-one",
+        },
+        400,
+    ),
+    "contact": (
+        "/portal/account/contact",
+        {"current_password": "not-the-password", "email": "example.patient@example.com"},
+        403,
+    ),
+    "mfa": (
+        "/portal/account/mfa",
+        {"current_password": "not-the-password", "preferred_mfa_method": "email"},
+        403,
+    ),
+}
+
+
+@pytest.mark.parametrize("form", sorted(REFUSED_FORMS))
+def test_a_refused_form_shows_its_error_in_its_own_section(form: str) -> None:
+    path, fields, expected_status = REFUSED_FORMS[form]
+    app = migrated_development_app(
+        email_sender=RecordingPortalEmailSender(),
+        sms_sender=RecordingPortalSmsSender(),
+        mycarlos_delivery_enabled=False,
+        mycarlos_mailbox_enabled=False,
+    )
+    signed_in = TestClient(app)
+    browser_sign_in_seeded_patient(app, signed_in)
+    token = csrf_token_from_response(signed_in.get("/portal/account"))
+
+    response = signed_in.post(path, data={"csrf_token": token, **fields})
+
+    assert response.status_code == expected_status
+    section = form.split("-")[0]
+    message = portal_text("en")["account_change_error"]
+    tag = assert_only_in(response.text, section, message)
+    assert 'role="alert"' in tag
+    assert "form-error" in tag and "form-notice" not in tag
+    assert "data-focus-on-load" in tag
+
+
+def test_a_form_error_for_an_address_that_is_no_form_has_no_section() -> None:
+    assert account_form_error_notice("x", "/portal/account") is None
+    assert account_form_error_notice("x", "/portal/account/contact/confirm-phone") is None
+    notice = account_form_error_notice("x", "/portal/account/mfa")
+    assert notice is not None
+    assert (notice.message, notice.section, notice.is_error) == ("x", "mfa", True)

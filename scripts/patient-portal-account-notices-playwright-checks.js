@@ -190,6 +190,12 @@ function cardState() {
         value: radio.value, checked: radio.checked, disabled: radio.disabled,
         describedBy: radio.getAttribute('aria-describedby'),
         name: radio.closest('label').querySelector('.choice-card-name').textContent.trim(),
+        display: getComputedStyle(radio.closest('label')).display,
+        lines: radio.closest('label').querySelectorAll('span').length,
+        nameBox: (() => {
+          const name = radio.closest('label').querySelector('.choice-card-name').getBoundingClientRect();
+          return { centreX: (name.left + name.right) / 2, centreY: (name.top + name.bottom) / 2 };
+        })(),
         left: box.left, right: box.right, top: box.top, bottom: box.bottom,
         width: box.width, height: box.height,
       };
@@ -213,6 +219,15 @@ async function checkCards(page, portal, text, surface, width, withPhone) {
   for (const card of state.cards) {
     assert(card.height >= 44, `${surface}: the ${card.value} card is ${card.height}px tall`);
     assert(card.left >= -1 && card.right <= state.viewportWidth + 1, `${surface}: the ${card.value} card is outside the screen`);
+    // The form's own label rule (a small grid) must not win over the card: the name sits in the
+    // middle of the card, across and, when it is the only line, down.
+    assert(card.display === 'flex', `${surface}: the ${card.value} card is laid out as "${card.display}"`);
+    assert(Math.abs(card.nameBox.centreX - (card.left + card.right) / 2) <= 2,
+      `${surface}: the ${card.value} card's name is not centred across the card`);
+    if (card.lines === 1) {
+      assert(Math.abs(card.nameBox.centreY - (card.top + card.bottom) / 2) <= 2,
+        `${surface}: the ${card.value} card's name is not centred down the card`);
+    }
   }
   if (width > 390) {
     assert(Math.abs(email.top - sms.top) <= 1 && sms.left >= email.right,
@@ -303,6 +318,26 @@ async function main() {
         await assertNoSeriousAxeIssues(page, surface);
         await context.close();
       }
+    }
+    // A refused form: the wrong current password is answered in place, and the error is in the
+    // form's own section, not at the top of the page.
+    {
+      const { context, page } = await signedInPage(browser, withPhone, 390, 844);
+      const surface = 'Two-step verification, wrong current password, 390px';
+      await page.goto(`${withPhone.origin}/portal/account`, { waitUntil: 'load' });
+      await page.locator('#mfa-current-password').fill('not-the-password');
+      await Promise.all([
+        page.waitForURL(/\/portal\/account\/mfa$/),
+        page.locator('#mfa form button[type="submit"]').click(),
+      ]);
+      const state = await settledNoticeState(page);
+      assert(state.count === 1 && state.section === 'mfa' && state.role === 'alert' && state.focused,
+        `${surface}: the error is ${JSON.stringify([state.count, state.section, state.role, state.focused])}`);
+      assert(flat(state.text) === flat(text.account_change_error), `${surface}: the error reads ${JSON.stringify(flat(state.text))}`);
+      assert(state.announcedAbove === 0, `${surface}: an error is also shown above the sections`);
+      assert(state.top >= 0 && state.bottom <= state.viewportHeight + 1, `${surface}: the error is off screen`);
+      await page.screenshot({ path: path.join(screenshotDir, 'account-mfa-refused-390.png') });
+      await context.close();
     }
     // A real submission: choose the text message card, give the password, and land on the message.
     {
