@@ -705,12 +705,14 @@ def _booking_prompt_update_recipient(
             or_(
                 and_(
                     PatientPortalBookingPrompt.status == BOOKING_PROMPT_STATUS_BOOKED,
-                    select(PatientPortalBookingChoice.id).where(
+                    select(PatientPortalBookingChoice.id)
+                    .where(
                         PatientPortalBookingChoice.prompt_id == PatientPortalBookingPrompt.id,
                         PatientPortalBookingChoice.state == BOOKING_CHOICE_STATE_BOOKED,
                         PatientPortalBookingChoice.starts_at
                         > utc_now() - BOOKED_TIME_RETENTION_AFTER_START,
-                    ).exists(),
+                    )
+                    .exists(),
                 ),
                 and_(
                     PatientPortalBookingPrompt.status != BOOKING_PROMPT_STATUS_BOOKED,
@@ -1008,8 +1010,7 @@ def _materialize_password_reset_request(
     email = payload.get("email")
     client_reference_hash = payload.get("client_reference_hash")
     if not all(
-        isinstance(value, str) and value
-        for value in (username, email, client_reference_hash)
+        isinstance(value, str) and value for value in (username, email, client_reference_hash)
     ):
         raise OutboxPayloadError("password reset request payload is invalid")
 

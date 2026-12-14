@@ -4,14 +4,14 @@
 """Queueing hook and outbox worker for myCarlos "documents ready" notices (P2).
 
 `queue_documents_ready` runs inside the transaction that inserts a new mailbox copy, so a
-rollback drops the copy and its intents together. `AvailabilityDispatcher` drains the outbox:
-it claims one row with a lease and a fresh fencing token, commits the claim, reads the owner's
+rollback drops the copy and its intents together. `AvailabilityDispatcher` drains its clinic's
+outbox: it claims one row with a lease and a fresh fencing token, commits, reads the owner's
 current state, calls the policy core's `dispatch()` outside any transaction, and writes the
 decision back only while its token still holds the lease.
 
 Off unless PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED, _MAILBOX_ENABLED and _AVAILABILITY_ENABLED
 are all on AND the runtime carries an `AvailabilityDispatch` (transports with credentials plus
-notice keys). Nothing builds one from settings yet, so nothing sends. No audit events, no log
+notice keys). The iPhone push configuration can supply an APNs transport. No audit events, no log
 line with an id, token, handle or provider text; a fault is reported by exception class only.
 """
 
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 import anyio
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from carlos_patient_portal.mailbox_models import MailboxCopy
@@ -166,12 +166,23 @@ class Claim:
     lease: DispatchLease
 
 
+def _outbox_for_clinic(clinic_id: str) -> ColumnElement[bool]:
+    # Keep the outer lock on the outbox alone; its subscription owns the clinic via the account.
+    subscription = PatientPortalMyCarlosAvailabilitySubscription
+    return PatientPortalMyCarlosAvailabilityOutbox.subscription_id.in_(
+        select(subscription.subscription_id)
+        .join(PatientPortalAccount, PatientPortalAccount.id == subscription.account_id)
+        .where(PatientPortalAccount.clinic_id == clinic_id)
+    )
+
+
 @dataclass
 class AvailabilityDispatcher:
     """Claims, sends and settles outbox rows; one row per `process_one` call."""
 
     session_factory: sessionmaker[Session]
     config: AvailabilityDispatch
+    clinic_id: str = field(kw_only=True)
     server_enabled: bool = False
     clock: Callable[[], int] = field(default=lambda: int(time()))
 
@@ -190,7 +201,9 @@ class AvailabilityDispatcher:
         intent = claim.lease.intent
         with self.session_factory() as session, session.begin():
             try:
-                current = current_availability(session, intent, now=self.clock())
+                current = current_availability(
+                    session, intent, clinic_id=self.clinic_id, now=self.clock()
+                )
             except AvailabilityError:
                 # A stored subscription the policy core refuses permits nothing.
                 current = CurrentAvailability(None, False, False, 0)
@@ -206,30 +219,31 @@ class AvailabilityDispatcher:
             # The lease ran out before the send; the row is reclaimed with a fresh token.
             return decision.status
         with self.session_factory() as session, session.begin():
-            return settle(session, claim.row_id, claim.lease, decision, now=self.clock())
+            return settle(
+                session,
+                claim.row_id,
+                claim.lease,
+                decision,
+                clinic_id=self.clinic_id,
+                now=self.clock(),
+            )
 
     def prune(self) -> int:
         """Deletes up to PRUNE_BATCH closed rows past their retention; how many went."""
         cutoff = self.clock() - DONE_RETENTION_SECONDS
-        with self.session_factory() as session, session.begin():
-            ids = list(
-                session.scalars(
-                    select(PatientPortalMyCarlosAvailabilityOutbox.id)
-                    .where(
-                        PatientPortalMyCarlosAvailabilityOutbox.status == STATUS_DONE,
-                        PatientPortalMyCarlosAvailabilityOutbox.expires_at <= cutoff,
-                    )
-                    .order_by(PatientPortalMyCarlosAvailabilityOutbox.id)
-                    .limit(PRUNE_BATCH)
-                )
+        outbox = PatientPortalMyCarlosAvailabilityOutbox
+        ids = (
+            select(outbox.id)
+            .where(
+                _outbox_for_clinic(self.clinic_id),
+                outbox.status == STATUS_DONE,
+                outbox.expires_at <= cutoff,
             )
-            if ids:
-                session.execute(
-                    delete(PatientPortalMyCarlosAvailabilityOutbox).where(
-                        PatientPortalMyCarlosAvailabilityOutbox.id.in_(ids)
-                    )
-                )
-        return len(ids)
+            .order_by(outbox.id)
+            .limit(PRUNE_BATCH)
+        )
+        with self.session_factory() as session, session.begin():
+            return session.connection().execute(delete(outbox).where(outbox.id.in_(ids))).rowcount
 
     def claim(self) -> Claim | str | None:
         """Leases the next due row with a fresh token and commits; None when nothing is due.
@@ -244,11 +258,12 @@ class AvailabilityDispatcher:
             row = session.scalars(
                 select(outbox)
                 .where(
+                    _outbox_for_clinic(self.clinic_id),
                     or_(
                         (outbox.status == STATUS_PENDING)
                         & (outbox.next_attempt_at.is_(None) | (outbox.next_attempt_at <= now)),
                         (outbox.status == STATUS_LEASED) & (outbox.lease_until <= now),
-                    )
+                    ),
                 )
                 .order_by(outbox.id)
                 .limit(1)
@@ -284,19 +299,25 @@ class AvailabilityDispatcher:
 
 
 def current_availability(
-    session: Session, intent: OutboxIntent, *, now: int
+    session: Session, intent: OutboxIntent, *, clinic_id: str, now: int
 ) -> CurrentAvailability:
     """The dispatch-time read: subscription, account and device state, newest waiting copy."""
     owner = intent.owner
+    account_status = session.scalar(
+        select(PatientPortalAccount.status).where(
+            PatientPortalAccount.id == owner.account_id,
+            PatientPortalAccount.clinic_id == clinic_id,
+        )
+    )
+    if account_status is None:
+        return CurrentAvailability(None, False, False, 0)
     row = session.scalars(
         select(PatientPortalMyCarlosAvailabilitySubscription).where(
             PatientPortalMyCarlosAvailabilitySubscription.subscription_id
-            == str(intent.hint.subscription_id)
+            == str(intent.hint.subscription_id),
+            PatientPortalMyCarlosAvailabilitySubscription.account_id == owner.account_id,
         )
     ).first()
-    account_status = session.scalar(
-        select(PatientPortalAccount.status).where(PatientPortalAccount.id == owner.account_id)
-    )
     device_status = session.scalar(
         select(PatientPortalMyCarlosDevice.status).where(
             PatientPortalMyCarlosDevice.id == owner.device_id,
@@ -305,6 +326,7 @@ def current_availability(
     )
     latest = session.scalar(
         select(func.max(MailboxCopy.sequence)).where(
+            MailboxCopy.clinic_id == clinic_id,
             MailboxCopy.account_id == owner.account_id,
             MailboxCopy.device_id == owner.device_id,
             MailboxCopy.status == "waiting",
@@ -341,7 +363,13 @@ def _release(
 
 
 def settle(
-    session: Session, row_id: int, lease: DispatchLease, decision: DispatchDecision, *, now: int
+    session: Session,
+    row_id: int,
+    lease: DispatchLease,
+    decision: DispatchDecision,
+    *,
+    clinic_id: str,
+    now: int,
 ) -> str:
     """Writes `decision` only while `lease` still holds the row, unexpired; what was written.
 
@@ -350,7 +378,9 @@ def settle(
     but only if the subscription still has the lease's epoch and destination.
     """
     outbox = PatientPortalMyCarlosAvailabilityOutbox
-    row = session.scalars(select(outbox).where(outbox.id == row_id).with_for_update()).first()
+    row = session.scalars(
+        select(outbox).where(outbox.id == row_id, _outbox_for_clinic(clinic_id)).with_for_update()
+    ).first()
     if (
         row is None
         or row.status != STATUS_LEASED
@@ -452,7 +482,9 @@ def dispatcher_for(runtime: PortalRuntime) -> AvailabilityDispatcher | None:
         and isinstance(config, AvailabilityDispatch)
     ):
         return None
-    return AvailabilityDispatcher(runtime.session_factory, config, server_enabled=True)
+    return AvailabilityDispatcher(
+        runtime.session_factory, config, clinic_id=settings.clinic_id, server_enabled=True
+    )
 
 
 async def run_dispatch_worker(

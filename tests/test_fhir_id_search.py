@@ -19,6 +19,15 @@ from tests.support import (
     migrated_development_app,
     sign_in_patient_api_session,
 )
+from tests.test_fhir_organization_practitioner_audit import (
+    CLINIC,
+    FOREIGN_PROVIDER_ID,
+    FOREIGN_PROVIDER_NAME,
+    OWN_PROVIDER_ID,
+    OWN_PROVIDER_NAME,
+    practitioner_id,
+    signed_in_patient,
+)
 
 
 def test_document_id_search_preserves_compartment_visibility_and_single_result_paging() -> None:
@@ -94,6 +103,13 @@ def test_document_id_search_preserves_compartment_visibility_and_single_result_p
             assert hidden["total"] == 0
             assert hidden.get("entry", []) == []
 
+        alternate_spelling = f"0{ids['chosen']}"
+        assert search(alternate_spelling)["total"] == 0
+        assert (
+            client.get(f"/fhir/DocumentReference/{alternate_spelling}", headers=headers).status_code
+            == 404
+        )
+
         wrong_subject = "Patient/" + build_fhir_patient_id("default", 5678)
         mismatched = search(ids["chosen"], subject=wrong_subject)
         assert mismatched["total"] == 0
@@ -121,3 +137,51 @@ def test_document_id_search_preserves_compartment_visibility_and_single_result_p
         published = search(ids["pending"])
         assert published["total"] == 1
         assert [entry["resource"]["id"] for entry in published["entry"]] == [str(ids["pending"])]
+
+
+def test_zero_count_returns_only_the_scoped_total_and_self_link() -> None:
+    app, client, headers = signed_in_patient()
+    with app.state.session_factory.begin() as session:
+        # Two visible documents from one practitioner, plus the fixture's foreign patient
+        # and a different clinic's document for the same demographic number.
+        for clinic in (CLINIC, "other-clinic"):
+            create_unlock_secret(
+                session,
+                clinic_id=clinic,
+                demographic_no=1234,
+                created_by=OWN_PROVIDER_NAME,
+                created_by_id=OWN_PROVIDER_ID if clinic == CLINIC else "FAKE-other-clinic",
+                encryption_secret=UNLOCK_SECRET_ENCRYPTION_SECRET,
+                secret="FAKE private passphrase",
+                source_reference="FAKE-count-document",
+            )
+
+    def check(resource, expected, **filters):
+        params = {"_count": "0", **filters}
+        response = client.get(f"/fhir/{resource}", headers=headers, params=params)
+        assert response.status_code == 200
+        bundle = response.json()
+        Bundle(bundle)
+        assert bundle["type"] == "searchset"
+        assert bundle["total"] == expected
+        assert bundle.get("entry", []) == []
+        (self_link,) = bundle["link"]
+        assert self_link["relation"] == "self"
+        query = parse_qs(urlsplit(self_link["url"]).query)
+        assert all(query[key] == [value] for key, value in params.items())
+
+    for resource, total in (
+        ("Patient", 1),
+        ("Organization", 1),
+        ("Practitioner", 1),
+        ("DocumentReference", 2),
+    ):
+        check(resource, total)
+        check(resource, total, _offset="17")
+        check(resource, 0, _id="FAKE-not-issued")
+        normal = client.get(f"/fhir/{resource}", headers=headers).json()
+        check(resource, 1, _id=normal["entry"][0]["resource"]["id"])
+
+    check("Practitioner", 0, _id=practitioner_id(FOREIGN_PROVIDER_NAME, FOREIGN_PROVIDER_ID))
+    check("DocumentReference", 0, subject="Patient/" + build_fhir_patient_id(CLINIC, 5678))
+    check("DocumentReference", 2, subject="Patient/" + build_fhir_patient_id(CLINIC, 1234))

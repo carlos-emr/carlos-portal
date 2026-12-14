@@ -137,6 +137,53 @@ def test_a_phone_added_with_its_code_sent_shows_the_field_masked_and_never_the_n
         assert "613-555" not in text
 
 
+@pytest.mark.parametrize("age_seconds", [0, 1])
+def test_rotation_hides_the_old_proposal_and_allows_a_fresh_one(age_seconds: int) -> None:
+    app, client, sms = signed_in_app()
+    submit_contact_change(app, client, phone_number=NEW_PHONE)
+    with app.state.session_factory.begin() as session:
+        proposal = session.scalars(select(PatientPortalEmailChangeRequest)).one()
+        account = session.get(PatientPortalAccount, proposal.account_id)
+        proposal.created_at = account.password_updated_at - timedelta(seconds=age_seconds)
+
+    page = account_page(client)
+    assert_block_hidden(page)
+    for action in (CONFIRM_ACTION, RESEND_ACTION):
+        response = client.post(
+            action,
+            data={
+                "csrf_token": csrf_token_from_response(page),
+                "phone_confirmation_code": sms.messages[0]["code"],
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert "phone-confirmation-invalid" in response.headers["location"]
+    assert len(sms.messages) == 1
+
+    submit_contact_change(app, client, phone_number=NEW_PHONE)
+    page = account_page(client)
+    assert CONFIRM_ACTION in page.text and RESEND_ACTION in page.text
+    assert len(sms.messages) == 2
+    confirmed = client.post(
+        CONFIRM_ACTION,
+        data={
+            "csrf_token": csrf_token_from_response(page),
+            "phone_confirmation_code": sms.messages[-1]["code"],
+        },
+        follow_redirects=False,
+    )
+    assert confirmed.status_code == 303
+    with app.state.session_factory() as session:
+        old, new = session.scalars(
+            select(PatientPortalEmailChangeRequest).order_by(PatientPortalEmailChangeRequest.id)
+        ).all()
+        assert old.status == EMAIL_CHANGE_STATUS_REVOKED
+        assert old.phone_confirmed_at is None
+        assert new.phone_confirmed_at is not None
+    assert_block_hidden(account_page(client))
+
+
 def test_a_confirmed_phone_hides_the_block_again() -> None:
     app, client, sms_sender = signed_in_app()
     submit_contact_change(app, client, phone_number=NEW_PHONE)

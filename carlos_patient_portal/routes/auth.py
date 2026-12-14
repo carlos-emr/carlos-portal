@@ -265,6 +265,7 @@ def build_auth_dependencies(
         return get_mfa_challenge_delivery_state(
             session,
             payload.mfa_challenge_token,
+            clinic_id=runtime.settings.clinic_id,
             challenge_token_secret=runtime.token_keys.mfa,
             preferred_delivery_method=preferred_delivery_method,
             allow_email=auth_policy.allow_email_mfa,
@@ -479,6 +480,7 @@ def register_mfa_routes(
             delivery = await run_in_threadpool(
                 resend_mfa_challenge,
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 challenge_token=payload.mfa_challenge_token,
                 delivery_method=payload.mfa_delivery_method,
                 policy=deps.auth_policy,
@@ -622,6 +624,7 @@ def register_mfa_routes(
             session_token = await run_in_threadpool(
                 verify_mfa_challenge,
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 challenge_token=payload.mfa_challenge_token,
                 code=payload.code,
                 policy=deps.auth_policy,
@@ -699,6 +702,7 @@ def register_mfa_routes(
                     get_mfa_challenge_for_token,
                     session,
                     payload.mfa_challenge_token,
+                    clinic_id=runtime.settings.clinic_id,
                     challenge_token_secret=runtime.token_keys.mfa,
                 )
                 if (
@@ -756,6 +760,7 @@ def register_mfa_routes(
                 get_mfa_challenge_delivery_state,
                 session,
                 challenge_token,
+                clinic_id=runtime.settings.clinic_id,
                 challenge_token_secret=runtime.token_keys.mfa,
                 allow_email=deps.auth_policy.allow_email_mfa,
             )
@@ -1180,6 +1185,7 @@ def register_logout_route(
         try:
             logout_patient_session(
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 session_token=session_token,
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,

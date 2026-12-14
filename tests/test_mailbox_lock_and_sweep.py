@@ -176,7 +176,12 @@ def test_the_expiry_sweep_removes_a_removed_devices_copies_instead_of_expiring_t
         device.status, device.removed_by = "removed", "patient"
         device.removed_at = datetime.fromtimestamp(NOW, tz=UTC)
     after_expiry = OUTER["expires_at"] + 1
-    assert mailbox.expire_batch(app.state.session_factory, clock=lambda: after_expiry) == 0
+    assert (
+        mailbox.expire_batch(
+            app.state.session_factory, clinic_id="clinic-a", clock=lambda: after_expiry
+        )
+        == 0
+    )
     with app.state.session_factory() as session:
         # The device was removed, so its copy ends as "removed" with one device_removed event,
         # not as "expired", and its blob and counters are released all the same.
@@ -187,7 +192,12 @@ def test_the_expiry_sweep_removes_a_removed_devices_copies_instead_of_expiring_t
             "waiting": (0, 0),
         }
     # A second sweep finds nothing waiting and records no second device_removed event.
-    assert mailbox.expire_batch(app.state.session_factory, clock=lambda: after_expiry + 60) == 0
+    assert (
+        mailbox.expire_batch(
+            app.state.session_factory, clinic_id="clinic-a", clock=lambda: after_expiry + 60
+        )
+        == 0
+    )
     with app.state.session_factory() as session:
         assert held(session)["events"] == ["device_removed", "removed"]
 
@@ -196,10 +206,18 @@ def test_the_expiry_sweep_expires_an_active_devices_copy_and_counts_it(http_mail
     app, _client, _proxy = http_mailbox
     admit(app)
     # Not yet due: nothing is touched.
-    assert mailbox.expire_batch(app.state.session_factory, clock=lambda: NOW) == 0
+    assert (
+        mailbox.expire_batch(app.state.session_factory, clinic_id="clinic-a", clock=lambda: NOW)
+        == 0
+    )
     with app.state.session_factory() as session:
         assert held(session)["copies"] == ["waiting"]
-    assert mailbox.expire_batch(app.state.session_factory, clock=lambda: OUTER["expires_at"]) == 1
+    assert (
+        mailbox.expire_batch(
+            app.state.session_factory, clinic_id="clinic-a", clock=lambda: OUTER["expires_at"]
+        )
+        == 1
+    )
     with app.state.session_factory() as session:
         assert held(session) == {
             "copies": ["expired"],

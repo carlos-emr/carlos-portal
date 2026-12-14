@@ -136,8 +136,12 @@ def test_a_replacement_leaves_another_clinics_pending_invite_for_the_same_number
     client = TestClient(app)
     with app.state.session_factory.begin() as session:
         foreign_invite, _ = store_invite(
-            session, 1234, "Other Clinic Staff", identity_proof=seeded_identity_proof(),
-            proof_secret=IDENTITY_PROOF_SECRET, clinic_id="clinic-b",
+            session,
+            1234,
+            "Other Clinic Staff",
+            identity_proof=seeded_identity_proof(),
+            proof_secret=IDENTITY_PROOF_SECRET,
+            clinic_id="clinic-b",
         )
         foreign = foreign_invite.id
 

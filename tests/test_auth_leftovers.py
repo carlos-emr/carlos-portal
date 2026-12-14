@@ -15,7 +15,7 @@ from tests.test_auth_refusals import signed_in
 def state(app, keys, token):
     with app.state.session_factory() as session:
         return auth.get_mfa_challenge_delivery_state(
-            session, token, challenge_token_secret=keys.mfa
+            session, token, clinic_id=app.state.settings.clinic_id, challenge_token_secret=keys.mfa
         )
 
 

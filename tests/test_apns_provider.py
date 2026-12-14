@@ -270,11 +270,18 @@ def test_a_token_goes_to_the_host_of_its_own_environment(environment: str, host:
     assert request.url == f"{host}/3/device/{TOKEN}"
 
 
-def test_an_unknown_environment_is_a_gone_destination_and_nothing_is_sent() -> None:
-    for table in ({}, {DESTINATION: "staging"}, {DESTINATION: ""}):
-        t, http = transport(Environments(table), 200)
-        assert send(t) is ProviderResult.INVALID_DESTINATION
-        assert http.requests == []
+@pytest.mark.parametrize(
+    ("table", "result"),
+    [
+        ({}, ProviderResult.TRANSIENT_FAILURE),
+        ({DESTINATION: "staging"}, ProviderResult.PERMANENT_FAILURE),
+        ({DESTINATION: ""}, ProviderResult.PERMANENT_FAILURE),
+    ],
+)
+def test_missing_or_malformed_local_environment_preserves_enrollment(table, result) -> None:
+    t, http = transport(Environments(table), 200)
+    assert send(t) is result
+    assert http.requests == []
 
 
 def test_without_an_environment_source_the_configured_host_is_used() -> None:

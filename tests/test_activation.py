@@ -526,10 +526,24 @@ def test_patient_activation_can_enroll_sms_mfa_when_sender_is_configured() -> No
         json=seeded_invite_request(),
     )
 
+    invite_token = create_response.json()["invite_token"]
+    refused = client.post(
+        "/auth/activate",
+        json=activation_request(
+            invite_token,
+            mfa_delivery_method="sms",
+            phone_number="+1 613 555 0199;ext=22",
+        ),
+    )
+    with app.state.session_factory() as session:
+        assert session.scalar(select(PatientPortalAccount.phone_number)) is None
+    assert refused.status_code == 400
+    assert sms_sender.messages == []
+
     activated = client.post(
         "/auth/activate",
         json=activation_request(
-            create_response.json()["invite_token"],
+            invite_token,
             mfa_delivery_method="sms",
             phone_number="+1 613 555 0199",
         ),
@@ -685,9 +699,10 @@ def test_throttled_activation_skips_expensive_password_strength_analysis(
         activation_max_failures_per_client=1,
     )
     client = TestClient(app)
-    assert client.post(
-        "/auth/activate", json=activation_request("forged-invite-token")
-    ).status_code == 400
+    assert (
+        client.post("/auth/activate", json=activation_request("forged-invite-token")).status_code
+        == 400
+    )
 
     def fail_if_called(*_args: object, **_kwargs: object) -> dict[str, object]:
         pytest.fail("password strength analysis ran for a throttled activation")

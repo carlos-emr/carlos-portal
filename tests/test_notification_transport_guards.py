@@ -34,9 +34,7 @@ WNS = nt.WnsConfig("ms-app://S-1-15-2-1-2-3-4-5-6-7", "fake-client-secret")
 
 
 def wns_send(handle: str, *responses: int):
-    transport = sup.RecordingWnsTransport(
-        WNS, sup.FixedHandles({DESTINATION: handle}), *responses
-    )
+    transport = sup.RecordingWnsTransport(WNS, sup.FixedHandles({DESTINATION: handle}), *responses)
     result = transport.send(
         destination_id=DESTINATION,
         platform=PushPlatform.WINDOWS_WNS,

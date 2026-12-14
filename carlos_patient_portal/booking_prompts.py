@@ -240,7 +240,8 @@ def create_booking_prompt(
     normalized_clinic_id = normalize_clinic_id(clinic_id)
     normalized_operation_id = _normalize_operation_id(operation_id)
     normalized_suggested_by = (
-        None if suggested_by is None or not suggested_by.strip()
+        None
+        if suggested_by is None or not suggested_by.strip()
         else normalize_staff_actor(suggested_by)
     )
     normalized_created_by = normalize_staff_actor(created_by)
@@ -532,12 +533,15 @@ def list_active_prompts_for_account(
 
 
 def count_unread_prompts_for_account(session: Session, account_id: int) -> int:
-    return session.scalar(
-        select(func.count(PatientPortalBookingPrompt.id)).where(
-            *_active_for_account(account_id, utc_now()),
-            PatientPortalBookingPrompt.status == BOOKING_PROMPT_STATUS_SENT,
+    return (
+        session.scalar(
+            select(func.count(PatientPortalBookingPrompt.id)).where(
+                *_active_for_account(account_id, utc_now()),
+                PatientPortalBookingPrompt.status == BOOKING_PROMPT_STATUS_SENT,
+            )
         )
-    ) or 0
+        or 0
+    )
 
 
 def open_booking_prompt(

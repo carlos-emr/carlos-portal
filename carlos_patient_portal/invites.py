@@ -445,12 +445,12 @@ def get_invite(
     lock: bool = False,
 ) -> PatientPortalInvite:
     statement = select(PatientPortalInvite).where(PatientPortalInvite.id == invite_id)
+    if clinic_id is not None:
+        statement = statement.where(PatientPortalInvite.clinic_id == normalize_clinic_id(clinic_id))
     if lock:
         statement = statement.with_for_update()
     invite = session.scalar(statement)
-    if invite is None or (
-        clinic_id is not None and invite.clinic_id != normalize_clinic_id(clinic_id)
-    ):
+    if invite is None:
         raise InviteNotFoundError()
     return invite
 

@@ -37,7 +37,7 @@ from carlos_patient_portal.models import (
     utc_now,
 )
 from carlos_patient_portal.self_signup import (
-    SIGNUP_HEALTH_CARD_RESOURCE_TYPE,
+    SIGNUP_REQUEST_RESOURCE_TYPE,
     hash_signup_health_card,
     summarize_signup_backlog,
 )
@@ -125,7 +125,9 @@ def store_requests(app, count: int = 1, *, first_card: int = 9876543210) -> None
 def stored_rows(app) -> list[PatientPortalSignupRequest]:
     with app.state.session_factory() as session:
         return list(
-            session.scalars(select(PatientPortalSignupRequest).order_by(PatientPortalSignupRequest.id))
+            session.scalars(
+                select(PatientPortalSignupRequest).order_by(PatientPortalSignupRequest.id)
+            )
         )
 
 
@@ -398,8 +400,8 @@ def test_a_request_whose_payload_does_not_authenticate_is_quarantined_and_audite
     assert quarantined.lease_token_hash is not None
     assert quarantined.lease_expires_at == quarantined.expires_at
     failed = [row for row in audit_rows(app, AUDIT_EVENT_SIGNUP_CLAIM) if row.outcome == "failure"]
-    assert [(row.reason, row.resource_type) for row in failed] == [
-        ("payload_unreadable", SIGNUP_HEALTH_CARD_RESOURCE_TYPE)
+    assert [(row.reason, row.resource_type, row.resource_id) for row in failed] == [
+        ("payload_unreadable", SIGNUP_REQUEST_RESOURCE_TYPE, "1")
     ]
     # No token can report a result for it.
     assert report(client, 1, "A" * 43, "no_match").status_code == 404
@@ -749,16 +751,16 @@ def test_every_refused_result_leaves_an_audit_row_the_caller_never_sees() -> Non
     assert {row.outcome for row in refusals} == {"failure"}
     assert {(row.actor_type, row.actor_id) for row in refusals} == {("system", "job:signup-poll")}
     assert all(row.assertion_key_id and row.assertion_id for row in refusals)
-    hashes = {
-        row.reason: (row.resource_type, row.resource_id)
-        for row in refusals
+    resources = {row.reason: (row.resource_type, row.resource_id) for row in refusals}
+    # An unknown id names no request; the others name the request they were about, by its id.
+    # None carries a health card hash.
+    assert resources == {
+        "request_not_found": (None, None),
+        "lease_token_mismatch": (SIGNUP_REQUEST_RESOURCE_TYPE, "2"),
+        "lease_expired": (SIGNUP_REQUEST_RESOURCE_TYPE, "3"),
+        "result_conflict": (SIGNUP_REQUEST_RESOURCE_TYPE, "1"),
+        "invite_not_for_request": (SIGNUP_REQUEST_RESOURCE_TYPE, "2"),
     }
-    # An unknown id names no request; the others carry only the keyed health-card hash.
-    assert hashes["request_not_found"] == (None, None)
-    for reason in list(attempts)[1:]:
-        resource_type, resource_id = hashes[reason]
-        assert resource_type == SIGNUP_HEALTH_CARD_RESOURCE_TYPE
-        assert resource_id is not None and len(resource_id) == 64
     everything = json.dumps(
         [
             {column.name: str(getattr(row, column.name)) for column in row.__table__.columns}
@@ -803,9 +805,10 @@ def test_a_lease_token_that_cannot_be_one_is_refused(token: str) -> None:
     client = client_at(app, "198.51.100.1")
     claimed(claim(client))
 
-    assert post_job(
-        client, result_path(1), {"lease_token": token, "result": "no_match"}
-    ).status_code == 422
+    assert (
+        post_job(client, result_path(1), {"lease_token": token, "result": "no_match"}).status_code
+        == 422
+    )
 
 
 def test_a_result_is_taken_while_self_sign_up_is_off_so_leased_details_can_be_deleted() -> None:
@@ -840,7 +843,7 @@ def test_a_result_is_taken_while_self_sign_up_is_off_so_leased_details_can_be_de
 # --------------------------------------------------------------------------------------------
 
 
-def test_audit_rows_carry_only_keyed_hashes_the_actor_and_the_invite(caplog) -> None:
+def test_audit_rows_carry_the_request_id_the_actor_and_the_invite_but_no_card(caplog) -> None:
     caplog.set_level(logging.DEBUG)
     app = signup_app()
     store_requests(app, 1)
@@ -862,8 +865,7 @@ def test_audit_rows_carry_only_keyed_hashes_the_actor_and_the_invite(caplog) -> 
         assert row.actor == "Patient self sign-up"
         assert row.actor_id == "job:signup-poll"
         assert row.clinic_id == CLINIC
-        assert row.resource_type == SIGNUP_HEALTH_CARD_RESOURCE_TYPE
-        assert row.resource_id == expected_hash
+        assert (row.resource_type, row.resource_id) == (SIGNUP_REQUEST_RESOURCE_TYPE, "1")
         assert row.assertion_key_id and row.assertion_id
     assert claim_row.invite_id is None
     assert (result_row.invite_id, result_row.reason) == (invite_id, "matched")
@@ -876,6 +878,8 @@ def test_audit_rows_carry_only_keyed_hashes_the_actor_and_the_invite(caplog) -> 
     for secret in (FAKE_EMAIL, FAKE_CARD_NORMALIZED, FAKE_HCN, FAKE_DOB, item["lease_token"]):
         assert secret not in everything
         assert secret not in caplog.text
+    # Nor the card's keyed hash, in any audit row of the flow (the sign-up's own included).
+    assert expected_hash not in everything
 
 
 def test_failed_calls_audit_and_say_nothing_about_the_request(caplog) -> None:
@@ -939,8 +943,14 @@ def test_the_database_refuses_a_result_that_leaves_the_details_in_place() -> Non
     store_requests(app, 1)
 
     with pytest.raises(IntegrityError):
-        update_row(app, 1, result="no_match", resulted_at=utc_now(), lease_token_hash="a" * 64,
-                   lease_expires_at=utc_now())
+        update_row(
+            app,
+            1,
+            result="no_match",
+            resulted_at=utc_now(),
+            lease_token_hash="a" * 64,
+            lease_expires_at=utc_now(),
+        )
     with pytest.raises(IntegrityError):
         update_row(app, 1, lease_token_hash="a" * 64)  # a token without an expiry
     with pytest.raises(IntegrityError):
@@ -987,9 +997,10 @@ def test_the_migration_keeps_stored_requests_and_refuses_to_downgrade_over_repor
                 },
             )
         command.upgrade(config, "head")
-        columns = {column["name"] for column in inspect(engine).get_columns(
-            "patient_portal_signup_requests"
-        )}
+        columns = {
+            column["name"]
+            for column in inspect(engine).get_columns("patient_portal_signup_requests")
+        }
         assert {
             "lease_token_hash",
             "lease_expires_at",
@@ -998,9 +1009,12 @@ def test_the_migration_keeps_stored_requests_and_refuses_to_downgrade_over_repor
             "resulted_at",
         } <= columns
         with engine.begin() as connection:
-            assert connection.scalar(
-                text("select count(*) from patient_portal_signup_requests where result is null")
-            ) == 1
+            assert (
+                connection.scalar(
+                    text("select count(*) from patient_portal_signup_requests where result is null")
+                )
+                == 1
+            )
             connection.execute(
                 text(
                     "update patient_portal_signup_requests set result = 'no_match', "
@@ -1037,9 +1051,10 @@ def test_the_migration_refuses_a_downgrade_over_claim_audit_events_and_otherwise
         with engine.begin() as connection:
             connection.execute(text("delete from patient_portal_audit_events"))
         command.downgrade(config, "0024_avail_device_removed")
-        columns = {column["name"] for column in inspect(engine).get_columns(
-            "patient_portal_signup_requests"
-        )}
+        columns = {
+            column["name"]
+            for column in inspect(engine).get_columns("patient_portal_signup_requests")
+        }
         assert "lease_token_hash" not in columns
         with pytest.raises(Exception, match="(?i)constraint"):
             with engine.begin() as connection:

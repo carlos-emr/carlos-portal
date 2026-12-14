@@ -72,9 +72,11 @@ def migrated(tmp_path: Path) -> Iterator[tuple[Engine, Config]]:
         engine.dispose()
 
 
-def add_owner(session: Session, label: str, *, status: str = "active") -> Owner:
+def add_owner(
+    session: Session, label: str, *, status: str = "active", clinic_id: str = "clinic-a"
+) -> Owner:
     account = PatientPortalAccount(
-        clinic_id="clinic-a",
+        clinic_id=clinic_id,
         demographic_no=abs(hash(label)) % 100000 + 1,
         username=f"fake.{label}",
         email=f"fake.{label}@example.test",

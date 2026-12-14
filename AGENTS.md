@@ -88,7 +88,8 @@ python -m tests.delivery_contract_reference
   of an id this portal issues, but it does identify the patient (username, account id, demographic
   number), so audit rows and their exports are patient data. Settings validation hides rejected
   input. Refusals carry fixed texts. Client
-  addresses and health card numbers in audit events are keyed hashes. See
+  addresses in audit events are keyed hashes; no audit row holds a sign-up health card number or
+  its hash (the per-card limit counts a short-lived table, and 0033 blanked the old rows). See
   [Security and privacy](docs/security-privacy.md).
 - **Every route belongs to a portal module.** A new route needs its `ROUTE_MODULES` entry in
   `modules.py` in the same change; `tests/test_module_gate.py` fails otherwise. See

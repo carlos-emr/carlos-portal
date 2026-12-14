@@ -158,6 +158,7 @@ def delivery_state(session, payload, keys, **kwargs):
     return auth.get_mfa_challenge_delivery_state(
         session,
         payload["mfa_challenge_token"],
+        clinic_id="default",
         challenge_token_secret=keys.mfa,
         **kwargs,
     )
@@ -419,7 +420,11 @@ def new_session_token(app, payload, keys, policy):
 
 def authenticate(session, keys, token, idle=IDLE):
     return auth.authenticate_session_token(
-        session, session_token=token, session_token_secret=keys.session, idle_timeout=idle
+        session,
+        clinic_id="default",
+        session_token=token,
+        session_token_secret=keys.session,
+        idle_timeout=idle,
     )
 
 
@@ -524,7 +529,11 @@ def test_logging_out_a_session_that_was_revoked_meanwhile_is_invalid(monkeypatch
     with app.state.session_factory() as session:
         with pytest.raises(auth.PortalSessionInvalidError):
             auth.logout_patient_session(
-                session, session_token=token, session_token_secret=keys.session, idle_timeout=IDLE
+                session,
+                clinic_id="default",
+                session_token=token,
+                session_token_secret=keys.session,
+                idle_timeout=IDLE,
             )
 
 
@@ -533,7 +542,11 @@ def test_logging_out_ends_the_session_once():
     token = new_session_token(app, payload, keys, policy)
     with app.state.session_factory() as session, session.begin():
         auth.logout_patient_session(
-            session, session_token=token, session_token_secret=keys.session, idle_timeout=IDLE
+            session,
+            clinic_id="default",
+            session_token=token,
+            session_token_secret=keys.session,
+            idle_timeout=IDLE,
         )
     assert revoked_reason(app) == (True, auth.SESSION_REVOKED_REASON_LOGOUT)
     assert refused_and_kept(app, keys, token)

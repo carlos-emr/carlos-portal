@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from carlos_patient_portal import invites
 from carlos_patient_portal.identity import IdentityProof
@@ -17,6 +17,7 @@ from tests.support import (
     DEV_ADMIN_TOKEN,
     activation_request,
     carlos_staff_headers,
+    create_service_invite,
     dev_admin_headers,
     parse_response_datetime,
 )
@@ -26,6 +27,44 @@ from tests.test_internal_api import (
     internal_app,
     invite_request,
 )
+
+
+def test_staff_revoke_loads_only_an_invite_from_the_authenticated_clinic() -> None:
+    app = internal_app()
+    client = TestClient(app)
+    with app.state.session_factory.begin() as session:
+        local, _ = create_service_invite(session, clinic_id="clinic-a")
+        foreign, _ = create_service_invite(session, clinic_id="clinic-b")
+        local_id, foreign_id = local.id, foreign.id
+
+    def revoke(invite_id: int):
+        return client.post(
+            f"/internal/carlos/invites/{invite_id}/revoke",
+            headers=carlos_headers("portal.invite.manage"),
+        )
+
+    loaded = []
+
+    def record_invite_load(session, instance):
+        if isinstance(instance, PatientPortalInvite):
+            loaded.append(instance.id)
+
+    factory = app.state.session_factory
+    event.listen(factory, "loaded_as_persistent", record_invite_load)
+    try:
+        refused = revoke(foreign_id)
+        assert refused.status_code == 404
+        assert refused.json()["detail"] == "invite not found"
+        assert loaded == []
+        assert revoke(local_id).status_code == 200
+        assert local_id in loaded
+        assert foreign_id not in loaded
+    finally:
+        event.remove(factory, "loaded_as_persistent", record_invite_load)
+
+    with factory() as session:
+        assert session.get(PatientPortalInvite, foreign_id).status == "pending"
+        assert session.get(PatientPortalInvite, local_id).status == "revoked"
 
 
 @pytest.mark.parametrize("endpoint", ["internal", "development"])

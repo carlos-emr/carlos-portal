@@ -383,7 +383,6 @@ class DestinationAndInputGuards(unittest.TestCase):
     def test_unknown_or_malformed_handles_are_invalid_destinations_and_send_nothing(self):
         cases = (
             (fcm(200, handle="short"), PushPlatform.ANDROID_FCM),
-            (apns(200, handle="not-hex"), PushPlatform.IOS_APNS),
             (wns(200, handle="http://db5.notify.windows.com/x"), PushPlatform.WINDOWS_WNS),
             (wns(200, handle="https://evil.example/x"), PushPlatform.WINDOWS_WNS),
             (
@@ -408,6 +407,11 @@ class DestinationAndInputGuards(unittest.TestCase):
             self.assertEqual(transport.requests, [])
         unknown = sup.RecordingFcmTransport(FCM, sup.FixedHandles({}))
         self.assertIs(send(unknown, PushPlatform.ANDROID_FCM), ProviderResult.INVALID_DESTINATION)
+
+    def test_a_malformed_local_apns_token_ends_only_the_current_attempt(self):
+        transport = apns(200, handle="not-hex")
+        self.assertIs(send(transport, PushPlatform.IOS_APNS), ProviderResult.PERMANENT_FAILURE)
+        self.assertEqual(transport.requests, [])
 
     def test_a_wrong_platform_ttl_or_collapse_key_is_a_wiring_fault_not_a_provider_outage(self):
         with self.assertRaises(TypeError):

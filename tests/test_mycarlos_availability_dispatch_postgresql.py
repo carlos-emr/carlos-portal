@@ -112,7 +112,9 @@ def test_a_retry_waits_for_a_concurrent_new_copy_and_hands_it_the_budget(pg) -> 
             request_pid.append(session.scalar(text("select pg_backend_pid()")))
             connected.set()
             decision = DispatchDecision("retry", retry_at=NOW + 30)
-            return settle(session, claim.row_id, claim.lease, decision, now=NOW)
+            return settle(
+                session, claim.row_id, claim.lease, decision, clinic_id="clinic-a", now=NOW
+            )
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with factory() as holder, holder.begin():
@@ -142,7 +144,9 @@ def test_a_provider_revocation_waits_for_an_upload_holding_the_device(pg) -> Non
             request_pid.append(session.scalar(text("select pg_backend_pid()")))
             connected.set()
             decision = DispatchDecision("invalid_destination", revoke_destination=True)
-            return settle(session, claim.row_id, claim.lease, decision, now=NOW)
+            return settle(
+                session, claim.row_id, claim.lease, decision, clinic_id="clinic-a", now=NOW
+            )
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with factory() as holder, holder.begin():

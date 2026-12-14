@@ -113,7 +113,7 @@ def add_copy(
     copy = MailboxCopy(
         account_id=owner.account_id,
         device_id=owner.device_id,
-        clinic_id="clinic-a",
+        clinic_id=session.get(PatientPortalAccount, owner.account_id).clinic_id,
         recipient_id="FAKE-recipient",
         device_key_id=device.device_key_id,
         delivery_id=f"00000000-0000-4000-8000-{sequence:012d}",
@@ -130,9 +130,11 @@ def add_copy(
     return copy
 
 
-def enrolled(factory, label: str, *, platform: str = "android_fcm") -> tuple[Owner, UUID, UUID]:
+def enrolled(
+    factory, label: str, *, platform: str = "android_fcm", clinic_id: str = "clinic-a"
+) -> tuple[Owner, UUID, UUID]:
     with factory() as session, session.begin():
-        owner = add_owner(session, label)
+        owner = add_owner(session, label, clinic_id=clinic_id)
         row, _ = enroll(
             session, owner, consent(platform=platform), now=datetime.fromtimestamp(NOW, tz=UTC)
         )
@@ -149,11 +151,12 @@ def fcm(destination: UUID, *responses: int | BaseException) -> RecordingFcmTrans
     return RecordingFcmTransport(FCM, FixedHandles({destination: FCM_HANDLE}), *responses)
 
 
-def worker(factory, clock: Clock, transports, *, server_enabled: bool = True):
+def worker(factory, clock: Clock, transports, *, server_enabled: bool = True, clinic_id="clinic-a"):
     return AvailabilityDispatcher(
         factory,
         AvailabilityDispatch(transports, FAKE_KEYS),
         server_enabled=server_enabled,
+        clinic_id=clinic_id,
         clock=clock,
     )
 
@@ -471,6 +474,7 @@ def test_a_stale_lease_holder_writes_nothing_after_a_reclaim(db) -> None:
                 first.row_id,
                 first.lease,
                 DispatchDecision("provider_accepted"),
+                clinic_id="clinic-a",
                 now=clock.now,
             )
             == "lease_lost"
@@ -514,7 +518,10 @@ def test_a_retry_after_revocation_does_not_bring_the_intent_back(db) -> None:
     with db() as session, session.begin():
         decision = DispatchDecision("retry", retry_at=NOW + 30)
         revoke(session, owner, sid)
-        assert settle(session, claim.row_id, claim.lease, decision, now=NOW) == "suppressed"
+        assert (
+            settle(session, claim.row_id, claim.lease, decision, clinic_id="clinic-a", now=NOW)
+            == "suppressed"
+        )
     assert [(r.status, r.last_decision) for r in outbox(db)] == [("done", "suppressed")]
 
 
@@ -567,6 +574,46 @@ def test_a_row_that_cannot_form_an_intent_is_closed_not_retried(db) -> None:
     assert [r.last_decision for r in outbox(db)] == ["invalid_row", "provider_accepted"]
 
 
+@pytest.mark.parametrize("reclaim", [False, True], ids=["pending", "expired-lease"])
+def test_each_dispatcher_delivers_and_prunes_only_its_clinics_notices(db, monkeypatch, reclaim):
+    clock = Clock()
+    other, other_sid, other_dest = enrolled(db, "other", clinic_id="clinic-b")
+    local, local_sid, local_dest = enrolled(db, "local")
+    other_transport, local_transport = fcm(other_dest, 200), fcm(local_dest, 200)
+    other_worker = worker(
+        db, clock, {PushPlatform.ANDROID_FCM: other_transport}, clinic_id="clinic-b"
+    )
+    local_worker = worker(db, clock, {PushPlatform.ANDROID_FCM: local_transport})
+    new_copy(db, other, 1)
+    new_copy(db, local, 1)
+    if reclaim:
+        lease = other_worker.claim()
+        clock.now = lease.lease.lease_until
+
+    assert local_worker.process_one() == "provider_accepted"
+    assert local_worker.claim() is None
+    other_row, local_row = outbox(db)
+    assert (other_row.subscription_id, other_row.status, other_row.attempts) == (
+        str(other_sid),
+        "leased" if reclaim else "pending",
+        int(reclaim),
+    )
+    assert (local_row.subscription_id, local_row.status) == (str(local_sid), "done")
+    claim = other_worker.claim()
+    assert local_worker.complete(claim) == "lease_lost"
+    assert outbox(db)[0].lease_token == str(claim.lease.lease_token)
+    assert len(local_transport.requests) == 1 and not other_transport.requests
+    assert other_worker.complete(claim) == "provider_accepted"
+    assert len(other_transport.requests) == 1
+
+    clock.now = local_row.expires_at + dispatch_module.DONE_RETENTION_SECONDS
+    monkeypatch.setattr(dispatch_module, "PRUNE_BATCH", 1)
+    assert local_worker.prune() == 1
+    assert [row.subscription_id for row in outbox(db)] == [str(other_sid)]
+    assert local_worker.prune() == 0
+    assert other_worker.prune() == 1
+
+
 def test_closed_rows_are_pruned_after_their_retention_and_open_ones_stay(db) -> None:
     owner, _sid, dest = enrolled(db, "prune")
     new_copy(db, owner, 1)
@@ -609,7 +656,7 @@ def test_the_worker_needs_every_switch_and_credentials(db, off: str) -> None:
 
     def runtime(dispatch, **changes):
         return SimpleNamespace(
-            settings=SimpleNamespace(**(switches | changes)),
+            settings=SimpleNamespace(clinic_id="clinic-b", **(switches | changes)),
             availability_dispatch=dispatch,
             session_factory=db,
         )
@@ -618,6 +665,7 @@ def test_the_worker_needs_every_switch_and_credentials(db, off: str) -> None:
     assert dispatcher_for(runtime(config, **{off: False})) is None
     ready = dispatcher_for(runtime(config))
     assert isinstance(ready, AvailabilityDispatcher) and ready.server_enabled is True
+    assert ready.clinic_id == "clinic-b"
 
 
 @pytest.mark.parametrize("configured", [False, True])

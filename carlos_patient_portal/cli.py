@@ -66,6 +66,7 @@ from carlos_patient_portal.delivery_outbox import (
     process_one_delivery,
 )
 from carlos_patient_portal.email_delivery import build_portal_email_sender
+from carlos_patient_portal.mailbox import expire_due_clinic_copies
 from carlos_patient_portal.maintenance import (
     DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     DEFAULT_TRANSIENT_RETENTION_DAYS,
@@ -189,9 +190,10 @@ def _postgresql_connection_identity(
     expected_search_path: str,
 ) -> tuple[str, str, str, str, bool, bool]:
     with engine.connect() as connection:
-        values = connection.execute(
-            text(
-                """
+        values = (
+            connection.execute(
+                text(
+                    """
                 SELECT
                   control_record.system_identifier::text AS system_identifier,
                   database_record.oid::text AS database_oid,
@@ -214,8 +216,11 @@ def _postgresql_connection_identity(
                 JOIN pg_database database_record
                   ON database_record.datname = current_database()
                 """
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         driver_connection = connection.connection.driver_connection
         postgres_connection = getattr(driver_connection, "pgconn", None)
         tls_enabled = bool(getattr(postgres_connection, "ssl_in_use", False))
@@ -548,15 +553,12 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
     database_url = settings.database_url
     if args.command == "prune-audit" and not args.dry_run:
         if settings.maintenance_database_url is None:
-            parser.error(
-                "PATIENT_PORTAL_MAINTENANCE_DATABASE_URL is required for audit deletion"
-            )
+            parser.error("PATIENT_PORTAL_MAINTENANCE_DATABASE_URL is required for audit deletion")
         runtime_url = make_url(settings.database_url)
         maintenance_url = make_url(settings.maintenance_database_url)
         same_database = (
             runtime_url.get_backend_name() == maintenance_url.get_backend_name()
-            and (runtime_url.host or "").casefold()
-            == (maintenance_url.host or "").casefold()
+            and (runtime_url.host or "").casefold() == (maintenance_url.host or "").casefold()
             and (runtime_url.port or 5432) == (maintenance_url.port or 5432)
             and runtime_url.database == maintenance_url.database
         )
@@ -632,10 +634,22 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                 cleanup_result = cleanup_transient_auth_rows(
                     session,
                     before=cutoff,
+                    clinic_id=settings.clinic_id,
                     batch_size=args.batch_size,
                     dry_run=args.dry_run,
                 )
                 session.commit()
+                # A clinic can turn off pickup with sealed copies still under hold. The
+                # web expiry worker then stops. Use the same per-copy transaction at cleanup.
+                mailbox_count = 0
+                if not (settings.mycarlos_delivery_enabled and settings.mycarlos_mailbox_enabled):
+                    mailbox_count = expire_due_clinic_copies(
+                        session_factory,
+                        clinic_id=settings.clinic_id,
+                        limit=min(args.batch_size, 100),
+                        dry_run=args.dry_run,
+                    )
+                mailbox_label = "mailbox_due" if args.dry_run else "mailbox_expired"
                 action = "dry run completed" if args.dry_run else "cleanup completed"
                 # Every interpolated value is an aggregate row count, never a token or hash;
                 # `reset_records` is what draws the detector, and it is a COUNT of deleted rows.
@@ -646,6 +660,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"{action}: sessions={cleanup_result.sessions} "
                     f"mfa_challenges={cleanup_result.mfa_challenges} "
                     f"reset_records={cleanup_result.reset_records} "
+                    f"approval_codes={cleanup_result.approval_codes} "
                     f"email_change_requests={cleanup_result.email_change_requests} "
                     f"invites={cleanup_result.invites} "
                     f"outbound_deliveries={cleanup_result.outbound_deliveries} "
@@ -654,8 +669,9 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"booking_choice_times={cleanup_result.booking_choice_times} "
                     f"lapsed_booking_choices={cleanup_result.lapsed_booking_choices} "
                     f"signup_requests={cleanup_result.signup_requests} "
+                    f"signup_card_attempts={cleanup_result.signup_card_attempts} "
                     f"invite_proofs={cleanup_result.invite_proofs} "
-                    f"total={cleanup_result.total}"
+                    f"{mailbox_label}={mailbox_count} total={cleanup_result.total + mailbox_count}"
                 )
                 return
 

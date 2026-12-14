@@ -81,7 +81,7 @@ def test_expiry_refuses_a_waiting_copy_without_its_blob_and_leaves_it_waiting(fa
         waiting_before = session.scalar(select(MailboxClinic.waiting_count))
     after_expiry = VALUE.outer["expires_at"] + 1
     with pytest.raises(RuntimeError, match="Waiting copy lacks its single primary blob"):
-        expire_batch(factory, clock=lambda: after_expiry)
+        expire_batch(factory, clinic_id="clinic-a", clock=lambda: after_expiry)
     with factory() as session:
         # Rolled back: still waiting, never stamped terminal, and the clinic's counters unchanged.
         assert session.scalar(select(MailboxCopy.status)) == "waiting"

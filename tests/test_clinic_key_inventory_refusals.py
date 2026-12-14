@@ -38,9 +38,7 @@ def new_pair(curve: ec.EllipticCurve | None = None):
 
 
 def material(spki: bytes, status: str = "active", **fields) -> ClinicKeyMaterial:
-    return ClinicKeyMaterial(
-        kid=b64url(sha256(spki).digest()), spki=spki, status=status, **fields
-    )
+    return ClinicKeyMaterial(kid=b64url(sha256(spki).digest()), spki=spki, status=status, **fields)
 
 
 def signed_successor(predecessor_private, predecessor: ClinicKeyMaterial) -> ClinicKeyMaterial:
@@ -130,9 +128,7 @@ def test_the_bytes_stored_for_a_key_must_be_its_canonical_encoding_not_another_s
     right_kid = b64url(sha256(canonical).digest())
 
     with pytest.raises(ClinicKeyInventoryError) as refused:
-        checked_public_key(
-            ClinicKeyMaterial(kid=right_kid, spki=other_spelling, status="active")
-        )
+        checked_public_key(ClinicKeyMaterial(kid=right_kid, spki=other_spelling, status="active"))
 
     assert refused.value.code == "invalid_key"
     # The canonical bytes under the same kid are accepted.
