@@ -1465,6 +1465,10 @@ def portal_step(row, step, now):
     if kind == "decline":
         return portal_decline(row, now)
     if kind == "cancel":
+        if row["state"] == "submitted" and row["reserved_by"] == step[1]:
+            # This send already completed: cancel is refused (409 use_recall, the idempotency
+            # table) and nothing changes; only a recall can take it back now.
+            return "use_recall", row
         if request_state_now(row, now) == "reserved" and row["reserved_by"] == step[1]:
             return "cancelled", {**row, "state": "open", "reserved_by": None, "reserved_at": None}
         return "cancelled", row

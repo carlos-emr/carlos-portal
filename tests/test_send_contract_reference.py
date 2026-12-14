@@ -728,6 +728,9 @@ def test_there_are_never_two_completed_sends_for_one_window_in_any_order_of_even
                     # A window the clinic withdrew, or the patient declined, first is never
                     # completed afterwards.
                     assert not withdrawn_before, sequence
+                if step[0] == "cancel":
+                    # A send that has completed is never cancelled: 409 use_recall, row unchanged.
+                    assert (answer == "use_recall") == (step[1] in completed), sequence
             assert len(completed) <= 1, sequence
             if completed:
                 assert row["state"] == "submitted" and row["reserved_by"] in completed, sequence
