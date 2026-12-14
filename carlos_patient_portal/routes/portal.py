@@ -962,8 +962,17 @@ def register_portal_routes(
     def portal_messages(
         request: Request,
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
+        # A filter this list does not offer shows them all; a page past the end, the last page.
+        filter: Annotated[str | None, Query(max_length=16)] = None,
+        page: Annotated[int, Query(ge=1, le=MAX_DATABASE_ID)] = 1,
     ) -> Response:
-        return render_portal_page(request, session, active_module="messages")
+        return render_portal_page(
+            request,
+            session,
+            active_module="messages",
+            message_filter=filter,
+            message_page=page,
+        )
 
     @app.get("/portal/messages/{prompt_id}")
     def portal_message(

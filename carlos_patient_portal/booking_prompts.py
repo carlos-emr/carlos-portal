@@ -77,10 +77,10 @@ from carlos_patient_portal.models import (
     utc_now,
 )
 
-# The staff list and the patient's messages are capped rather than paginated: a patient with more
-# than this many live prompts is a misuse CARLOS should stop, not a page to scroll.
+# The staff list is capped rather than paginated: a patient with more than this many live prompts is
+# a misuse CARLOS should stop, not a page to scroll. The patient's Messages list is paged
+# (message_list.py), with the payment requests in the same list.
 MAX_STAFF_PROMPT_LIST = 100
-MAX_PATIENT_PROMPT_LIST = 50
 
 
 class BookingPromptNotFoundError(Exception):
@@ -511,24 +511,6 @@ def _active_for_account(account_id: int, now: datetime) -> tuple[ColumnElement[b
                 closed_after_expiry_notice(now),
             ),
         ),
-    )
-
-
-def list_active_prompts_for_account(
-    session: Session,
-    account_id: int,
-) -> list[PatientPortalBookingPrompt]:
-    """The patient's live prompts, newest first; withdrawn, expired, and past ones drop out."""
-    return list(
-        session.scalars(
-            select(PatientPortalBookingPrompt)
-            .where(*_active_for_account(account_id, utc_now()))
-            .order_by(
-                PatientPortalBookingPrompt.created_at.desc(),
-                PatientPortalBookingPrompt.id.desc(),
-            )
-            .limit(MAX_PATIENT_PROMPT_LIST)
-        )
     )
 
 

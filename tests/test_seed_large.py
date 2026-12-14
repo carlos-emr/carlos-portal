@@ -27,6 +27,7 @@ from carlos_patient_portal.models import (
     PatientPortalPaymentRequest,
     PatientPortalUnlockSecret,
 )
+from carlos_patient_portal.message_list import MESSAGE_PAGE_SIZE
 from carlos_patient_portal.presenters import EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
 from tests.seed_large import (
     DEVICE_COUNT,
@@ -126,9 +127,9 @@ def test_seed_large_should_fill_every_list_page_to_its_limit():
     devices = client.get("/portal/mycarlos")
 
     assert messages.status_code == passwords.status_code == devices.status_code == 200
-    # 50 live clinic messages (the list's limit) and the 24 payment requests the patient still
-    # sees: the open and the paid ones, not the withdrawn or expired.
-    assert len(MESSAGE_ROW.findall(messages.text)) == 50 + 24
+    # One page of the clinic messages and payment requests together (#255): hundreds in all.
+    assert len(MESSAGE_ROW.findall(messages.text)) == MESSAGE_PAGE_SIZE
+    assert re.search(r"Page 1 of \d{2}", messages.text)
     # The document passwords page lists one page of its own size (10), not the API's maximum.
     assert len(PASSWORD_ROW.findall(passwords.text)) == EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
     assert len(DEVICE_CARD.findall(devices.text)) == DEVICE_COUNT - 2

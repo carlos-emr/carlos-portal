@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session
 from carlos_patient_portal.account_settings import current_contact_proposal
 from carlos_patient_portal.booking_choices import latest_choice
 from carlos_patient_portal.booking_offers import as_utc, current_offered_slots
-from carlos_patient_portal.booking_prompts import list_active_prompts_for_account
 from carlos_patient_portal.config import DEFAULT_BOOKING_CHOICE_WAIT_MINUTES
 from carlos_patient_portal.i18n import (
     DEFAULT_LOCALE,
@@ -41,6 +40,13 @@ from carlos_patient_portal.i18n import (
     format_portal_datetime,
     plural_text,
     portal_text,
+)
+from carlos_patient_portal.message_list import (
+    KIND_PROMPT,
+    MESSAGE_FILTER_ALL,
+    MESSAGE_FILTERS,
+    list_message_page,
+    normalize_message_filter,
 )
 from carlos_patient_portal.models import (
     BOOKING_CHOICE_STATE_BOOKED,
@@ -65,7 +71,6 @@ from carlos_patient_portal.models import (
     utc_now,
 )
 from carlos_patient_portal.mycarlos_devices import devices_for_account
-from carlos_patient_portal.payment_requests import list_visible_requests_for_account
 from carlos_patient_portal.runtime import MAX_DATABASE_ID
 from carlos_patient_portal.unlock_secrets import (
     DEFAULT_UNLOCK_SECRET_LIST_LIMIT,
@@ -84,6 +89,8 @@ from carlos_patient_portal.view_models import (
     BookingSlotViewModel,
     EmailPasswordDashboardViewModel,
     EmailPasswordRowViewModel,
+    MessageFilterViewModel,
+    MessageListItemViewModel,
     MessagesViewModel,
     MyCarlosDeviceRowViewModel,
     MyCarlosViewModel,
@@ -485,7 +492,15 @@ def _booking_prompt_view(
         sent_at=format_portal_datetime(prompt.created_at, locale, timezone_name),
         is_new=prompt.status == BOOKING_PROMPT_STATUS_SENT,
         booking=booking,
+        sent_iso=_iso_utc(prompt.created_at),
+        needs_action=prompt.status in (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ),
     )
+
+
+def _iso_utc(value: datetime) -> str:
+    """A stored time as ISO 8601 in UTC (SQLite hands timestamps back without their zone)."""
+    aware = value if value.tzinfo else value.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def _payment_request_view(
@@ -520,6 +535,7 @@ def _payment_request_view(
         status=text["payment_request_status_paid" if paid else "payment_request_status_open"],
         state="paid" if paid else "open",
         sent_at=format_portal_datetime(request.created_at, locale, timezone_name),
+        sent_iso=_iso_utc(request.created_at),
         is_new=request.status == PAYMENT_REQUEST_STATUS_SENT,
         instructions=(
             None
@@ -552,14 +568,19 @@ def assemble_messages(
     messages_on: bool = True,
     payment_requests_on: bool = True,
     self_booking_on: bool = True,
+    message_filter: str | None = None,
+    page: int = 1,
 ) -> MessagesViewModel:
     """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's.
 
     The booking prompts (the clinic messages module) and the payment requests (their own module)
-    share this page. Each list is built only while its own module is on, so a billing-only portal
-    never lists a prompt whose link is switched off, and a portal with payments off never lists
-    an amount or the clinic's payment instructions."""
+    share one list, newest first, a page at a time (`message_list.list_message_page`). Each kind
+    is listed only while its own module is on, so a billing-only portal never lists a prompt whose
+    link is switched off, and a portal with payments off never lists an amount or the clinic's
+    payment instructions. The list is not built while a message is open: the page shows only it.
+    """
     text = portal_text(locale)
+    message_filter = normalize_message_filter(message_filter)
 
     def href(prompt: PatientPortalBookingPrompt) -> str:
         return f"{base_path.rstrip('/')}/{prompt.id}"
@@ -579,13 +600,8 @@ def assemble_messages(
             booking=booking,
         )
 
-    prompts = (
-        tuple(view(prompt) for prompt in list_active_prompts_for_account(session, account.id))
-        if messages_on
-        else ()
-    )
-    # Built from the prompt the route opened, not looked up in the capped list above. The route
-    # that opens one is gated with its module, so a selected prompt means the messages are on.
+    # Built from the prompt the route opened, not looked up in the list. The route that opens one
+    # is gated with its module, so a selected prompt means the messages are on.
     selected = (
         view(
             selected_prompt,
@@ -621,23 +637,83 @@ def assemble_messages(
             opened=opened,
         )
 
+    list_path = base_path.rstrip("/") or "/"
+
+    def list_href(*, filter_key: str, page_number: int = 1) -> str:
+        query = {
+            key: value
+            for key, value in (
+                ("filter", filter_key if filter_key != MESSAGE_FILTER_ALL else None),
+                ("page", str(page_number) if page_number > 1 else None),
+            )
+            if value
+        }
+        return f"{list_path}?{urlencode(query)}" if query else list_path
+
+    # Only the filters for kinds the portal lists: with payments off, no "Payments" button.
+    offered = tuple(
+        key
+        for key in MESSAGE_FILTERS
+        if (key != "bookings" or messages_on) and (key != "payments" or payment_requests_on)
+    )
+    if message_filter not in offered:
+        message_filter = MESSAGE_FILTER_ALL
+    items: tuple[MessageListItemViewModel, ...] = ()
+    page_number, total_pages = 1, 1
+    if selected_prompt is None and selected_payment_request is None:
+        listed = list_message_page(
+            session,
+            account.id,
+            now=utc_now(),
+            message_filter=message_filter,
+            page=page,
+            prompts_on=messages_on,
+            payment_requests_on=payment_requests_on,
+        )
+        page_number, total_pages = listed.page, listed.total_pages
+        items = tuple(
+            MessageListItemViewModel(prompt=view(listed.prompts[row_id]))
+            if kind == KIND_PROMPT
+            else MessageListItemViewModel(
+                payment=payment_view(listed.payment_requests[row_id], opened=False)
+            )
+            for kind, row_id in listed.order
+            # A row withdrawn between the two reads is left out rather than failing the page.
+            if row_id in (listed.prompts if kind == KIND_PROMPT else listed.payment_requests)
+        )
+
     return MessagesViewModel(
-        prompts=prompts,
+        items=items,
         selected=selected,
         not_found=not_found,
         no_online_booking=text["booking_prompt_no_online_booking"],
         error=error,
-        payment_requests=(
-            tuple(
-                payment_view(request, opened=False)
-                for request in list_visible_requests_for_account(session, account.id)
-            )
-            if payment_requests_on
-            else ()
-        ),
         selected_payment=(
             payment_view(selected_payment_request, opened=True)
             if selected_payment_request is not None
+            else None
+        ),
+        filters=tuple(
+            MessageFilterViewModel(
+                key=key,
+                label=text[f"messages_filter_{key}"],
+                href=list_href(filter_key=key),
+                selected=key == message_filter,
+            )
+            for key in offered
+        ),
+        filter=message_filter,
+        filtered=message_filter != MESSAGE_FILTER_ALL,
+        page=page_number,
+        total_pages=total_pages,
+        previous_href=(
+            list_href(filter_key=message_filter, page_number=page_number - 1)
+            if page_number > 1
+            else None
+        ),
+        next_href=(
+            list_href(filter_key=message_filter, page_number=page_number + 1)
+            if page_number < total_pages
             else None
         ),
     )

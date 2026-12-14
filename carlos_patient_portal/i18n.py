@@ -296,12 +296,26 @@ def format_portal_date(value: date, locale: str = DEFAULT_LOCALE) -> str:
     )
 
 
+# The thousands mark: a no-break space where the decimal mark is a comma in French and Polish (so
+# the amount never wraps mid-number), a full stop in Spanish and Brazilian Portuguese.
+_NO_BREAK_SPACE = "\N{NO-BREAK SPACE}"
+_THOUSANDS_MARKS: dict[str, str] = {
+    "fr": _NO_BREAK_SPACE,
+    "pl": _NO_BREAK_SPACE,
+    "es": ".",
+    "pt-BR": ".",
+}
+
+
 def format_cad(cents: int, locale: str = DEFAULT_LOCALE) -> str:
-    """An amount in Canadian dollars, from integer cents: "12.50 CAD" ("12,50 CAD" in French)."""
+    """An amount in Canadian dollars, from integer cents: "1,234.50 CAD" ("1 234,50 CAD" in French).
+
+    Thousands are grouped in every language (#255): "99999.01" is hard to read at a glance."""
     sign = "-" if cents < 0 else ""
     whole, fraction = divmod(abs(cents), 100)
     mark = "," if locale in _DECIMAL_COMMA_LOCALES else "."
-    return f"{sign}{whole}{mark}{fraction:02d} CAD"
+    grouped = f"{whole:,}".replace(",", _THOUSANDS_MARKS.get(locale, ","))
+    return f"{sign}{grouped}{mark}{fraction:02d} CAD"
 
 
 def format_portal_datetime(

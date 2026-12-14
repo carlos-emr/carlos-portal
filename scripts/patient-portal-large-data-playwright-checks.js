@@ -24,6 +24,10 @@
  *   - overlapping controls: two links, buttons or fields cover each other;
  *   - clipped controls: a control runs off the side of the page (not counting one in a strip that
  *     scrolls sideways itself, like the module tabs on a phone), or cuts its own text off.
+ * On Messages it also checks the list (#255): at most a page of rows, payment requests among the
+ * clinic messages newest first (not all first), amounts with thousands separators, five filters with
+ * one current and a name, a link to page 2; then, by keyboard only, Tab to "Payments" and Enter lists
+ * only payment requests, and page 2 repeats nothing from page 1.
  * Every page and size is checked before it exits; it exits 1 if any of them has a problem.
  */
 
@@ -186,6 +190,68 @@ async function checkPage(page, url) {
   return { timing, problems };
 }
 
+/** Messages over the seed (#255): one date-ordered list of both kinds, a page at a time, filters. */
+function messageListProblems() {
+  const problems = [];
+  const rows = [...document.querySelectorAll('.message-list .message-row')];
+  if (rows.length === 0 || rows.length > 25) problems.push(`messages: ${rows.length} rows on a page (want 1 to 25)`);
+  const kinds = rows.map((row) => (row.getAttribute('href').includes('/payment/') ? 'payment' : 'prompt'));
+  if (!kinds.includes('payment') || !kinds.includes('prompt')) {
+    problems.push(`messages: page 1 does not mix the two kinds (${kinds.join(',')})`);
+  } else if (kinds.indexOf('prompt') > kinds.lastIndexOf('payment')) {
+    problems.push('messages: every payment request is listed before every clinic message');
+  }
+  const times = rows.map((row) => row.querySelector('time')?.getAttribute('datetime') || '');
+  if (times.some((time) => !time) || times.join() !== [...times].sort().reverse().join()) {
+    problems.push('messages: rows are not newest first by their sent time');
+  }
+  const amounts = [...document.querySelectorAll('.message-amount')].map((amount) => amount.textContent.trim());
+  const ungrouped = amounts.filter((amount) => !/^\d{1,3}(,\d{3})*\.\d{2} CAD$/.test(amount));
+  if (ungrouped.length) problems.push(`messages: amounts without thousands separators: ${ungrouped.join('; ')}`);
+  const filters = [...document.querySelectorAll('nav.message-filters a.message-filter')];
+  const current = filters.filter((link) => link.getAttribute('aria-current') === 'page');
+  if (filters.length !== 5 || current.length !== 1) {
+    problems.push(`messages: ${filters.length} filter links, ${current.length} current (want 5 and 1)`);
+  }
+  if (!document.querySelector('nav.message-filters')?.getAttribute('aria-label')) {
+    problems.push('messages: the filters have no accessible name');
+  }
+  if (!document.querySelector('nav.pagination-bar a[href*="page=2"]')) problems.push('messages: no link to page 2');
+  return problems;
+}
+
+/** Keyboard only: Tab to the "Payments" filter, Enter, and only payment requests are listed; then page 2. */
+async function messageInteractionProblems(page, url) {
+  const problems = [];
+  await page.goto(url, { waitUntil: 'load' });
+  const firstPage = await page.$$eval('.message-list .message-row', (rows) => rows.map((row) => row.getAttribute('href')));
+  let reached = false;
+  for (let step = 0; step < 80 && !reached; step += 1) {
+    await page.keyboard.press('Tab');
+    reached = await page.evaluate(() => document.activeElement?.classList.contains('message-filter')
+      && document.activeElement.getAttribute('href').includes('filter=payments'));
+  }
+  if (!reached) return ['messages: the Payments filter cannot be reached with Tab'];
+  await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.keyboard.press('Enter')]);
+  const filtered = await page.evaluate(() => ({
+    url: location.search,
+    current: document.querySelector('a.message-filter[aria-current="page"]')?.textContent.trim(),
+    kinds: [...document.querySelectorAll('.message-list .message-row')]
+      .map((row) => (row.getAttribute('href').includes('/payment/') ? 'payment' : 'prompt')),
+  }));
+  if (!filtered.url.includes('filter=payments') || filtered.current !== 'Payments'
+      || !filtered.kinds.length || filtered.kinds.some((kind) => kind !== 'payment')) {
+    problems.push(`messages: the Payments filter gave ${JSON.stringify(filtered)}`);
+  }
+  await page.goto(`${url}?page=2`, { waitUntil: 'load' });
+  const secondPage = await page.$$eval('.message-list .message-row', (rows) => rows.map((row) => row.getAttribute('href')));
+  const repeated = secondPage.filter((href) => firstPage.includes(href));
+  if (!secondPage.length || repeated.length) {
+    problems.push(`messages: page 2 has ${secondPage.length} rows, ${repeated.length} also on page 1`);
+  }
+  return problems;
+}
+
 async function main() {
   mkdirSync(screenshotDir, { recursive: true });
   const server = spawn(
@@ -214,8 +280,10 @@ async function main() {
       page.setDefaultTimeout(30000);
       for (const [module, url] of modulePages(fixture)) {
         const { timing, problems } = await checkPage(page, `${origin}${url}`);
+        if (module === 'messages') problems.push(...await page.evaluate(messageListProblems));
         const screenshot = `large-${module}-${size.name}.png`;
         await page.screenshot({ path: path.join(screenshotDir, screenshot), fullPage: true });
+        if (module === 'messages') problems.push(...await messageInteractionProblems(page, `${origin}${url}`));
         results.push({ module, size: size.label, ...timing, screenshot, problems });
         console.log(`${problems.length ? 'FAIL' : 'ok  '} ${module.padEnd(16)} ${size.label.padEnd(17)} `
           + `load ${String(timing.loadMs).padStart(5)} ms${problems.map((problem) => `\n       - ${problem}`).join('')}`);

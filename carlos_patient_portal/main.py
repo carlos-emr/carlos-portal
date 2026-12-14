@@ -983,6 +983,8 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         selected_payment_request: PatientPortalPaymentRequest | None = None,
         message_not_found: bool = False,
         message_error: str | None = None,
+        message_filter: str | None = None,
+        message_page: int = 1,
         authenticated_session: AuthenticatedPortalSession | None = None,
         mycarlos: MyCarlosViewModel | None = None,
     ) -> Response:
@@ -1051,6 +1053,8 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 payment_requests_on=payment_requests_on,
                 # The choice and decline routes are this module's: off, no times are offered.
                 self_booking_on=switches[PortalModule.SELF_BOOKING],
+                message_filter=message_filter,
+                page=message_page,
             )
         new_message_count = 0
         if active_module == "dashboard":
