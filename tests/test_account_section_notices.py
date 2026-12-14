@@ -19,10 +19,9 @@ Now the redirect names the section (its fragment), the page shows the message on
 error is a `role="alert"` styled as an error, and a success stays a `role="status"`.
 """
 
-from html import escape
-
 import pytest
 from fastapi.testclient import TestClient
+from markupsafe import escape
 
 from carlos_patient_portal.i18n import LOCALE_COOKIE_NAME, SUPPORTED_LOCALES, portal_text
 from carlos_patient_portal.web_support import (
@@ -311,7 +310,7 @@ def test_a_refused_form_shows_its_error_in_its_own_section(form: str) -> None:
     assert response.status_code == expected_status
     section = form.split("-")[0]
     # Each refusal says what to fix (#262); the text is HTML-escaped on the page.
-    message = escape(portal_text("en")[message_key])
+    message = str(escape(portal_text("en")[message_key]))
     tag = assert_only_in(response.text, section, message)
     assert 'role="alert"' in tag
     assert "form-error" in tag and "form-notice" not in tag
