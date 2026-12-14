@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 CARLOS Contributors. All Rights Reserved.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU Affero General Public License as published by the Free Software Foundation, either version 3
+# of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""The large-data FAKE seed (#253): its volumes, idempotence, speed, and the pages it fills."""
+
+import re
+import time
+
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from carlos_patient_portal.models import (
+    PatientPortalAccount,
+    PatientPortalBookingPrompt,
+    PatientPortalMyCarlosDevice,
+    PatientPortalPaymentRequest,
+    PatientPortalUnlockSecret,
+)
+from tests.seed_large import (
+    DEVICE_COUNT,
+    EMAIL_PASSWORD_COUNT,
+    PAYMENT_REQUEST_COUNT,
+    PROMPT_COUNT,
+    seed_large,
+)
+from tests.support import (
+    UNLOCK_SECRET_ENCRYPTION_SECRET,
+    browser_sign_in_seeded_patient,
+    migrated_development_app,
+)
+
+MESSAGE_ROW = re.compile(r'class="message-row[ "]')
+PASSWORD_ROW = re.compile(r'id="email-password-subject-\d+"')
+DEVICE_CARD = re.compile(r'<li class="mycarlos-device-card"')
+
+
+def _seeded_app():
+    app = migrated_development_app(mycarlos_delivery_enabled=True, mycarlos_mailbox_enabled=True)
+    client = TestClient(app)
+    account_id = browser_sign_in_seeded_patient(app, client)
+    return app, client, account_id
+
+
+def _seed(app, account_id):
+    with app.state.session_factory() as session, session.begin():
+        return seed_large(
+            session,
+            session.get(PatientPortalAccount, account_id),
+            encryption_secret=UNLOCK_SECRET_ENCRYPTION_SECRET,
+            encryption_key_id=app.state.settings.unlock_secret_active_key_id,
+        )
+
+
+def _counts(app, account_id):
+    with app.state.session_factory() as session:
+        return {
+            model.__name__: session.scalar(
+                select(func.count(model.id)).where(model.account_id == account_id)
+            )
+            for model in (
+                PatientPortalBookingPrompt,
+                PatientPortalPaymentRequest,
+                PatientPortalUnlockSecret,
+                PatientPortalMyCarlosDevice,
+            )
+        }
+
+
+def test_seed_large_should_make_the_issue_volumes_quickly_and_only_once():
+    app, _, account_id = _seeded_app()
+    started = time.monotonic()
+
+    first = _seed(app, account_id)
+    second = _seed(app, account_id)
+
+    assert time.monotonic() - started < 60
+    assert not first.already_seeded and second.already_seeded
+    counts = _counts(app, account_id)
+    assert counts == {
+        "PatientPortalBookingPrompt": PROMPT_COUNT,
+        "PatientPortalPaymentRequest": PAYMENT_REQUEST_COUNT,
+        "PatientPortalUnlockSecret": EMAIL_PASSWORD_COUNT,
+        "PatientPortalMyCarlosDevice": DEVICE_COUNT,
+    }
+    assert PROMPT_COUNT >= 500 and EMAIL_PASSWORD_COUNT >= 300 and PAYMENT_REQUEST_COUNT >= 40
+    with app.state.session_factory() as session:
+        statuses = set(
+            session.scalars(
+                select(PatientPortalPaymentRequest.status).where(
+                    PatientPortalPaymentRequest.account_id == account_id
+                )
+            )
+        )
+        oldest = session.scalar(
+            select(func.min(PatientPortalBookingPrompt.created_at)).where(
+                PatientPortalBookingPrompt.account_id == account_id
+            )
+        )
+        newest = session.scalar(
+            select(func.max(PatientPortalBookingPrompt.created_at)).where(
+                PatientPortalBookingPrompt.account_id == account_id
+            )
+        )
+    assert statuses == {"sent", "read", "paid", "withdrawn"}
+    assert (newest - oldest).days >= 700
+
+
+def test_seed_large_should_fill_every_list_page_to_its_limit():
+    app, client, account_id = _seeded_app()
+    _seed(app, account_id)
+
+    messages = client.get("/portal/messages")
+    passwords = client.get("/portal/email-passwords")
+    devices = client.get("/portal/mycarlos")
+
+    assert messages.status_code == passwords.status_code == devices.status_code == 200
+    # 50 live clinic messages (the list's limit) and the 24 payment requests the patient still
+    # sees: the open and the paid ones, not the withdrawn or expired.
+    assert len(MESSAGE_ROW.findall(messages.text)) == 50 + 24
+    assert len(PASSWORD_ROW.findall(passwords.text)) == 100
+    assert len(DEVICE_CARD.findall(devices.text)) == DEVICE_COUNT - 2
+    assert "FAKE 欧阳慕容司马诸葛医生" in passwords.text
