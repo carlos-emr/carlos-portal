@@ -62,7 +62,7 @@ def test_browser_phone_proof_budget_persists_and_rejects_the_correct_code_after_
         )
         assert requested.status_code == 303
         assert requested.headers["location"] == (
-            "/portal/account?status=phone-confirmation-required"
+            "/portal/account?status=phone-confirmation-required#phone-confirmation"
         )
         assert len(sms_sender.messages) == 1
         correct_code = sms_sender.messages[0]["code"]
@@ -89,7 +89,7 @@ def test_browser_phone_proof_budget_persists_and_rejects_the_correct_code_after_
             )
             assert refused.status_code == 303
             assert refused.headers["location"] == (
-                "/portal/account?status=phone-confirmation-invalid"
+                "/portal/account?status=phone-confirmation-invalid#phone-confirmation"
             )
             # Reopen a real session after every response to observe committed state.
             with app.state.session_factory() as session:

@@ -1,4 +1,5 @@
 {% from "_password_toggle.jinja" import password_toggle -%}
+{% from "_account_section_notice.jinja" import account_section_notice_line -%}
 <!doctype html>
 <html lang="{{ locale }}"{{ appearance_html_attributes() }}>
 <head>
@@ -133,9 +134,7 @@
             <header class="module-header">
               <h1>{{ text.account }}</h1>
             </header>
-            {% if account_notice %}
-              <p class="form-notice" role="status">{{ account_notice }}</p>
-            {% endif %}
+            {# A form's result is shown in its own section below, not here (#251). #}
             {% if account_error %}
               <p class="form-error" role="alert">{{ account_error }}</p>
             {% endif %}
@@ -158,8 +157,9 @@
               </div>
             </dl>
             <div class="settings-sections">
-              <section class="settings-section">
+              <section class="settings-section" id="password">
                 <h2>{{ text.change_password }}</h2>
+                {{ account_section_notice_line(account_section_notice, "password") }}
                 <form class="form-stack settings-form" method="post" action="{{ url_for('portal_account_password') }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <label>
@@ -179,8 +179,9 @@
                 </form>
               </section>
 
-              <section class="settings-section">
+              <section class="settings-section" id="contact">
                 <h2>{{ text.contact_info }}</h2>
+                {{ account_section_notice_line(account_section_notice, "contact") }}
                 <form class="form-stack settings-form" method="post" action="{{ url_for('portal_account_contact') }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <label>
@@ -204,6 +205,9 @@
                   {{ password_toggle("contact-current-password", text) }}
                   <button class="primary-action" type="submit">{{ text.update_contact }}</button>
                 </form>
+                {# The phone confirmation part of Contact information, with its own results (#251). #}
+                <div id="phone-confirmation">
+                {{ account_section_notice_line(account_section_notice, "phone-confirmation") }}
                 {# The presenter decides (#150): a number waiting for its code shows the code field, Confirm phone and Resend; an expired code only the notice and Resend; otherwise nothing. The routes refuse with nothing pending whatever this shows. #}
                 {% if phone_confirmation and phone_confirmation.code_pending %}
                 <p class="form-notice" role="status" id="phone-confirmation-status">{{ text.phone_confirmation_sent_to.format(number=phone_confirmation.masked_phone) }}</p>
@@ -234,10 +238,12 @@
                   <button class="secondary-action" type="submit">{{ text.resend_phone_confirmation }}</button>
                 </form>
                 {% endif %}
+                </div>
               </section>
 
-              <section class="settings-section">
+              <section class="settings-section" id="mfa">
                 <h2>{{ text.mfa_settings }}</h2>
+                {{ account_section_notice_line(account_section_notice, "mfa") }}
                 <form class="form-stack settings-form" method="post" action="{{ url_for('portal_account_mfa') }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <label>

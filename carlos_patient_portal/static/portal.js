@@ -654,3 +654,14 @@ const setupAppearanceForm = () => {
   });
 };
 setupAppearanceForm();
+
+// After an Account form, the page opens at the section that shows the result (the redirect's
+// fragment). A message already in the page when it loads is not announced, so the focus moves to
+// it: a screen reader then reads it, and the next Tab continues from that section's form.
+const focusSectionNotice = () => {
+  const notice = document.querySelector("[data-focus-on-load]");
+  if (notice instanceof HTMLElement) {
+    notice.focus();
+  }
+};
+focusSectionNotice();

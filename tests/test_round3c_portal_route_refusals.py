@@ -223,7 +223,10 @@ def test_a_phone_change_with_no_sms_delivery_configured_is_revoked_and_the_patie
     # The confirmation cannot be sent, so nothing is left pending and the patient is not left
     # believing a change is in flight.
     assert response.status_code == 303
-    assert response.headers["location"] == "/portal/account?status=phone-confirmation-notice-failed"
+    assert (
+        response.headers["location"]
+        == "/portal/account?status=phone-confirmation-notice-failed#phone-confirmation"
+    )
     requests = pending_phone_requests(app)
     assert [row.status for row in requests] == [EMAIL_CHANGE_STATUS_REVOKED]
     with app.state.session_factory() as session:
@@ -246,7 +249,10 @@ def test_a_phone_code_resent_by_a_portal_with_no_sms_delivery_keeps_the_last_del
     first = TestClient(sending)
     browser_sign_in_seeded_patient(sending, first)
     requested = request_phone_change(sending, first, "+1 555 010 5558")
-    assert requested.headers["location"] == "/portal/account?status=phone-confirmation-required"
+    assert (
+        requested.headers["location"]
+        == "/portal/account?status=phone-confirmation-required#phone-confirmation"
+    )
     assert len(sender.messages) == 1
     # The code was sent a while ago, so the resend is not rate limited.
     with sending.state.session_factory() as session, session.begin():
@@ -272,7 +278,10 @@ def test_a_phone_code_resent_by_a_portal_with_no_sms_delivery_keeps_the_last_del
         follow_redirects=False,
     )
     assert resent.status_code == 303
-    assert resent.headers["location"] == "/portal/account?status=phone-confirmation-invalid"
+    assert (
+        resent.headers["location"]
+        == "/portal/account?status=phone-confirmation-invalid#phone-confirmation"
+    )
     # Nothing was sent, and the request that was pending still is (its last code is kept).
     assert len(sender.messages) == 1
     assert [(row.status, row.phone_code_hash) for row in pending_phone_requests(bare)] == before
