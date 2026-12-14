@@ -636,7 +636,7 @@ h2 {
   font-weight: bold;
 }
 
-/* Two-step verification: the method as two large choice buttons (#252). Each is a label around
+/* Two-step verification: the method as two large choice buttons (issue 252). Each is a label around
    its radio button, side by side, and one above the other on a narrow screen. The card rules
    also name the form, so that the form's own label rule (a small bold grid) does not win over
    them. */
@@ -807,7 +807,7 @@ h2 {
   line-height: 1.35;
 }
 
-/* A form's result inside its own Account section (#251): the same room under an error as under a
+/* A form's result inside its own Account section (issue 251): the same room under an error as under a
    success, and clear of the top of the window when the page opens at it. */
 .section-notice {
   margin: 0 0 12px;

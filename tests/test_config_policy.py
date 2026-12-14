@@ -123,6 +123,15 @@ def test_account_settings_step_up_failures_lock_and_revoke_session() -> None:
         assert portal_session.revoked_reason == "password_failures"
 
 
+def sms_method_radio(page: str) -> str:
+    """The opening tag of the text message choice on the Account page; it must be there."""
+    tags = re.findall(
+        r'<input\s+type="radio"\s+name="preferred_mfa_method"\s+value="sms"[^>]*>', page
+    )
+    assert len(tags) == 1, tags
+    return tags[0]
+
+
 def test_account_mfa_settings_require_phone_then_allow_sms() -> None:
     sms_sender = RecordingPortalSmsSender()
     app = migrated_development_app(sms_sender=sms_sender)
@@ -131,7 +140,11 @@ def test_account_mfa_settings_require_phone_then_allow_sms() -> None:
     account_response = client.get("/portal/account")
     csrf_token_match = CSRF_TOKEN_PATTERN.search(account_response.text)
     assert csrf_token_match is not None
-    assert re.search(r'<option\s+value="sms"[^>]*disabled', account_response.text)
+    # The method is a pair of radio cards (issue 252): without a phone, the text message one is
+    # disabled and names its reason.
+    no_phone_radio = sms_method_radio(account_response.text)
+    assert re.search(r"\sdisabled[\s>]", no_phone_radio)
+    assert 'aria-describedby="mfa-sms-unavailable"' in no_phone_radio
 
     unavailable_response = client.post(
         "/portal/account/mfa",
@@ -149,10 +162,10 @@ def test_account_mfa_settings_require_phone_then_allow_sms() -> None:
     fresh_account_response = client.get("/portal/account")
     fresh_csrf_token_match = CSRF_TOKEN_PATTERN.search(fresh_account_response.text)
     assert fresh_csrf_token_match is not None
-    assert not re.search(
-        r'<option\s+value="sms"[^>]*disabled',
-        fresh_account_response.text,
-    )
+    with_phone_radio = sms_method_radio(fresh_account_response.text)
+    assert not re.search(r"\sdisabled[\s>]", with_phone_radio)
+    assert "aria-describedby" not in with_phone_radio
+    assert "mfa-sms-unavailable" not in fresh_account_response.text
     updated_response = client.post(
         "/portal/account/mfa",
         data={
