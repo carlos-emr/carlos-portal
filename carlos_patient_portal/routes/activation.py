@@ -115,9 +115,7 @@ def register_activation_routes(
                     csrf_secret=csrf_secret,
                     template_name=ACTIVATION_TEMPLATE,
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    error_message=localized_activation_text(request)[
-                        "activation_rate_limited"
-                    ],
+                    error_message=localized_activation_text(request)["activation_rate_limited"],
                     form_values=kept_activation_form_values(request),
                     sms_mfa_available=runtime.sms_sender is not None,
                 )
@@ -145,9 +143,7 @@ def register_activation_routes(
         try:
             payload = await get_activation_request_from_request(request, csrf_secret)
         except BrowserFormValidationError as exc:
-            if response := await charge_invalid_payload(
-                exc.safe_form_values.get("invite_code")
-            ):
+            if response := await charge_invalid_payload(exc.safe_form_values.get("invite_code")):
                 return response
             if not is_browser_form:
                 raise
@@ -233,7 +229,9 @@ def register_activation_routes(
                     csrf_secret=csrf_secret,
                     template_name=ACTIVATION_TEMPLATE,
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    error_message=localized_activation_text(request)["activation_password_rejected"],
+                    error_message=localized_activation_text(request)[
+                        "activation_password_rejected"
+                    ],
                     form_values=kept_activation_form_values(request),
                     sms_mfa_available=runtime.sms_sender is not None,
                 )

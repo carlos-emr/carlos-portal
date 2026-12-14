@@ -466,7 +466,11 @@ def test_local_handle_recovery_keeps_enrollment_and_retries_the_notice(db, caplo
         handles = SqlDestinationHandles(db, keyring)
         transport = ApnsTokenTransport(
             ApnsConfig("FAKETEAM01", "FAKEKEYID1", Path("/nonexistent/fake.p8"), "ca.example.fake"),
-            http, handles, FixedToken(), clock, environments=handles,
+            http,
+            handles,
+            FixedToken(),
+            clock,
+            environments=handles,
         )
         return worker(db, clock, {PushPlatform.IOS_APNS: transport})
 
@@ -480,7 +484,8 @@ def test_local_handle_recovery_keeps_enrollment_and_retries_the_notice(db, caplo
     token = SqlDestinationHandles(db, KEYS).handle_for(destination)
     assert token == (TOKEN_A if missing_key else None)
     diagnostics = [
-        record.getMessage() for record in caplog.records
+        record.getMessage()
+        for record in caplog.records
         if record.name == "carlos_patient_portal.mycarlos_push_handles"
     ]
     assert diagnostics == (["APNs device token could not be decrypted"] if missing_key else [])
@@ -514,7 +519,11 @@ def test_authenticated_malformed_token_finishes_notice_without_revoking(db, plai
     handles = SqlDestinationHandles(db, KEYS)
     transport = ApnsTokenTransport(
         ApnsConfig("FAKETEAM01", "FAKEKEYID1", Path("/nonexistent/fake.p8"), "ca.example.fake"),
-        http, handles, FixedToken(), clock, environments=handles,
+        http,
+        handles,
+        FixedToken(),
+        clock,
+        environments=handles,
     )
     run = worker(db, clock, {PushPlatform.IOS_APNS: transport})
     new_copy(db, owner, 1)

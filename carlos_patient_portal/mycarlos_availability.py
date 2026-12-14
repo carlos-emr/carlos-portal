@@ -63,7 +63,8 @@ class ReadyHint:
 
     def __post_init__(self) -> None:
         if (
-            not _uuid(self.subscription_id) or not _uuid(self.epoch)
+            not _uuid(self.subscription_id)
+            or not _uuid(self.epoch)
             or not _integer(self.sequence, 1)
         ):
             raise AvailabilityError("invalid_hint")
@@ -98,7 +99,11 @@ class ReadyHint:
         try:
             value = json.loads(raw, object_pairs_hook=pairs)
             if not isinstance(value, dict) or set(value) != {
-                "version", "kind", "subscription_id", "epoch", "sequence"
+                "version",
+                "kind",
+                "subscription_id",
+                "epoch",
+                "sequence",
             }:
                 raise AvailabilityError("invalid_hint")
             if type(value["version"]) is not int or value["version"] != 1:
@@ -156,9 +161,10 @@ class Subscription:
             raise AvailabilityError("invalid_subscription")
         if not all(_uuid(v) for v in (self.subscription_id, self.epoch, self.destination_id)):
             raise AvailabilityError("invalid_subscription")
-        if any(type(v) is not bool for v in (
-            self.remote_enabled, self.permission_observed_for_enrollment, self.revoked
-        )) or not _integer(self.remote_consent_version):
+        if any(
+            type(v) is not bool
+            for v in (self.remote_enabled, self.permission_observed_for_enrollment, self.revoked)
+        ) or not _integer(self.remote_consent_version):
             raise AvailabilityError("invalid_subscription")
 
     def permits_remote(self) -> bool:
@@ -233,7 +239,8 @@ def coalesce_pending(existing: OutboxIntent, incoming: OutboxIntent, *, now: int
     if not _integer(now):
         raise AvailabilityError("invalid_time")
     if (
-        existing.owner != incoming.owner or existing.destination_id != incoming.destination_id
+        existing.owner != incoming.owner
+        or existing.destination_id != incoming.destination_id
         or existing.platform != incoming.platform
         or existing.hint.subscription_id != incoming.hint.subscription_id
         or existing.hint.epoch != incoming.hint.epoch
@@ -274,7 +281,9 @@ def queue_new_copy(
         if not subscription.permits_remote():
             continue
         intent = OutboxIntent(
-            event.owner, subscription.destination_id, subscription.platform,
+            event.owner,
+            subscription.destination_id,
+            subscription.platform,
             ReadyHint(subscription.subscription_id, subscription.epoch, event.sequence),
             min(event.expires_at, now + HINT_TTL_SECONDS),
         )
@@ -349,7 +358,9 @@ class NoticeKeys:
 
 def _token_for(key: bytes, hint: ReadyHint) -> str:
     message = (
-        b"mycarlos-notice-v1\0" + hint.subscription_id.bytes + hint.epoch.bytes
+        b"mycarlos-notice-v1\0"
+        + hint.subscription_id.bytes
+        + hint.epoch.bytes
         + hint.sequence.to_bytes(8, "big")
     )
     digest = hmac.new(key, message, "sha256").digest()[:NOTICE_TOKEN_BYTES]
@@ -371,7 +382,11 @@ def notice_token(keys: NoticeKeys, hint: ReadyHint) -> str:
 
 
 def resolve_notice_token(
-    keys: NoticeKeys, token: object, subscription_id: UUID, epoch: UUID, latest_sequence: int,
+    keys: NoticeKeys,
+    token: object,
+    subscription_id: UUID,
+    epoch: UUID,
+    latest_sequence: int,
     lookback: int = MAX_TOKEN_LOOKBACK,
 ) -> int | None:
     """The sequence a device-presented token stands for, or None when it is stale or foreign.
@@ -382,9 +397,12 @@ def resolve_notice_token(
     epoch, an unknown key or too far back resolves to None (the app then just reconciles).
     """
     if (
-        not isinstance(keys, NoticeKeys) or type(token) is not str
-        or len(token) != 22 or not _integer(latest_sequence)
-        or not _integer(lookback) or lookback > MAX_TOKEN_LOOKBACK
+        not isinstance(keys, NoticeKeys)
+        or type(token) is not str
+        or len(token) != 22
+        or not _integer(latest_sequence)
+        or not _integer(lookback)
+        or lookback > MAX_TOKEN_LOOKBACK
     ):
         return None
     found: int | None = None
@@ -420,8 +438,13 @@ class AvailabilityTransport(Protocol):
     provider-side failure (timeout, connection loss) that dispatch() may retry."""
 
     def send(
-        self, *, destination_id: UUID, platform: PushPlatform, notice: GenericNotice,
-        ttl_seconds: int, collapse_key: str,
+        self,
+        *,
+        destination_id: UUID,
+        platform: PushPlatform,
+        notice: GenericNotice,
+        ttl_seconds: int,
+        collapse_key: str,
     ) -> ProviderResult: ...
 
 
@@ -474,8 +497,11 @@ def dispatch(
         return DispatchDecision("attempts_exhausted")
     subscription = current.subscription
     if (
-        server_enabled is not True or subscription is None or not current.account_active
-        or not current.device_active or not subscription.permits_remote()
+        server_enabled is not True
+        or subscription is None
+        or not current.account_active
+        or not current.device_active
+        or not subscription.permits_remote()
         or subscription.owner != intent.owner
         or subscription.subscription_id != intent.hint.subscription_id
         or subscription.epoch != intent.hint.epoch
@@ -489,7 +515,8 @@ def dispatch(
         return DispatchDecision("no_notice_key")
     try:
         result = transport.send(
-            destination_id=intent.destination_id, platform=intent.platform,
+            destination_id=intent.destination_id,
+            platform=intent.platform,
             notice=GenericNotice(notice_token(notice_keys, intent.hint)),
             ttl_seconds=intent.expires_at - now,
             collapse_key=intent.collapse_key,

@@ -168,9 +168,7 @@ def downgrade() -> None:
         sa.text("select count(*) from patient_portal_signup_requests where result is not null")
     ):
         # A reported request has no details; the old schema requires them.
-        raise RuntimeError(
-            "cannot downgrade migration 0025 while reported sign-up requests exist"
-        )
+        raise RuntimeError("cannot downgrade migration 0025 while reported sign-up requests exist")
 
     with op.batch_alter_table(_AUDIT_TABLE) as batch_op:
         batch_op.drop_constraint(_EVENT_CHECK, type_="check")

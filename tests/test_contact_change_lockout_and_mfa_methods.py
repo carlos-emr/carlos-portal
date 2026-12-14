@@ -583,9 +583,7 @@ def test_a_lock_time_read_back_without_a_zone_ends_at_the_same_moment() -> None:
     policy = policy_for()
     account = locked_account(AUTH_LOCKED_BY_AUTOMATION, NOW.replace(tzinfo=None))
 
-    assert not automation_lock_has_expired(
-        account, policy=policy, now=NOW + timedelta(seconds=899)
-    )
+    assert not automation_lock_has_expired(account, policy=policy, now=NOW + timedelta(seconds=899))
     assert automation_lock_has_expired(account, policy=policy, now=NOW + timedelta(seconds=900))
 
 

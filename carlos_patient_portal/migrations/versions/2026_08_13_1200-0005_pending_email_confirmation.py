@@ -52,6 +52,7 @@ _AUDIT_EVENT_TYPE_CHECK_V3 = _AUDIT_EVENT_TYPE_CHECK_V4.replace(
     "",
 )
 
+
 def upgrade() -> None:
     op.create_table(
         "patient_portal_email_change_requests",

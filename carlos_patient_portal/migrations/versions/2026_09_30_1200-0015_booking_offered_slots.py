@@ -295,9 +295,7 @@ def downgrade() -> None:
     )
     if choice_events:
         # As in 0014: audit events are append-only, and the old constraint cannot hold these.
-        raise RuntimeError(
-            "cannot downgrade migration 0015 while offered-time audit events exist"
-        )
+        raise RuntimeError("cannot downgrade migration 0015 while offered-time audit events exist")
     new_statuses = connection.scalar(
         sa.text(
             "select count(*) from patient_portal_booking_prompts "

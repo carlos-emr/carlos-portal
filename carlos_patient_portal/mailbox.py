@@ -693,8 +693,12 @@ def expire_batch(
 ) -> int:
     """Web worker sweep, including whole-device repair for legacy removed devices."""
     return _sweep_due_copies(
-        session_factory, limit=limit, clock=clock, clinic_id=clinic_id,
-        dry_run=False, reconcile_removed_devices=True,
+        session_factory,
+        limit=limit,
+        clock=clock,
+        clinic_id=clinic_id,
+        dry_run=False,
+        reconcile_removed_devices=True,
     )
 
 
@@ -703,8 +707,12 @@ def expire_due_clinic_copies(
 ) -> int:
     """Scheduled retention expires only the selected clinic's due copies."""
     return _sweep_due_copies(
-        session_factory, limit=limit, clock=time, clinic_id=clinic_id,
-        dry_run=dry_run, reconcile_removed_devices=False,
+        session_factory,
+        limit=limit,
+        clock=time,
+        clinic_id=clinic_id,
+        dry_run=dry_run,
+        reconcile_removed_devices=False,
     )
 
 
@@ -736,7 +744,10 @@ def _sweep_due_copies(
     for account_id, kid, delivery_id in candidates:
         with session_factory() as session, session.begin():
             m = mailbox_lock(
-                session, account_id=account_id, device_key_id=kid, clinic_id=clinic_id,
+                session,
+                account_id=account_id,
+                device_key_id=kid,
+                clinic_id=clinic_id,
                 allow_removed=True,
             )
             copy = copy_lock(session, m, delivery_id)

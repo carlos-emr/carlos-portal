@@ -89,9 +89,7 @@ def check_server_error(fault, expected_status, exception_type, caplog):
     async def request_over_memory():
         client_protocol = h11.Connection(h11.CLIENT)
         request_headers = [(b"host", b"testserver"), (b"accept", b"application/json")]
-        request = h11.Request(
-            method=b"GET", target=path.encode(), headers=request_headers
-        )
+        request = h11.Request(method=b"GET", target=path.encode(), headers=request_headers)
         wire = client_protocol.send(request) + client_protocol.send(h11.EndOfMessage())
         server_protocol = h11.Connection(h11.SERVER)
         server_protocol.receive_data(wire)
