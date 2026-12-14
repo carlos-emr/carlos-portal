@@ -58,6 +58,9 @@ class MessagePage:
     page: int
     total_pages: int
     total: int
+    # The page's prompts the patient can still answer here (`awaits_answer_condition`): their
+    # "Needs action" badge, by the same rule as the "Needs action" filter.
+    awaiting: frozenset[int] = frozenset()
 
 
 def normalize_message_filter(value: str | None) -> str:
@@ -65,12 +68,14 @@ def normalize_message_filter(value: str | None) -> str:
     return value if value in MESSAGE_FILTERS else MESSAGE_FILTER_ALL
 
 
-def _prompt_rows(account_id: int, now: datetime, message_filter: str) -> Select:
+def _prompt_rows(
+    account_id: int, now: datetime, message_filter: str, *, self_booking_on: bool
+) -> Select:
     status = PatientPortalBookingPrompt.status
     narrowed = {
         "unread": (status == BOOKING_PROMPT_STATUS_SENT,),
-        # The same rule as the row's "Needs action" badge: an expired prompt awaits nothing.
-        "action": (awaits_answer_condition(now),),
+        # The same rule as the row's "Needs action" badge: times still to pick.
+        "action": (awaits_answer_condition(now, self_booking_on=self_booking_on),),
     }.get(message_filter, ())
     return select(
         literal(KIND_PROMPT, String).label("kind"),
@@ -101,15 +106,17 @@ def list_message_page(
     page: int = 1,
     prompts_on: bool = True,
     payment_requests_on: bool = True,
+    self_booking_on: bool = True,
     page_size: int = MESSAGE_PAGE_SIZE,
 ) -> MessagePage:
     """One page of the patient's messages, newest first. A page past the end is the last page.
 
-    Each kind is listed only while its module is on (`prompts_on`, `payment_requests_on`)."""
+    Each kind is listed only while its module is on (`prompts_on`, `payment_requests_on`). With the
+    clinic's self-booking off, no prompt can be answered here, so none needs action."""
     message_filter = normalize_message_filter(message_filter)
     parts = []
     if prompts_on and message_filter != "payments":
-        parts.append(_prompt_rows(account_id, now, message_filter))
+        parts.append(_prompt_rows(account_id, now, message_filter, self_booking_on=self_booking_on))
     if payment_requests_on and message_filter != "bookings":
         parts.append(_payment_rows(account_id, now, message_filter))
     if not parts:
@@ -153,4 +160,16 @@ def list_message_page(
         if payment_ids
         else {}
     )
-    return MessagePage(prompts, payment_requests, order, page, total_pages, total)
+    awaiting = (
+        frozenset(
+            session.scalars(
+                select(PatientPortalBookingPrompt.id).where(
+                    PatientPortalBookingPrompt.id.in_(prompt_ids),
+                    awaits_answer_condition(now, self_booking_on=self_booking_on),
+                )
+            )
+        )
+        if prompt_ids
+        else frozenset()
+    )
+    return MessagePage(prompts, payment_requests, order, page, total_pages, total, awaiting)

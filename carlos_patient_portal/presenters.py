@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session
 from carlos_patient_portal.account_settings import current_contact_proposal
 from carlos_patient_portal.booking_choices import latest_choice
 from carlos_patient_portal.booking_offers import as_utc, current_offered_slots
-from carlos_patient_portal.booking_prompts import awaits_answer
 from carlos_patient_portal.config import DEFAULT_BOOKING_CHOICE_WAIT_MINUTES
 from carlos_patient_portal.i18n import (
     DEFAULT_LOCALE,
@@ -468,7 +467,7 @@ def _booking_prompt_view(
     booking_phone: str | None,
     timezone_name: str,
     locale: str,
-    now: datetime,
+    needs_action: bool,
     booking: BookingOfferViewModel | None = None,
 ) -> BookingPromptViewModel:
     # Every sentence comes from the catalog; the provider name is the only variable text, and it
@@ -495,7 +494,7 @@ def _booking_prompt_view(
         is_new=prompt.status == BOOKING_PROMPT_STATUS_SENT,
         booking=booking,
         sent_iso=_iso_utc(prompt.created_at),
-        needs_action=awaits_answer(prompt, now),
+        needs_action=needs_action,
     )
 
 
@@ -591,6 +590,8 @@ def assemble_messages(
 
     def view(
         prompt: PatientPortalBookingPrompt,
+        *,
+        needs_action: bool,
         booking: BookingOfferViewModel | None = None,
     ) -> BookingPromptViewModel:
         return _booking_prompt_view(
@@ -601,30 +602,37 @@ def assemble_messages(
             booking_phone=booking_phone,
             timezone_name=timezone_name,
             locale=locale,
-            now=now,
+            needs_action=needs_action,
             booking=booking,
         )
 
     # Built from the prompt the route opened, not looked up in the list. The route that opens one
     # is gated with its module, so a selected prompt means the messages are on.
-    selected = (
-        view(
+    selected_booking = (
+        assemble_booking_offer(
+            session,
             selected_prompt,
-            assemble_booking_offer(
-                session,
-                selected_prompt,
-                text=text,
-                href=href(selected_prompt),
-                now=now,
-                wait_minutes=wait_minutes,
-                booking_locations=booking_locations or {},
-                timezone_name=timezone_name,
-                locale=locale,
-                booking_phone=booking_phone,
-                self_booking_on=self_booking_on,
-            ),
+            text=text,
+            href=href(selected_prompt),
+            now=now,
+            wait_minutes=wait_minutes,
+            booking_locations=booking_locations or {},
+            timezone_name=timezone_name,
+            locale=locale,
+            booking_phone=booking_phone,
+            self_booking_on=self_booking_on,
         )
         if selected_prompt is not None
+        else None
+    )
+    selected = (
+        # An opened prompt needs action exactly when it shows times to pick: the list's rule.
+        view(
+            selected_prompt,
+            needs_action=selected_booking.state == BOOKING_VIEW_CHOOSE,
+            booking=selected_booking,
+        )
+        if selected_prompt is not None and selected_booking is not None
         else None
     )
 
@@ -674,10 +682,13 @@ def assemble_messages(
             page=page,
             prompts_on=messages_on,
             payment_requests_on=payment_requests_on,
+            self_booking_on=self_booking_on,
         )
         page_number, total_pages = listed.page, listed.total_pages
         items = tuple(
-            MessageListItemViewModel(prompt=view(listed.prompts[row_id]))
+            MessageListItemViewModel(
+                prompt=view(listed.prompts[row_id], needs_action=row_id in listed.awaiting)
+            )
             if kind == KIND_PROMPT
             else MessageListItemViewModel(
                 payment=payment_view(listed.payment_requests[row_id], opened=False)

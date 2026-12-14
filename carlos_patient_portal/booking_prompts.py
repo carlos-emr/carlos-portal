@@ -24,7 +24,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -73,6 +73,7 @@ from carlos_patient_portal.models import (
     MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH,
     PatientPortalAccount,
     PatientPortalBookingChoice,
+    PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
     utc_now,
 )
@@ -514,26 +515,30 @@ def _active_for_account(account_id: int, now: datetime) -> tuple[ColumnElement[b
     )
 
 
-def awaits_answer_condition(now: datetime) -> ColumnElement[bool]:
-    """A prompt still waiting for the patient's answer: sent or read, and not yet expired.
+def awaits_answer_condition(now: datetime, *, self_booking_on: bool) -> ColumnElement[bool]:
+    """A prompt the patient can still answer in the portal: one that opens with times to pick.
 
-    Messages' "Needs action" filter uses this, and `awaits_answer` is the same rule for one loaded
-    prompt (its badge), so the two always agree. A read prompt kept past its expiry to say a pick
-    fell through (`closed_after_expiry_notice`) is listed, but opens as closed: it awaits nothing.
+    Sent or read, not yet expired, with an offered time that has not started
+    (`booking_offers.current_offered_slots`), while the clinic's self-booking is on: the same
+    prompts `presenters.assemble_booking_offer` opens in its "choose" state. Messages' "Needs
+    action" filter and each listed row's badge both use this, so they always agree with the opened
+    prompt. Not included: a prompt that only says to contact the clinic (it offered no times, or
+    self-booking is off), one whose times are all taken or started, and a read prompt kept past its
+    expiry to say a pick fell through (`closed_after_expiry_notice`): each opens with nothing to do.
     """
+    if not self_booking_on:
+        return false()
     return and_(
         PatientPortalBookingPrompt.status.in_(
             (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)
         ),
         PatientPortalBookingPrompt.expires_at > now,
-    )
-
-
-def awaits_answer(prompt: PatientPortalBookingPrompt, now: datetime) -> bool:
-    """`awaits_answer_condition` for one loaded prompt."""
-    return (
-        prompt.status in (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)
-        and as_utc(prompt.expires_at) > now
+        select(PatientPortalBookingOfferedSlot.id)
+        .where(
+            PatientPortalBookingOfferedSlot.prompt_id == PatientPortalBookingPrompt.id,
+            PatientPortalBookingOfferedSlot.starts_at > now,
+        )
+        .exists(),
     )
 
 

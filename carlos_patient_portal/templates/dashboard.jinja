@@ -514,23 +514,27 @@
               {% if messages.items %}
                 <ul class="message-list" aria-label="{{ text.messages }}">
                   {% for item in messages.items %}
-                    {% set row = item.payment or item.prompt %}
+                    {# Not "row": the email-password table's rows own that name (its field-contract test reads it). #}
+                    {% set message = item.payment or item.prompt %}
                     <li>
-                      <a class="message-row{% if row.is_new %} new{% endif %}{% if item.payment %} payment{% endif %}" href="{{ row.href }}">
+                      <a class="message-row{% if message.is_new %} new{% endif %}{% if item.payment %} payment{% endif %}" href="{{ message.href }}">
                         <span class="message-kind">{{ text.messages_kind_payment if item.payment else text.messages_kind_prompt }}</span>
-                        <span class="message-badges">
-                          {% if row.is_new %}
-                            <span class="message-badge">{{ text.message_new }}</span>
-                          {% endif %}
-                          {% if (item.payment and item.payment.state == "open") or (item.prompt and item.prompt.needs_action) %}
-                            <span class="message-badge action">{{ text.messages_filter_action }}</span>
-                          {% endif %}
-                        </span>
-                        <span class="message-title">{{ row.title }}</span>
+                        {% set needs_action = (item.payment and item.payment.state == "open") or (item.prompt and item.prompt.needs_action) %}
+                        {% if message.is_new or needs_action %}
+                          <span class="message-badges">
+                            {% if message.is_new %}
+                              <span class="message-badge">{{ text.message_new }}</span>
+                            {% endif %}
+                            {% if needs_action %}
+                              <span class="message-badge action">{{ text.messages_filter_action }}</span>
+                            {% endif %}
+                          </span>
+                        {% endif %}
+                        <span class="message-title">{{ message.title }}</span>
                         {% if item.payment %}
                           <span class="message-meta"><span class="message-amount">{{ item.payment.amount }}</span> · {{ item.payment.status }}</span>
                         {% endif %}
-                        <span class="message-meta"><time datetime="{{ row.sent_iso }}">{{ text.message_sent_at.format(sent_at=row.sent_at) }}</time></span>
+                        <span class="message-meta"><time datetime="{{ message.sent_iso }}">{{ text.message_sent_at.format(sent_at=message.sent_at) }}</time></span>
                       </a>
                     </li>
                   {% endfor %}

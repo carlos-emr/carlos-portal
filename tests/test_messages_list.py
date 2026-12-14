@@ -28,12 +28,15 @@ from carlos_patient_portal.models import (
     BOOKING_PROMPT_STATUS_READ,
     PAYMENT_REQUEST_STATUS_PAID,
     PAYMENT_REQUEST_STATUS_READ,
+    PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
     PatientPortalPaymentRequest,
 )
 from carlos_patient_portal.modules import PortalModule
 from tests.support import browser_sign_in_seeded_patient
 from tests.test_booking_offered_slots import (
+    LOCATIONS,
+    default_slots,
     move_prompt_expiry,
     only_choice,
     patient_with_offer,
@@ -55,10 +58,15 @@ FILTER_LINK = re.compile(
 NOW = datetime.now(UTC).replace(microsecond=0)
 
 
-def patient_with(prompts: int, payments: int, *, amount_cents: int = 4500):
+def patient_with(prompts: int, payments: int, *, amount_cents: int = 4500, offered: int = 0):
     """A signed-in patient with `prompts` clinic messages and `payments` payment requests, sent
-    hours apart and interleaved: the prompts at even hours ago, the payments at odd ones."""
-    app = payment_app()
+    hours apart and interleaved: the prompts at even hours ago, the payments at odd ones. The first
+    `offered` prompts offer times to pick; the rest only say to contact the clinic."""
+    app = (
+        payment_app(clinic_timezone="America/Toronto", booking_locations=LOCATIONS)
+        if offered
+        else payment_app()
+    )
     patient = TestClient(app)
     browser_sign_in_seeded_patient(app, patient)
     staff = TestClient(app)
@@ -66,7 +74,10 @@ def patient_with(prompts: int, payments: int, *, amount_cents: int = 4500):
         staff.post(
             PROMPTS_PATH,
             headers=prompt_headers(),
-            json=prompt_request(operation_id=f"prompt-operation-{n}"),
+            json=prompt_request(
+                operation_id=f"prompt-operation-{n}",
+                **({"offered_slots": default_slots()} if n < offered else {}),
+            ),
         ).json()["id"]
         for n in range(prompts)
     ]
@@ -112,8 +123,13 @@ def payment_href(payment_id: int) -> str:
 
 
 def set_status(app, model, row_id: int, status: str) -> None:
+    # The tables' checks: a read time on every status past "sent" and none on "sent"; a paid
+    # request carries its payment time.
+    values: dict[str, object] = {"status": status, "read_at": None if status == "sent" else NOW}
+    if model is PatientPortalPaymentRequest:
+        values["paid_at"] = NOW if status == PAYMENT_REQUEST_STATUS_PAID else None
     with app.state.session_factory() as session, session.begin():
-        session.execute(update(model).where(model.id == row_id).values(status=status))
+        session.execute(update(model).where(model.id == row_id).values(**values))
 
 
 def test_payment_requests_sit_among_the_clinic_messages_by_date_with_their_kind_named() -> None:
@@ -168,10 +184,12 @@ def test_the_list_is_paged_with_every_message_once_and_a_page_past_the_end_shows
 
 
 def test_each_filter_lists_only_its_messages_and_keeps_its_place_across_pages() -> None:
-    app, patient, prompts, payments = patient_with(4, 4)
-    # Per kind: two unread, one read and still to answer, one done (declined, or paid).
+    app, patient, prompts, payments = patient_with(5, 4, offered=4)
+    # Per kind: two unread, one read and still to answer, one done (declined, or paid). The fifth
+    # prompt offered no times: read, it only says to call the clinic, so nothing is left to do here.
     set_status(app, PatientPortalBookingPrompt, prompts[2], BOOKING_PROMPT_STATUS_READ)
     set_status(app, PatientPortalBookingPrompt, prompts[3], BOOKING_PROMPT_STATUS_DECLINED_ALL)
+    set_status(app, PatientPortalBookingPrompt, prompts[4], BOOKING_PROMPT_STATUS_READ)
     set_status(app, PatientPortalPaymentRequest, payments[2], PAYMENT_REQUEST_STATUS_READ)
     set_status(app, PatientPortalPaymentRequest, payments[3], PAYMENT_REQUEST_STATUS_PAID)
 
@@ -222,7 +240,9 @@ def test_paging_keeps_the_filter_and_a_filter_with_no_matches_says_so() -> None:
         set_status(app, PatientPortalBookingPrompt, prompt_id, BOOKING_PROMPT_STATUS_READ)
     with app.state.session_factory() as session, session.begin():
         session.execute(
-            update(PatientPortalPaymentRequest).values(status=PAYMENT_REQUEST_STATUS_READ)
+            update(PatientPortalPaymentRequest).values(
+                status=PAYMENT_REQUEST_STATUS_READ, read_at=NOW
+            )
         )
     unread = patient.get("/portal/messages?filter=unread")
     assert hrefs(unread.text) == []
@@ -326,6 +346,34 @@ def test_another_patients_messages_appear_under_no_filter_and_on_no_page() -> No
     assert sorted(listed_under_all) == sorted(mine)
     assert patient.get(prompt_href(theirs_prompts[0])).status_code == 404
     assert patient.get(payment_href(theirs_payments[0])).status_code == 404
+
+
+def test_a_request_needs_action_only_while_it_has_times_left_to_pick_here() -> None:
+    app, patient, prompts, payments = patient_with(3, 1, offered=2)
+    # The second offer's times have all started: it opens saying to contact the clinic.
+    with app.state.session_factory() as session, session.begin():
+        session.execute(
+            update(PatientPortalBookingOfferedSlot)
+            .where(PatientPortalBookingOfferedSlot.prompt_id == prompts[1])
+            .values(starts_at=NOW - timedelta(hours=1))
+        )
+    badge = '<span class="message-badge action">Needs action</span>'
+
+    action = patient.get("/portal/messages?filter=action").text
+    listed = patient.get("/portal/messages").text
+
+    assert hrefs(action) == [prompt_href(prompts[0]), payment_href(payments[0])]
+    assert listed.count(badge) == 2
+    assert 'type="radio" name="slot"' in patient.get(prompt_href(prompts[0])).text
+    assert 'type="radio" name="slot"' not in patient.get(prompt_href(prompts[1])).text
+
+    # With the clinic's self-booking off, no request can be answered here: only the payment is left.
+    app.state.module_switch_reader = lambda: {
+        module: module != PortalModule.SELF_BOOKING for module in PortalModule
+    }
+    action = patient.get("/portal/messages?filter=action").text
+    assert hrefs(action) == [payment_href(payments[0])]
+    assert patient.get("/portal/messages").text.count(badge) == 1
 
 
 def test_a_prompt_kept_past_its_expiry_to_say_its_pick_fell_through_needs_no_action() -> None:
