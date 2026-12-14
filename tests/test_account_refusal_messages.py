@@ -34,6 +34,8 @@ from carlos_patient_portal.account_settings import (
     verify_current_password,
 )
 from carlos_patient_portal.credentials import (
+    MAX_PASSWORD_LENGTH,
+    MIN_PASSWORD_LENGTH,
     PASSWORD_RULE_ACCOUNT_INFORMATION,
     PASSWORD_RULE_TOO_COMMON,
     PASSWORD_RULE_TOO_LONG,
@@ -48,7 +50,10 @@ from carlos_patient_portal.models import (
     PatientPortalAccount,
     utc_now,
 )
-from carlos_patient_portal.routes.portal import PASSWORD_RULE_MESSAGE_KEYS
+from carlos_patient_portal.routes.portal import (
+    PASSWORD_RULE_MESSAGE_KEYS,
+    PASSWORD_RULE_MESSAGE_VALUES,
+)
 from tests.support import (
     STRONG_PASSWORD,
     RecordingPortalEmailSender,
@@ -144,7 +149,13 @@ def test_a_new_password_that_breaks_a_rule_names_the_rule(
     response = post_password(client, new=new_password)
 
     assert response.status_code == 400
-    assert portal_text("en")[message_key] in response.text
+    shown = portal_text("en")[message_key].format(**PASSWORD_RULE_MESSAGE_VALUES)
+    assert shown in response.text
+    # The lengths on the page are the rule's own (#262 review).
+    if message_key == "account_password_too_short":
+        assert f"at least {MIN_PASSWORD_LENGTH} characters" in response.text
+    if message_key == "account_password_too_long":
+        assert f"Use {MAX_PASSWORD_LENGTH} characters or fewer" in response.text
     assert GENERAL not in response.text
     assert section_of_notice(response.text) == "password"
     assert new_password not in response.text
@@ -176,8 +187,13 @@ def test_the_attempt_that_locks_the_account_never_says_check_your_password() -> 
     # The lock ends the session, so the page sends the patient to sign in rather than drawing a
     # message; the step-up error itself carries no "wrong password" either (tested below).
     assert response.status_code == 303
+    assert response.headers["location"] == "/"
     assert WRONG_CURRENT not in response.text
     assert failed_attempts(app, account_id) == (MAX_ATTEMPTS, True)
+    # The session really ended: the same browser is sent to sign in again.
+    after = client.get("/portal/account", follow_redirects=False)
+    assert after.status_code == 303
+    assert after.headers["location"] == "/"
 
 
 @pytest.mark.parametrize(
@@ -332,3 +348,9 @@ def test_every_rule_has_an_account_text_in_every_language() -> None:
             assert text[key].strip(), (option.code, key)
             if option.code != "en":
                 assert text[key] != portal_text("en")[key], (option.code, key)
+        # The lengths are not typed into any language: each text takes them from the rule.
+        too_short, too_long = text["account_password_too_short"], text["account_password_too_long"]
+        assert "{min_length}" in too_short and str(MIN_PASSWORD_LENGTH) not in too_short
+        assert "{max_length}" in too_long and str(MAX_PASSWORD_LENGTH) not in too_long
+        assert str(MIN_PASSWORD_LENGTH) in too_short.format(**PASSWORD_RULE_MESSAGE_VALUES)
+        assert str(MAX_PASSWORD_LENGTH) in too_long.format(**PASSWORD_RULE_MESSAGE_VALUES)

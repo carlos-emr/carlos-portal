@@ -28,10 +28,10 @@ TEXT: dict[str, str] = {
         "dans les deux champs."
     ),
     "account_password_too_short": (
-        "Le nouveau mot de passe est trop court. Utilisez au moins 12 caractères."
+        "Le nouveau mot de passe est trop court. Utilisez au moins {min_length} caractères."
     ),
     "account_password_too_long": (
-        "Le nouveau mot de passe est trop long. Utilisez 256 caractères ou moins."
+        "Le nouveau mot de passe est trop long. Utilisez {max_length} caractères ou moins."
     ),
     "account_password_too_common": (
         "Le nouveau mot de passe est trop courant ou trop facile à deviner. Plusieurs mots sans "

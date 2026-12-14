@@ -26,8 +26,10 @@ TEXT: dict[str, str] = {
     "account_password_mismatch": (
         "Nowe hasła nie są takie same. Wpisz to samo nowe hasło w obu polach."
     ),
-    "account_password_too_short": "Nowe hasło jest za krótkie. Użyj co najmniej 12 znaków.",
-    "account_password_too_long": "Nowe hasło jest za długie. Użyj najwyżej 256 znaków.",
+    "account_password_too_short": (
+        "Nowe hasło jest za krótkie. Użyj co najmniej {min_length} znaków."
+    ),
+    "account_password_too_long": "Nowe hasło jest za długie. Użyj najwyżej {max_length} znaków.",
     "account_password_too_common": (
         "Nowe hasło jest zbyt popularne lub łatwe do odgadnięcia. Kilka niepowiązanych ze sobą "
         "słów to dobry wybór."

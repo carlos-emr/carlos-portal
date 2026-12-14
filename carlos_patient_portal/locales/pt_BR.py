@@ -26,8 +26,12 @@ TEXT: dict[str, str] = {
     "account_password_mismatch": (
         "As novas senhas não coincidem. Digite a mesma nova senha nos dois campos."
     ),
-    "account_password_too_short": "A nova senha é curta demais. Use pelo menos 12 caracteres.",
-    "account_password_too_long": "A nova senha é longa demais. Use 256 caracteres ou menos.",
+    "account_password_too_short": (
+        "A nova senha é curta demais. Use pelo menos {min_length} caracteres."
+    ),
+    "account_password_too_long": (
+        "A nova senha é longa demais. Use {max_length} caracteres ou menos."
+    ),
     "account_password_too_common": (
         "A nova senha é comum demais ou fácil de adivinhar. Várias palavras sem relação entre si "
         "são uma boa escolha."

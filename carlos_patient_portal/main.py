@@ -22,7 +22,7 @@ and outbound delivery in `notifications.py`.
 
 import json
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from secrets import token_urlsafe
@@ -1166,11 +1166,15 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         *,
         status_code: int,
         message_key: str = "account_change_error",
+        message_values: Mapping[str, object] | None = None,
     ) -> Response:
         # The error goes in the section of the form that was refused (#251). The line at the top
         # of the page is kept only for an address that is none of the three forms. `message_key`
-        # picks one of the fixed texts (#262); nothing from the request is shown.
+        # picks one of the fixed texts (#262) and `message_values` fills its placeholders from
+        # server constants; nothing from the request is shown.
         message = portal_text(request_locale(request))[message_key]
+        if message_values:
+            message = message.format(**message_values)
         notice = account_form_error_notice(message, request.url.path)
         return render_portal_page(
             request,

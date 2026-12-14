@@ -29,8 +29,13 @@ TEXT: dict[str, str] = {
     "account_password_mismatch": (
         "The new passwords don't match. Type the same new password in both boxes."
     ),
-    "account_password_too_short": "The new password is too short. Use at least 12 characters.",
-    "account_password_too_long": "The new password is too long. Use 256 characters or fewer.",
+    # The lengths are filled in from the password rule itself (credentials.py).
+    "account_password_too_short": (
+        "The new password is too short. Use at least {min_length} characters."
+    ),
+    "account_password_too_long": (
+        "The new password is too long. Use {max_length} characters or fewer."
+    ),
     "account_password_too_common": (
         "The new password is too common or easy to guess. Several unrelated words are a good "
         "choice."

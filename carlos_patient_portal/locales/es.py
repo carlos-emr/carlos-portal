@@ -27,10 +27,10 @@ TEXT: dict[str, str] = {
         "Las contraseñas nuevas no coinciden. Escriba la misma contraseña nueva en ambas casillas."
     ),
     "account_password_too_short": (
-        "La contraseña nueva es demasiado corta. Use al menos 12 caracteres."
+        "La contraseña nueva es demasiado corta. Use al menos {min_length} caracteres."
     ),
     "account_password_too_long": (
-        "La contraseña nueva es demasiado larga. Use 256 caracteres o menos."
+        "La contraseña nueva es demasiado larga. Use {max_length} caracteres o menos."
     ),
     "account_password_too_common": (
         "La contraseña nueva es demasiado común o fácil de adivinar. Varias palabras sin relación "

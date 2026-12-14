@@ -47,7 +47,12 @@ const catalogueScript = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(root)})
 from carlos_patient_portal.i18n import portal_text
-print(json.dumps(dict(portal_text("en"))))
+from carlos_patient_portal.routes.portal import PASSWORD_RULE_MESSAGE_VALUES
+text = dict(portal_text("en"))
+# The password-length texts as the page shows them, with the rule's own lengths filled in.
+for key in ("account_password_too_short", "account_password_too_long"):
+    text[key] = text[key].format(**PASSWORD_RULE_MESSAGE_VALUES)
+print(json.dumps(text))
 `;
 
 function assert(condition, message) {
