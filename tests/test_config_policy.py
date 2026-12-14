@@ -466,6 +466,10 @@ def test_outbox_settings_need_no_web_only_secrets() -> None:
         smtp_host="mail.internal",
         smtp_from_address="portal@example.test",
         smtp_starttls=True,
+        email_footer_url="https://carlos.example.test/ws/portal/email-footer",
+        email_footer_read_token="d" * 64,
+        email_footer_audit_directory="/FAKE/footer-audit",
+        internal_staff_assertion_public_keyring=TEST_STAFF_ASSERTION_PUBLIC_KEYRING,
     )
 
     assert settings.identity_proof_secret is None
@@ -544,6 +548,45 @@ def test_outbox_settings_reject_reused_session_and_encryption_secrets() -> None:
             smtp_from_address="portal@example.test",
             smtp_starttls=True,
         )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "environment_name"),
+    [
+        ("session_secret", "PATIENT_PORTAL_SESSION_SECRET"),
+        # The outbox secret is checked as its resolved keyring entry.
+        ("outbox_encryption_secret", "PATIENT_PORTAL_OUTBOX_ENCRYPTION"),
+    ],
+)
+def test_outbox_settings_reject_a_footer_read_token_reused_as_another_secret(
+    field_name: str, environment_name: str
+) -> None:
+    shared_secret = "d" * 64
+    values = {
+        "session_secret": "s" * 32,
+        "outbox_encryption_secret": "o" * 32,
+        field_name: shared_secret,
+    }
+
+    with pytest.raises(ValidationError, match="must not reuse") as refused:
+        OutboxSettings(
+            environment="production",
+            clinic_id="clinic-a",
+            clinic_name="Clinic A",
+            public_base_url="https://portal.example.test",
+            database_url="postgresql+psycopg://portal_runtime@localhost/carlos_portal",
+            smtp_host="mail.internal",
+            smtp_from_address="portal@example.test",
+            smtp_starttls=True,
+            email_footer_url="https://carlos.example.test/ws/portal/email-footer",
+            email_footer_read_token=shared_secret,
+            email_footer_audit_directory="/FAKE/footer-audit",
+            internal_staff_assertion_public_keyring=TEST_STAFF_ASSERTION_PUBLIC_KEYRING,
+            **values,
+        )
+    message = str(refused.value)
+    assert "PATIENT_PORTAL_EMAIL_FOOTER_READ_TOKEN" in message
+    assert environment_name in message
 
 
 def test_outbox_settings_reject_a_blank_session_secret_at_startup() -> None:

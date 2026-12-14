@@ -21,6 +21,15 @@ export PATIENT_PORTAL_DATABASE_URL="postgresql+psycopg://localhost:5432/carlos_p
 # The development Postfix capture service listens locally without TLS or authentication.
 export PATIENT_PORTAL_SMTP_HOST=127.0.0.1
 export PATIENT_PORTAL_SMTP_PORT=25
+# With SMTP set, configure the current clinic footer from CARLOS
+# (clinic-email-footer.md); there is no development fake. During a footer
+# outage only sign-in/MFA codes and password resets may omit it (D138); other
+# email is refused. Every send still needs durable audit storage. Footer failures
+# log "clinic footer unavailable (reason=<reason>)".
+# export PATIENT_PORTAL_EMAIL_FOOTER_URL=https://<carlos-dev>/carlos/ws/portal/email-footer
+# export PATIENT_PORTAL_EMAIL_FOOTER_READ_TOKEN=<derived footer-read credential>
+# export PATIENT_PORTAL_INTERNAL_STAFF_ASSERTION_PUBLIC_KEYRING=<CARLOS public keyring JSON>
+# export PATIENT_PORTAL_EMAIL_FOOTER_AUDIT_DIRECTORY=<absolute private directory, mode 0700>
 # Set PATIENT_PORTAL_DEV_ADMIN_TOKEN to a 32+ character random value before using
 # the development invite API.
 # Set PATIENT_PORTAL_IDENTITY_PROOF_SECRET to a 32+ character random value when
@@ -558,8 +567,13 @@ feature or credential is absent until it is given.
 
 | Variable | Type | Default | Range | What it does |
 |---|---|---|---|---|
-| `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX` | `bool` | `true` |  | Development only, with no SMTP host: append each email (code or link included, one JSON line each) to a private local file instead of sending it (#135). `false` turns it off; an explicit `true` is refused outside development. |
+| `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX` | `bool` | `true` |  | Development only, with no SMTP host: append each email (code or link included, one JSON line each) to a private local file instead of sending it (#135). Each email carries the clinic footer and its footer audit record as over SMTP, so the `PATIENT_PORTAL_EMAIL_FOOTER_*` settings apply. `false` turns it off; an explicit `true` is refused outside development. |
 | `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH` | `Path \| None` | unset |  | Where that file is; unset, `patient-portal-development-mail.jsonl` in the system temp directory. An existing file is written only if it is a regular file of the portal's user with no group or other permission. Refused outside development. |
+| `PATIENT_PORTAL_EMAIL_FOOTER_AUDIT_DIRECTORY` | `str \| None` | unset |  | Absolute private directory (mode 0700) for the durable footer evidence of each send ([clinic email footer](clinic-email-footer.md)). Required with an SMTP host outside development. Unset in a development portal writing to the development mail outbox (no SMTP host), `patient-portal-development-footer-audit` in the system temp directory, created private; a folder already there that is not this user's and private is refused. |
+| `PATIENT_PORTAL_EMAIL_FOOTER_CA_FILE` | `str \| None` | unset |  | Absolute path to a CA bundle for the footer endpoint; unset, the system trust store. |
+| `PATIENT_PORTAL_EMAIL_FOOTER_READ_TOKEN` | `SecretStr \| None` | unset |  | The clinic-scoped derived footer-read credential (64 lowercase hex), never a full internal API token. Required with an SMTP host outside development. |
+| `PATIENT_PORTAL_EMAIL_FOOTER_TIMEOUT_SECONDS` | `int` | `5` | 1–10 | Footer fetch timeout. |
+| `PATIENT_PORTAL_EMAIL_FOOTER_URL` | `str \| None` | unset |  | CARLOS's footer endpoint: HTTPS, ending `/ws/portal/email-footer`, no credentials, query or fragment. Required with an SMTP host outside development; without the footer only sign-in/MFA codes and password resets may be sent. |
 | `PATIENT_PORTAL_OUTBOX_LEASE_SECONDS` | `int` | `300` | 30–3600 | How long the outbox worker holds a row it is sending. |
 | `PATIENT_PORTAL_OUTBOX_MAX_ATTEMPTS` | `int` | `14` | 1–100 | 8 attempts is 2+4+8+16+32+64+128+256 = 510 seconds, so the 15-minute backoff cap in _finish_delivery was unreachable and a commonplace ~10-minute SMTP outage terminally failed everything queued - revoking the reset token each patient was waiting on. 14 attempts reach the cap at attempt 10 and spend up to ~92 minutes (~69 expected under full jitter), which outlasts an ordinary relay outage and lets the cap do the job it was written for. |
 | `PATIENT_PORTAL_OUTBOX_POLL_SECONDS` | `int` | `5` | 1–60 | How often the outbox worker looks for work. |
