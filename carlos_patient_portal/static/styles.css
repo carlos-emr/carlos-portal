@@ -163,7 +163,8 @@
     .module-tile,
     .module-link,
     .text-tab,
-    .message-row
+    .message-row,
+    .message-filter
   ) {
   color: var(--focus-ring);
   text-decoration: underline;

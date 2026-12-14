@@ -20,6 +20,7 @@ import time
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from carlos_patient_portal.message_list import MESSAGE_PAGE_SIZE
 from carlos_patient_portal.models import (
     PatientPortalAccount,
     PatientPortalBookingPrompt,
@@ -27,7 +28,6 @@ from carlos_patient_portal.models import (
     PatientPortalPaymentRequest,
     PatientPortalUnlockSecret,
 )
-from carlos_patient_portal.message_list import MESSAGE_PAGE_SIZE
 from carlos_patient_portal.presenters import EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
 from tests.seed_large import (
     DEVICE_COUNT,

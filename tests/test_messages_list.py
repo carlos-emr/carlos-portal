@@ -41,7 +41,9 @@ from tests.test_payment_requests import headers as payment_headers
 from tests.test_payment_requests import payment_app, request_body
 
 ROW_HREF = re.compile(r'<a class="message-row[^"]*" href="([^"]+)">')
-FILTER_LINK = re.compile(r'<a class="message-filter" href="([^"]+)"( aria-current="page")?>([^<]+)<')
+FILTER_LINK = re.compile(
+    r'<a class="message-filter" href="([^"]+)"( aria-current="page")?>([^<]+)<'
+)
 NOW = datetime.now(UTC).replace(microsecond=0)
 
 
