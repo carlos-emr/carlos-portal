@@ -209,6 +209,26 @@ def test_the_other_forms_name_a_wrong_current_password_in_their_own_section(
     assert failed_attempts(app, account_id) == (1, False)
 
 
+def test_a_step_up_refusal_for_another_cause_keeps_the_general_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each other cause also ends the session today, so the page is not drawn; this pins what the
+    # page says if one is ever answered in place (a race, or a new cause).
+    app, client, _ = signed_in_app()
+
+    def refused(*args: object, **kwargs: object) -> str:
+        raise AccountSettingsStepUpError()
+
+    monkeypatch.setattr("carlos_patient_portal.routes.portal.change_account_password", refused)
+
+    response = post_password(client)
+
+    assert response.status_code == 403
+    assert GENERAL in response.text
+    assert WRONG_CURRENT not in response.text
+    assert section_of_notice(response.text) == "password"
+
+
 def test_the_step_up_error_names_a_wrong_password_only_when_it_did_not_lock() -> None:
     app, _, account_id = signed_in_app()
     with app.state.session_factory() as session:
