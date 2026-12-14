@@ -26,6 +26,13 @@ text. The refusals' `detail` texts are part of the contract and carry no request
 - `POST   /internal/carlos/payment-requests/{id}/paid`                   CARLOS recorded the payment
 - `POST   /internal/carlos/payment-requests/{id}/confirm`                CARLOS saved it: show it
 - `POST   /internal/carlos/patients/{demographic_no}/payment-confirmations` the job's late confirm
+- `POST   /internal/carlos/patients/{demographic_no}/payment-withdrawals`   the job's withdraw
+- `POST   /internal/carlos/patients/{demographic_no}/system-payment-requests` the job's create
+
+When a payment saved in CARLOS changes an invoice's balance while a request still asks for the old
+amount, CARLOS's settlement job (not the clerk who saved the payment) withdraws that request and
+asks for the new balance: the last two routes. They follow the staff routes' rules exactly; only
+the audit row says it was the job.
 
 A request created with `confirm_required` is not shown to the patient until CARLOS confirms it saved
 its own record (Ben, 4 Dec 2026: "the portal waits to notify"); one never confirmed expires unseen.
@@ -50,6 +57,7 @@ from carlos_patient_portal.internal_routes import (
 from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.models import (
     AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM,
+    AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
     MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH,
     MAX_PAYMENT_AMOUNT_CENTS,
     MAX_PAYMENT_INVOICE_REF_LENGTH,
@@ -70,6 +78,7 @@ from carlos_patient_portal.payment_requests import (
     record_unmatched_settlement,
     report_confirmed_operation,
     report_paid_operation,
+    withdraw_operation,
     withdraw_payment_request,
 )
 from carlos_patient_portal.runtime import MAX_DATABASE_ID
@@ -77,6 +86,8 @@ from carlos_patient_portal.system_jobs import (
     JOB_PAYMENT_SETTLEMENT,
     PERMISSION_CONFIRM_SAVED,
     PERMISSION_REPORT_PAID,
+    PERMISSION_REQUEST_PAYMENT,
+    PERMISSION_WITHDRAW_OPERATION,
 )
 
 # The staff assertion permission for staff routes here, like `portal.booking_prompt.manage`.
@@ -216,10 +227,58 @@ def register_internal_payment_request_routes(
         ],
         session: Annotated[Session, deps.session_dependency],
     ) -> dict[str, object]:
+        return _create(
+            session,
+            demographic_no,
+            payload,
+            clinic_id=principal.clinic_id,
+            created_by=principal.display_name,
+            created_by_id=principal.provider_id,
+        )
+
+    @app.post(
+        "/internal/carlos/patients/{demographic_no}/system-payment-requests",
+        status_code=status.HTTP_201_CREATED,
+        response_model=InternalPaymentRequestCreateResponse,
+        responses=INTERNAL_CONFLICT_RESPONSES,
+    )
+    def internal_job_create_payment_request(
+        demographic_no: Annotated[int, Path(gt=0, le=MAX_DEMOGRAPHIC_NO)],
+        payload: InternalPaymentRequestRequest,
+        principal: Annotated[
+            JobPrincipal,
+            Depends(
+                deps.job_principal_requiring(JOB_PAYMENT_SETTLEMENT, PERMISSION_REQUEST_PAYMENT)
+            ),
+        ],
+        session: Annotated[Session, deps.session_dependency],
+    ) -> dict[str, object]:
+        # The replacement after a payment changed the balance: the staff create's rules and
+        # answers, with the job as the audited actor.
+        return _create(
+            session,
+            demographic_no,
+            payload,
+            clinic_id=principal.clinic_id,
+            created_by=principal.display_name,
+            created_by_id=principal.actor_id,
+            job=principal,
+        )
+
+    def _create(
+        session: Session,
+        demographic_no: int,
+        payload: InternalPaymentRequestRequest,
+        *,
+        clinic_id: str,
+        created_by: str,
+        created_by_id: str | None,
+        job: JobPrincipal | None = None,
+    ) -> dict[str, object]:
         try:
             result = create_payment_request(
                 session,
-                clinic_id=principal.clinic_id,
+                clinic_id=clinic_id,
                 demographic_no=demographic_no,
                 operation_id=payload.operation_id,
                 invoice_ref=payload.invoice_ref,
@@ -229,8 +288,8 @@ def register_internal_payment_request_routes(
                 amount_cents=payload.amount_cents,
                 tax_cents=payload.tax_cents,
                 due_on=payload.due_on,
-                created_by=principal.display_name,
-                created_by_id=principal.provider_id,
+                created_by=created_by,
+                created_by_id=created_by_id,
                 ttl=timedelta(days=runtime.settings.payment_request_ttl_days),
                 timezone_name=runtime.settings.clinic_timezone,
                 lookup_only=payload.lookup_only,
@@ -239,6 +298,7 @@ def register_internal_payment_request_routes(
                     if payload.confirm_required
                     else None
                 ),
+                job=job,
             )
         except PaymentRequestNotFoundError as exc:
             raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
@@ -404,6 +464,51 @@ def register_internal_payment_request_routes(
             )
             session.commit()
             raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
+        return {
+            "request_id": request.id,
+            "demographic_no": request.demographic_no,
+            "operation_id": request.operation_id,
+            "invoice_ref": request.invoice_ref,
+            "state": request.status,
+        }
+
+    @app.post(
+        "/internal/carlos/patients/{demographic_no}/payment-withdrawals",
+        response_model=InternalSettlementReceipt,
+        responses=COMMON_INTERNAL_RESPONSES,
+    )
+    def internal_withdraw_operation(
+        demographic_no: Annotated[int, Path(gt=0, le=MAX_DEMOGRAPHIC_NO)],
+        payload: InternalSettlementReport,
+        principal: Annotated[
+            JobPrincipal,
+            Depends(
+                deps.job_principal_requiring(JOB_PAYMENT_SETTLEMENT, PERMISSION_WITHDRAW_OPERATION)
+            ),
+        ],
+        session: Annotated[Session, deps.session_dependency],
+    ) -> dict[str, object]:
+        try:
+            request = withdraw_operation(
+                session,
+                principal,
+                demographic_no=demographic_no,
+                operation_id=payload.operation_id,
+                invoice_ref=payload.invoice_ref,
+                request_id=payload.request_id,
+            )
+        except PaymentRequestNotFoundError as exc:
+            # As for a settlement report: the trace is committed before the uniform 404.
+            record_unmatched_settlement(
+                session,
+                principal,
+                demographic_no=demographic_no,
+                operation_id=payload.operation_id,
+                event_type=AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
+            )
+            session.commit()
+            raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
+        # "paid" means the payment stood and nothing was withdrawn; CARLOS sends no replacement.
         return {
             "request_id": request.id,
             "demographic_no": request.demographic_no,

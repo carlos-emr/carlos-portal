@@ -251,6 +251,7 @@ def create_payment_request(
     confirm_window: timedelta | None = None,
     today: date | None = None,
     now: datetime | None = None,
+    job: JobPrincipal | None = None,
 ) -> CreatedPaymentRequest:
     """Create a request in one transaction.
 
@@ -267,6 +268,10 @@ def create_payment_request(
     "Today" for the due date is the date in the clinic's time zone (``timezone_name``), not UTC:
     after about 19:00 in Ontario the UTC date is already tomorrow, and a due date of today must
     still be accepted then. ``today`` and ``now`` exist so a test can fix the clock.
+
+    ``job`` is set when CARLOS's payment-settlement job asks, not a person: the replacement request
+    for an invoice whose balance changed after a payment was saved. The rules are the same; only
+    the audit row differs (a system actor, with the job's key and nonce).
     """
     validate_demographic_no(demographic_no)
     if category not in PAYMENT_REQUEST_CATEGORIES:
@@ -371,10 +376,12 @@ def create_payment_request(
         session,
         event_type=AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM if job else AUDIT_ACTOR_TYPE_STAFF,
         actor=normalized_created_by,
         actor_id=normalized_created_by_id,
         clinic_id=normalized_clinic_id,
+        assertion_key_id=job.key_id if job else None,
+        assertion_id=job.assertion_id if job else None,
         demographic_no=demographic_no,
         account_id=account.id,
         resource_type="payment_request",
@@ -459,19 +466,66 @@ def withdraw_payment_request(
         return request
     if request.status == PAYMENT_REQUEST_STATUS_PAID:
         raise PaymentRequestStateConflictError()
+    return _withdraw_locked_request(session, request, normalized_actor, normalized_actor_id)
+
+
+def withdraw_operation(
+    session: Session,
+    principal: JobPrincipal,
+    *,
+    demographic_no: int,
+    operation_id: str,
+    invoice_ref: str,
+    request_id: int | None,
+) -> PatientPortalPaymentRequest:
+    """CARLOS's settlement job withdraws the request its operation created.
+
+    CARLOS does this when a payment saved there changed the invoice's balance while this request
+    was still asking for the old amount; it then asks for the new balance with a new operation.
+    Only the request whose clinic, patient and opaque references all match is touched, as for a
+    settlement report. Withdrawing again is a no-op. A paid request is returned unchanged rather
+    than refused: the payment stands, and CARLOS reads ``paid`` in the answer and sends no
+    replacement.
+    """
+    request = _request_for_operation(
+        session, clinic_id=principal.clinic_id, operation_id=operation_id
+    )
+    if (
+        request is None
+        or request.demographic_no != demographic_no
+        or request.invoice_ref != invoice_ref
+        or (request_id is not None and request.id != request_id)
+    ):
+        raise PaymentRequestNotFoundError()
+    if request.status in (PAYMENT_REQUEST_STATUS_WITHDRAWN, PAYMENT_REQUEST_STATUS_PAID):
+        return request
+    return _withdraw_locked_request(
+        session, request, principal.display_name, principal.actor_id, principal
+    )
+
+
+def _withdraw_locked_request(
+    session: Session,
+    request: PatientPortalPaymentRequest,
+    actor: str,
+    actor_id: str,
+    job: JobPrincipal | None = None,
+) -> PatientPortalPaymentRequest:
     request.status = PAYMENT_REQUEST_STATUS_WITHDRAWN
     request.withdrawn_at = utc_now()
-    request.withdrawn_by = normalized_actor
-    request.withdrawn_by_id = normalized_actor_id
+    request.withdrawn_by = actor
+    request.withdrawn_by_id = actor_id
     session.flush()
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
-        actor=normalized_actor,
-        actor_id=normalized_actor_id,
-        clinic_id=normalized_clinic_id,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM if job else AUDIT_ACTOR_TYPE_STAFF,
+        actor=actor,
+        actor_id=actor_id,
+        clinic_id=request.clinic_id,
+        assertion_key_id=job.key_id if job else None,
+        assertion_id=job.assertion_id if job else None,
         demographic_no=request.demographic_no,
         account_id=request.account_id,
         resource_type="payment_request",

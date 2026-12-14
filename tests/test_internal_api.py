@@ -1895,6 +1895,18 @@ INTERNAL_ROUTE_PERMISSIONS = (
         "portal.payment.confirm",
     ),
     (
+        "POST",
+        "/internal/carlos/patients/1234/payment-withdrawals",
+        "job:payment-settlement",
+        "portal.payment.withdraw",
+    ),
+    (
+        "POST",
+        "/internal/carlos/patients/1234/system-payment-requests",
+        "job:payment-settlement",
+        "portal.payment.request",
+    ),
+    (
         "GET",
         "/internal/carlos/booking-prompts/choices",
         BOOKING_SYNC_JOB,
@@ -1984,6 +1996,8 @@ def test_internal_openapi_contract_is_stable() -> None:
         "/internal/carlos/patients/{demographic_no}/payment-requests": ["get", "post"],
         "/internal/carlos/patients/{demographic_no}/payment-confirmations": ["post"],
         "/internal/carlos/patients/{demographic_no}/payment-settlements": ["post"],
+        "/internal/carlos/patients/{demographic_no}/payment-withdrawals": ["post"],
+        "/internal/carlos/patients/{demographic_no}/system-payment-requests": ["post"],
         "/internal/carlos/patients/{demographic_no}/portal-account/access": ["post"],
         "/internal/carlos/patients/{demographic_no}/unlock": ["post"],
         "/internal/carlos/patients/{demographic_no}/unlock-secrets": ["post"],
