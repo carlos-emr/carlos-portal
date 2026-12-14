@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from carlos_patient_portal.account_settings import current_contact_proposal
 from carlos_patient_portal.booking_choices import latest_choice
 from carlos_patient_portal.booking_offers import as_utc, current_offered_slots
+from carlos_patient_portal.booking_prompts import awaits_answer
 from carlos_patient_portal.config import DEFAULT_BOOKING_CHOICE_WAIT_MINUTES
 from carlos_patient_portal.i18n import (
     DEFAULT_LOCALE,
@@ -467,6 +468,7 @@ def _booking_prompt_view(
     booking_phone: str | None,
     timezone_name: str,
     locale: str,
+    now: datetime,
     booking: BookingOfferViewModel | None = None,
 ) -> BookingPromptViewModel:
     # Every sentence comes from the catalog; the provider name is the only variable text, and it
@@ -493,7 +495,7 @@ def _booking_prompt_view(
         is_new=prompt.status == BOOKING_PROMPT_STATUS_SENT,
         booking=booking,
         sent_iso=_iso_utc(prompt.created_at),
-        needs_action=prompt.status in (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ),
+        needs_action=awaits_answer(prompt, now),
     )
 
 
@@ -581,6 +583,8 @@ def assemble_messages(
     """
     text = portal_text(locale)
     message_filter = normalize_message_filter(message_filter)
+    # One time for the page: the list's filter and each row's badge judge expiry at the same moment.
+    now = utc_now()
 
     def href(prompt: PatientPortalBookingPrompt) -> str:
         return f"{base_path.rstrip('/')}/{prompt.id}"
@@ -597,6 +601,7 @@ def assemble_messages(
             booking_phone=booking_phone,
             timezone_name=timezone_name,
             locale=locale,
+            now=now,
             booking=booking,
         )
 
@@ -610,7 +615,7 @@ def assemble_messages(
                 selected_prompt,
                 text=text,
                 href=href(selected_prompt),
-                now=utc_now(),
+                now=now,
                 wait_minutes=wait_minutes,
                 booking_locations=booking_locations or {},
                 timezone_name=timezone_name,
@@ -664,7 +669,7 @@ def assemble_messages(
         listed = list_message_page(
             session,
             account.id,
-            now=utc_now(),
+            now=now,
             message_filter=message_filter,
             page=page,
             prompts_on=messages_on,

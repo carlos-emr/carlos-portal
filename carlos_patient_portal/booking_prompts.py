@@ -514,6 +514,29 @@ def _active_for_account(account_id: int, now: datetime) -> tuple[ColumnElement[b
     )
 
 
+def awaits_answer_condition(now: datetime) -> ColumnElement[bool]:
+    """A prompt still waiting for the patient's answer: sent or read, and not yet expired.
+
+    Messages' "Needs action" filter uses this, and `awaits_answer` is the same rule for one loaded
+    prompt (its badge), so the two always agree. A read prompt kept past its expiry to say a pick
+    fell through (`closed_after_expiry_notice`) is listed, but opens as closed: it awaits nothing.
+    """
+    return and_(
+        PatientPortalBookingPrompt.status.in_(
+            (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)
+        ),
+        PatientPortalBookingPrompt.expires_at > now,
+    )
+
+
+def awaits_answer(prompt: PatientPortalBookingPrompt, now: datetime) -> bool:
+    """`awaits_answer_condition` for one loaded prompt."""
+    return (
+        prompt.status in (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)
+        and as_utc(prompt.expires_at) > now
+    )
+
+
 def count_unread_prompts_for_account(session: Session, account_id: int) -> int:
     return (
         session.scalar(

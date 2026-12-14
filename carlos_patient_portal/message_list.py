@@ -30,9 +30,8 @@ from datetime import datetime
 from sqlalchemy import Select, String, func, literal, select, union_all
 from sqlalchemy.orm import Session
 
-from carlos_patient_portal.booking_prompts import _active_for_account
+from carlos_patient_portal.booking_prompts import _active_for_account, awaits_answer_condition
 from carlos_patient_portal.models import (
-    BOOKING_PROMPT_STATUS_READ,
     BOOKING_PROMPT_STATUS_SENT,
     PAYMENT_REQUEST_STATUS_READ,
     PAYMENT_REQUEST_STATUS_SENT,
@@ -70,7 +69,8 @@ def _prompt_rows(account_id: int, now: datetime, message_filter: str) -> Select:
     status = PatientPortalBookingPrompt.status
     narrowed = {
         "unread": (status == BOOKING_PROMPT_STATUS_SENT,),
-        "action": (status.in_((BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)),),
+        # The same rule as the row's "Needs action" badge: an expired prompt awaits nothing.
+        "action": (awaits_answer_condition(now),),
     }.get(message_filter, ())
     return select(
         literal(KIND_PROMPT, String).label("kind"),

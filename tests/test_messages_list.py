@@ -33,9 +33,17 @@ from carlos_patient_portal.models import (
 )
 from carlos_patient_portal.modules import PortalModule
 from tests.support import browser_sign_in_seeded_patient
+from tests.test_booking_offered_slots import (
+    move_prompt_expiry,
+    only_choice,
+    patient_with_offer,
+    pick,
+    report,
+)
 from tests.test_booking_prompts import PATH as PROMPTS_PATH
 from tests.test_booking_prompts import headers as prompt_headers
 from tests.test_booking_prompts import prompt_request
+from tests.test_documents_waiting_tile import add_account
 from tests.test_payment_requests import PATH as PAYMENTS_PATH
 from tests.test_payment_requests import headers as payment_headers
 from tests.test_payment_requests import payment_app, request_body
@@ -265,3 +273,74 @@ def test_an_unknown_filter_lists_all_and_the_list_is_translated() -> None:
     assert len(hrefs(unknown.text)) == 2
     assert '<nav class="message-filters" aria-label="Filtrer les messages">' in french.text
     assert '<span class="message-kind">Demande de paiement</span>' in french.text
+
+
+def test_rows_sent_at_the_same_moment_are_ordered_by_kind_and_id_and_page_once_each() -> None:
+    app, patient, prompts, payments = patient_with(15, 15)
+    # Thirty rows of both kinds share one sent time: only the tie-breakers order them.
+    with app.state.session_factory() as session, session.begin():
+        session.execute(update(PatientPortalBookingPrompt).values(created_at=NOW))
+        session.execute(update(PatientPortalPaymentRequest).values(created_at=NOW))
+
+    first = hrefs(patient.get("/portal/messages").text)
+    second = hrefs(patient.get("/portal/messages?page=2").text)
+
+    assert len(first) == MESSAGE_PAGE_SIZE
+    # Kind ("payment" before "prompt"), then the newest id first: every row once, none skipped.
+    assert first + second == [payment_href(row) for row in sorted(payments, reverse=True)] + [
+        prompt_href(row) for row in sorted(prompts, reverse=True)
+    ]
+    assert hrefs(patient.get("/portal/messages").text) == first
+
+
+def test_another_patients_messages_appear_under_no_filter_and_on_no_page() -> None:
+    app, patient, prompts, payments = patient_with(16, 16)
+    other = add_account(app, 1)
+    theirs_prompts, theirs_payments = prompts[::8], payments[::8]
+    with app.state.session_factory() as session, session.begin():
+        session.execute(
+            update(PatientPortalBookingPrompt)
+            .where(PatientPortalBookingPrompt.id.in_(theirs_prompts))
+            .values(account_id=other)
+        )
+        session.execute(
+            update(PatientPortalPaymentRequest)
+            .where(PatientPortalPaymentRequest.id.in_(theirs_payments))
+            .values(account_id=other)
+        )
+    theirs = {prompt_href(row) for row in theirs_prompts} | {
+        payment_href(row) for row in theirs_payments
+    }
+    mine = {prompt_href(row) for row in prompts} | {payment_href(row) for row in payments}
+    mine -= theirs
+
+    listed_under_all: list[str] = []
+    for query in ("", "filter=action&", "filter=unread&", "filter=bookings&", "filter=payments&"):
+        for page_number in (1, 2):
+            listed = hrefs(patient.get(f"/portal/messages?{query}page={page_number}").text)
+            assert not set(listed) & theirs, (query, page_number)
+            if not query:
+                listed_under_all += listed
+    # Their rows also leave no gap: the patient's own 28 are all listed, on two pages, once each.
+    assert len(mine) == 28
+    assert sorted(listed_under_all) == sorted(mine)
+    assert patient.get(prompt_href(theirs_prompts[0])).status_code == 404
+    assert patient.get(payment_href(theirs_payments[0])).status_code == 404
+
+
+def test_a_prompt_kept_past_its_expiry_to_say_its_pick_fell_through_needs_no_action() -> None:
+    app, patient, prompt_id = patient_with_offer()
+    assert pick(app, patient, prompt_id).status_code == 303
+    choice = only_choice(app)
+    move_prompt_expiry(app, prompt_id, expires_at=NOW - timedelta(minutes=1))
+    assert report(app, prompt_id, choice.id, "slot_unavailable").status_code == 200
+
+    listed = patient.get("/portal/messages").text
+    action = patient.get("/portal/messages?filter=action").text
+
+    # Still listed, so the patient learns the time was taken; it opens as closed, so it is not
+    # badged or filtered as waiting for an answer.
+    assert hrefs(listed) == [prompt_href(prompt_id)]
+    assert 'class="message-badge action"' not in listed
+    assert hrefs(action) == []
+    assert "Please contact the clinic." in patient.get(prompt_href(prompt_id)).text
