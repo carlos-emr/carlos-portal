@@ -348,7 +348,10 @@ crashed app cannot hold a window shut.
    CARLOS's side past its `expires_at`, until the answer is filed or refused. So a late
    `scan_unavailable` refusal of an answer the patient sent in time still finds its request open, closes
    it as `answer_refused` and is re-asked, and while it waits the provider's own open request for this
-   patient is that one (point 9), so any request of their own comes after the refusal. The patient sees the message refused and the
+   patient is that one (point 9), so any request of their own comes after the refusal. **What counts is
+   when CARLOS collects the answer, not when the patient completed it** (Ben, 14 Dec 2026): an answer
+   completed before `expires_at` but collected after it (CARLOS was down, say) finds its request already
+   expired, so its refusal is not re-asked and the provider sees "Make a new request". The patient sees the message refused and the
    request as used: the clinic may make a new request, or, while the any-time switch is on, the patient
    may send a new message without one.
 9. **Single use is per request, not per patient.** A second request is a new `request_ref`; CARLOS decides
