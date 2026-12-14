@@ -1,5 +1,5 @@
 {
-  "notice": "FAKE RFC8032 key and fake root only. Exact clinic footer v2 interoperability vector; test clock1700000001.",
+  "notice": "FAKE RFC8032 key and fake root only. Exact clinic footer v2 interoperability vector; test clock1700000001. derived_read_token is not a credential: it is CARLOS's HMAC-SHA256 footer read derivation (carlos-portal-email-footer-read-v1) of the fake root_token above for clinic_id, so anyone can recompute it.",
   "root_token": "FAKE-only-footer-root-token-2026-10-09",
   "clinic_id": "clinic-a",
   "derived_read_token": "7a257965d8016b6e6c52d751985df7f4423521a12271969026d66176adcbff1d",
