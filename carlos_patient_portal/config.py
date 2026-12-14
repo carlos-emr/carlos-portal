@@ -1238,6 +1238,11 @@ class Settings(BaseSettings):
                     "internal_api_token_previous"
                 ),
                 "PATIENT_PORTAL_SMS_WEBHOOK_TOKEN": self.secret_value("sms_webhook_token"),
+                # The footer read credential is derived per clinic, so it never equals another
+                # secret unless one was configured with its value; refuse that like any reuse.
+                "PATIENT_PORTAL_EMAIL_FOOTER_READ_TOKEN": self.secret_value(
+                    "email_footer_read_token"
+                ),
             }
             configured_secrets.update(
                 {

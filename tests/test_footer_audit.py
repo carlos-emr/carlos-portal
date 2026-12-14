@@ -107,6 +107,46 @@ def test_reverse_cursor_pagination_has_no_duplicates_or_missing_records(store):
     assert actual == sorted((a.attempt_id for a in attempts), reverse=True)
 
 
+def test_a_directory_written_by_another_clinic_is_refused_for_every_use(store, tmp_path):
+    # A skipped attempt names no footer and so no clinic: before the clinic marker, another
+    # clinic sharing the directory would have listed it as its own.
+    skipped = store.prepare_skipped("password_reset", "unknown_key")
+    marker = json.loads((tmp_path / footer_audit.CLINIC_MARKER).read_text())
+    assert marker == {"schema": 1, "clinic_id": "default"}
+    other = FooterAuditStore(str(tmp_path), "another-clinic")
+    for use in (
+        lambda: other.list_attempts(day=skipped.date),
+        lambda: other.prepare_skipped("password_reset", "unknown_key"),
+        lambda: other.prepare(fake_footer("another-clinic"), "mfa"),
+        other.check_ready,
+    ):
+        with pytest.raises(FooterAuditUnavailableError):
+            use()
+    # Nothing of the other clinic's was written, and this clinic still reads its own.
+    assert [item["attempt_id"] for item in store.list_attempts(day=skipped.date)["attempts"]] == [
+        skipped.attempt_id
+    ]
+
+
+def test_an_unwritten_directory_lists_nothing_for_any_clinic_and_the_first_write_claims_it(
+    tmp_path,
+):
+    tmp_path.chmod(0o700)
+    today = datetime.now(UTC).date().isoformat()
+    first = FooterAuditStore(str(tmp_path), "clinic-a")
+    second = FooterAuditStore(str(tmp_path), "clinic-b")
+    assert second.list_attempts(day=today)["attempts"] == []
+    assert not (tmp_path / footer_audit.CLINIC_MARKER).exists()
+    # The storage probe leaves the directory unclaimed; the first record claims it.
+    first.check_ready()
+    second.check_ready()
+    assert not (tmp_path / footer_audit.CLINIC_MARKER).exists()
+    attempt = first.prepare_skipped("mfa", "unknown_key")
+    for use in (lambda: second.list_attempts(day=attempt.date), second.check_ready):
+        with pytest.raises(FooterAuditUnavailableError):
+            use()
+
+
 def test_listing_refuses_corrupted_snapshot_and_wrong_clinic(store, tmp_path):
     attempt = store.prepare(fake_footer(), "mfa")
     with pytest.raises(FooterAuditUnavailableError):

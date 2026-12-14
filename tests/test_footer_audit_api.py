@@ -158,6 +158,9 @@ def test_mixed_clinic_corrupt_evidence_yields_no_partial_disclosure(audit_app, t
     # Older foreign record is reached only AFTER a valid newer record was buffered.
     foreign = FooterAuditStore(str(tmp_path), "clinic-b")
     foreign.prepare(fake_footer("clinic-b", text="FAKE Foreign Clinic"), "mfa")
+    # A store refuses a directory another clinic wrote to; drop the foreign clinic's marker to
+    # stand for evidence that got there some other way (a restore, a copy).
+    (tmp_path / ".clinic.json").unlink()
     store.prepare(fake_footer("clinic-a", text="FAKE Own Clinic"), "mfa")
     with TestClient(app) as client:
         response = client.get(ROUTE, headers=headers())

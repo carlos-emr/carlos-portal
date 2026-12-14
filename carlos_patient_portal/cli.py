@@ -269,6 +269,22 @@ def _database_deployment_identity(
     )
 
 
+def _footer_ca_bundle_digest(ca_file: str | None) -> str | None:
+    """SHA-256 of the footer CA bundle's bytes; None when no bundle is configured.
+
+    A configured bundle that cannot be read stops the probe: its digest would say nothing about
+    the trust this container would use, and the footer provider could not load it either.
+    """
+    if ca_file is None:
+        return None
+    try:
+        return sha256(Path(ca_file).read_bytes()).hexdigest()
+    except OSError:
+        raise SystemExit(
+            "outbox compatibility probe cannot read PATIENT_PORTAL_EMAIL_FOOTER_CA_FILE"
+        ) from None
+
+
 def _outbox_configuration_digest(settings: Settings) -> str:
     session_secret = settings.secret_value("session_secret")
     if session_secret is None:
@@ -300,6 +316,9 @@ def _outbox_configuration_digest(settings: Settings) -> str:
         "email_footer_url": settings.email_footer_url,
         "email_footer_read_token": settings.secret_value("email_footer_read_token"),
         "email_footer_ca_file": settings.email_footer_ca_file,
+        # The footer provider trusts the bundle's CONTENTS, so web and worker must hold the same
+        # bytes at that path, not only the same path.
+        "email_footer_ca_bundle_sha256": _footer_ca_bundle_digest(settings.email_footer_ca_file),
         "email_footer_timeout_seconds": settings.email_footer_timeout_seconds,
         "email_footer_audit_directory": settings.email_footer_audit_directory,
         "email_footer_public_keys": settings.resolved_internal_staff_assertion_public_keys,

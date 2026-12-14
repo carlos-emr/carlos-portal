@@ -680,9 +680,8 @@ class DevelopmentOutboxEmailSender:
         The default path is a fixed name in the shared temp directory, so another user can create
         the file first, readable by everyone, and `O_NOFOLLOW` stops a link but not that. A regular
         file owned by this process's user with no group or other permission is the only one written
-        to, so the README's "only its owner can read it" is true. (The owner and mode checks need
-        POSIX; on Windows, where this development-only sender has no such bits, only the file kind
-        is checked.)
+        to, so the README's "only its owner can read it" is true. (The portal is developed and run
+        on Linux only, in containers or WSL.)
         """
         status = os.fstat(descriptor)
         geteuid = getattr(os, "geteuid", None)

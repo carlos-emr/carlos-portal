@@ -1,3 +1,4 @@
+import base64
 import copy
 import http.client
 import io
@@ -5,6 +6,7 @@ import json
 import socket
 import ssl
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,6 +45,28 @@ def provider(monkeypatch, *, public_keys=TEST_STAFF_ASSERTION_PUBLIC_KEYRING):
         ),
         clock=lambda: 1700000001,
     )
+
+
+def with_current_revision(fields):
+    """The same footer with its revision recomputed for its (possibly changed) content.
+
+    A content case must fail only through the content check it targets, never through a stale
+    revision. The logo is read without validation, so an unsafe one still gets a matching
+    revision and reaches the logo check.
+    """
+    fields = copy.deepcopy(fields)
+    logo = fields["logo"]
+    logo_parts = None
+    if logo is not None:
+        logo_parts = SimpleNamespace(
+            content_id=logo["content_id"],
+            content_type=logo["content_type"],
+            data=base64.b64decode(logo["bytes_base64"]),
+        )
+    fields["revision"] = clinic_footer.footer_revision(
+        fields["footer_html"], fields["footer_text"], logo_parts
+    )
+    return fields
 
 
 def signed_response(payload):
@@ -92,6 +116,10 @@ def test_product_verifies_exact_cross_language_fake_vector(monkeypatch):
 def test_invalid_even_correctly_signed_policy_is_refused(monkeypatch, change):
     client = provider(monkeypatch)
     payload = {**vector()["payload"], **change}
+    if {"footer_html", "footer_text"} & change.keys():
+        # A content case carries a revision that matches its content, so only the content
+        # check can refuse it.
+        payload = with_current_revision(payload)
     monkeypatch.setattr(client, "_fetch", lambda nonce: signed_response(payload))
     with pytest.raises(ClinicFooterUnavailableError, match="^clinic email footer is unavailable$"):
         client.snapshot()
@@ -113,6 +141,7 @@ def test_unsafe_cid_refused(monkeypatch, content_id):
     client = provider(monkeypatch)
     payload = vector()["payload"]
     payload["logo"]["content_id"] = content_id
+    payload = with_current_revision(payload)
     monkeypatch.setattr(client, "_fetch", lambda nonce: signed_response(payload))
     with pytest.raises(ClinicFooterUnavailableError):
         client.snapshot()
@@ -240,14 +269,54 @@ def test_http_refuses_redirects_failure_compression_and_unbounded_body(monkeypat
     assert transport.closed
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Content-Type": "Application/JSON"},
+        {"Content-Type": "APPLICATION/JSON; charset=UTF-8"},
+        {"Content-Encoding": "Identity"},
+        {"Content-Type": "application/Json", "Content-Encoding": "IDENTITY"},
+    ],
+)
+def test_http_media_type_and_content_coding_are_compared_without_case(monkeypatch, headers):
+    client = provider(monkeypatch)
+    transport = FakeHttps(FakeResponse(signed_response(vector()["payload"]), **headers))
+    monkeypatch.setattr(clinic_footer.http.client, "HTTPSConnection", lambda *a, **kw: transport)
+    assert client.snapshot().revision == vector()["payload"]["revision"]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Content-Type": "text/json"},
+        {"Content-Encoding": "GZIP"},
+        # Not ASCII (dotless i, capital I with dot), so not the token whatever a Unicode
+        # case fold would make of it.
+        {"Content-Type": "appl" + chr(0x131) + "cation/json"},
+        {"Content-Encoding": chr(0x130) + "dentity"},
+    ],
+)
+def test_http_other_media_types_and_codings_still_refused(monkeypatch, headers):
+    client = provider(monkeypatch)
+    transport = FakeHttps(FakeResponse(signed_response(vector()["payload"]), **headers))
+    monkeypatch.setattr(clinic_footer.http.client, "HTTPSConnection", lambda *a, **kw: transport)
+    with pytest.raises(ClinicFooterUnavailableError) as refused:
+        client.snapshot()
+    assert refused.value.reason == "http_status"
+
+
 def test_html_and_plain_limits_use_utf16_units():
     payload = vector()["payload"]
     fields = {
         k: payload[k] for k in ("clinic_id", "footer_html", "footer_text", "revision", "logo")
     }
+    # 1,000 surrogate pairs are exactly 2,000 UTF-16 units: accepted. One more is refused,
+    # with a matching revision, so only the length check can refuse it.
+    fields["footer_text"] = "😀" * 1000
+    assert ClinicFooterSnapshot.from_dict(with_current_revision(fields)).plain == "😀" * 1000
     fields["footer_text"] = "😀" * 1001
     with pytest.raises(ClinicFooterUnavailableError):
-        ClinicFooterSnapshot.from_dict(fields)
+        ClinicFooterSnapshot.from_dict(with_current_revision(fields))
 
 
 class TimedRaw(io.RawIOBase):

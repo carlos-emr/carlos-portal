@@ -41,6 +41,23 @@ def test_provider_url_refuses_wrong_transport_credentials_query_fragment_or_path
         Settings(environment="development", email_footer_url=url)
 
 
+@pytest.mark.parametrize(
+    ("field", "environment_name"),
+    [
+        ("internal_health_token", "PATIENT_PORTAL_INTERNAL_HEALTH_TOKEN"),
+        ("audit_hash_secret", "PATIENT_PORTAL_AUDIT_HASH_SECRET"),
+        ("session_secret", "PATIENT_PORTAL_SESSION_SECRET"),
+    ],
+)
+def test_web_settings_refuse_a_footer_read_token_reused_as_another_secret(field, environment_name):
+    values = non_development_settings_values("staging")
+    values[field] = values["email_footer_read_token"]
+    with pytest.raises(ValueError, match="must not reuse") as refused:
+        Settings(**values)
+    assert "PATIENT_PORTAL_EMAIL_FOOTER_READ_TOKEN" in str(refused.value)
+    assert environment_name in str(refused.value)
+
+
 def test_derived_token_is_masked_and_full_service_token_rejected():
     settings = Settings(environment="development", email_footer_read_token="d" * 64)
     assert "d" * 64 not in repr(settings)
@@ -92,6 +109,21 @@ def test_worker_compatibility_digest_detects_footer_deployment_mismatch(change):
     first = _outbox_configuration_digest(OutboxSettings(**values))
     second = _outbox_configuration_digest(OutboxSettings(**{**values, **change}))
     assert first != second
+
+
+def test_worker_compatibility_digest_compares_the_ca_bundle_contents_not_only_its_path(tmp_path):
+    bundle = tmp_path / "carlos-ca.pem"
+    bundle.write_bytes(b"FAKE CA bundle one\n")
+    values = {**worker_values(), "email_footer_ca_file": str(bundle)}
+    first = _outbox_configuration_digest(OutboxSettings(**values))
+    assert first == _outbox_configuration_digest(OutboxSettings(**values))
+    # Same path, different trust: the web and worker containers must not match.
+    bundle.write_bytes(b"FAKE CA bundle two\n")
+    assert _outbox_configuration_digest(OutboxSettings(**values)) != first
+    # A configured bundle this container cannot read stops the probe instead of matching.
+    bundle.unlink()
+    with pytest.raises(SystemExit, match="PATIENT_PORTAL_EMAIL_FOOTER_CA_FILE"):
+        _outbox_configuration_digest(OutboxSettings(**values))
 
 
 @pytest.mark.parametrize("mode,expected", [(0o700, "pass"), (0o755, "fail")])

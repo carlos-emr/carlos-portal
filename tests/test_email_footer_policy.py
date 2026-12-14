@@ -195,7 +195,10 @@ def test_actual_fsync_failure_prevents_smtp(delivery, monkeypatch):
 
 
 def test_file_and_parent_directory_synced_before_smtp(delivery, monkeypatch):
-    sender, _, _ = delivery
+    """Both artifacts a send relies on, the footer revision and the attempt record, are durable
+    before SMTP connects: each file synced before it is published, and its own directory synced
+    after. Events carry inode numbers, so one artifact's syncs never stand in for the other's."""
+    sender, provider, _ = delivery
     sync = footer_audit.os.fsync
     link = footer_audit.os.link
     events = []
@@ -203,23 +206,36 @@ def test_file_and_parent_directory_synced_before_smtp(delivery, monkeypatch):
     def recorded_sync(fd):
         import stat
 
-        events.append(
-            "file-sync" if stat.S_ISREG(footer_audit.os.fstat(fd).st_mode) else "directory-sync"
-        )
+        info = footer_audit.os.fstat(fd)
+        kind = "file-sync" if stat.S_ISREG(info.st_mode) else "directory-sync"
+        events.append((kind, info.st_ino))
         sync(fd)
 
-    def recorded_link(*args, **kwargs):
-        events.append("publish")
-        link(*args, **kwargs)
+    def recorded_link(src, dst, *, src_dir_fd, dst_dir_fd, follow_symlinks):
+        file_inode = footer_audit.os.stat(src, dir_fd=src_dir_fd, follow_symlinks=False).st_ino
+        directory_inode = footer_audit.os.fstat(dst_dir_fd).st_ino
+        events.append(("publish", dst, file_inode, directory_inode))
+        link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=False)
 
     monkeypatch.setattr(footer_audit.os, "fsync", recorded_sync)
     monkeypatch.setattr(footer_audit.os, "link", recorded_link)
+    checked = []
 
     def check_sync():
-        assert events[-4:] == ["file-sync", "publish", "directory-sync", "directory-sync"]
+        published = {event[1]: index for index, event in enumerate(events) if event[0] == "publish"}
+        footer_name = provider.current.revision + ".json"
+        attempts = [name for name in published if name.endswith(".prepared.json")]
+        assert footer_name in published and len(attempts) == 1
+        for name in (footer_name, attempts[0]):
+            at = published[name]
+            _, _, file_inode, directory_inode = events[at]
+            assert ("file-sync", file_inode) in events[:at], name
+            assert ("directory-sync", directory_inode) in events[at + 1 :], name
+        checked.append(True)
 
     RecordingSmtp.before_connect = check_sync
     sender.send_contact_change_notice(recipient="fake.patient@example.test")
+    assert checked == [True]
 
 
 def test_admin_change_after_durable_prepare_keeps_old_capture_and_audit_then_new_attempt_current(

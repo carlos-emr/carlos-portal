@@ -55,8 +55,10 @@ own emails have the clinic footer turned **Off**. Set the same
 and audit-volume path in web and outbox. The worker compatibility probe includes
 these settings. The URL must use HTTPS and end in `/ws/portal/email-footer`, with
 no credentials, query or fragment. Certificate/hostname verification stay enabled.
-For a private CA, mount its public bundle read-only in both processes and set
-`PATIENT_PORTAL_EMAIL_FOOTER_CA_FILE`. Redirects and proxy-environment routing are
+For a private CA, mount its public bundle read-only in both processes and in the
+`preflight` operations service, and set `PATIENT_PORTAL_EMAIL_FOOTER_CA_FILE`. The
+compatibility probe compares the bundle's contents, not only its path, and stops if
+it cannot read the bundle. Redirects and proxy-environment routing are
 not used.
 
 The worker receives **only** the derived footer-read credential and CARLOS public
@@ -90,6 +92,9 @@ UID. For example, the deployment operator can prepare the directory with
 Use a filesystem supporting exclusive creation, atomic hard-link publication and
 file/directory `fsync`. Symlink paths are rejected. Production preflight probes
 durable publication and removes its temporary probe.
+Give each clinic its own directory. The first write records the clinic in
+`.clinic.json`, and from then on a portal configured for another clinic refuses
+the directory, both for sending and for the audit history.
 
 Each attempt has an immutable prepared artifact and a separate terminal outcome,
 in one folder per UTC date and hour (`<date>/<hour>/`). Each footer revision (clinic,

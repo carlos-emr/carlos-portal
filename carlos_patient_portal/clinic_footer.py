@@ -85,6 +85,12 @@ def _unavailable(reason: str = "content") -> ClinicFooterUnavailableError:
     return ClinicFooterUnavailableError(reason)
 
 
+def _http_token(value: str) -> str:
+    """An HTTP token compared without case: ASCII lowercase, or "" when not ASCII."""
+    value = value.strip()
+    return value.lower() if value.isascii() else ""
+
+
 def decode_base64url(value: str, *, maximum: int) -> bytes:
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
         raise _unavailable()
@@ -384,11 +390,14 @@ class HttpsClinicFooterProvider:
             if response_socket is not None:
                 response_socket.settimeout(max(0.001, deadline - time.monotonic()))
             response = connection.getresponse()
+            # Media types and content codings are case-insensitive tokens (RFC 9110 8.3.1,
+            # 8.4.1), so `Application/JSON` and `Identity` are the same values. The fold is
+            # ASCII-only: a token with any other character is not one of these.
             if (
                 response.status != 200
-                or response.getheader("Content-Type", "").split(";")[0].strip()
+                or _http_token(response.getheader("Content-Type", "").split(";")[0])
                 != "application/json"
-                or response.getheader("Content-Encoding", "identity") != "identity"
+                or _http_token(response.getheader("Content-Encoding", "identity")) != "identity"
             ):
                 raise _unavailable("http_status")
             declared = response.getheader("Content-Length")

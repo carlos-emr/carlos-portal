@@ -53,6 +53,10 @@ MAX_AUDIT_DIRECTORY_ENTRIES = 10_000
 # Each footer revision is stored once, named by its revision (a hash of its content), and every
 # attempt names the revision it used. A logo (up to ~136 KB encoded) is no longer copied per email.
 FOOTERS_DIRECTORY = "footers"
+# Names the one clinic whose evidence the directory holds. Attempt records (a skipped one names
+# no footer) and footer revisions (two clinics' identical footers share one) do not say which
+# clinic wrote them, so a directory shared by two clinics is refused rather than mixed.
+CLINIC_MARKER = ".clinic.json"
 _SNAPSHOT_FIELDS = frozenset(
     {"schema", "attempt_id", "prepared_at", "kind", "footer_revision", "footer_skipped"}
 )
@@ -123,7 +127,7 @@ class FooterAuditStore:
         if not valid or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise _failure()
 
-    def _open_root(self) -> int:
+    def _open_root(self, *, create: bool = False) -> int:
         if self._directory is None:
             raise _failure()
         if self._directory.resolve(strict=True) != self._directory:
@@ -131,13 +135,40 @@ class FooterAuditStore:
         fd = os.open(self._directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             self._private(fd, directory=True)
+            self._check_clinic(fd, create=create)
         except BaseException:
             os.close(fd)
             raise
         return fd
 
+    def _check_clinic(self, fd: int, *, create: bool) -> None:
+        """Refuse a directory another clinic's store has written to.
+
+        Every write first records this clinic in the directory (published once, like any
+        record); every read and write refuses a directory that names another clinic. A
+        directory nothing has written to yet has no marker and holds no evidence to mix.
+        """
+        record = {"schema": 1, "clinic_id": self._clinic_id}
+        try:
+            existing = self._read(fd, CLINIC_MARKER)
+        except FileNotFoundError:
+            if not create:
+                return
+            try:
+                self._publish(fd, CLINIC_MARKER, record)
+                return
+            except FileExistsError:
+                # Another process published it first; it must name this clinic too.
+                existing = self._read(fd, CLINIC_MARKER)
+        if existing != record:
+            raise _failure()
+
     def check_ready(self) -> None:
-        """Probe durable exclusive publication and cleanup without an email or PHI."""
+        """Probe durable exclusive publication and cleanup without an email or PHI.
+
+        It leaves nothing behind, the clinic marker included: it refuses a directory already
+        marked for another clinic, and the first real record marks an unmarked one.
+        """
         fd = self._open_root()
         name = ".probe-" + secrets.token_hex(16)
         try:
@@ -164,7 +195,7 @@ class FooterAuditStore:
 
     def _open_date(self, day: str, *, create: bool) -> int:
         day = _date(day)
-        root = self._open_root()
+        root = self._open_root(create=create)
         try:
             return self._open_child(root, day, create=create)
         finally:
@@ -180,7 +211,7 @@ class FooterAuditStore:
             os.close(day_fd)
 
     def _open_footers(self, *, create: bool) -> int:
-        root = self._open_root()
+        root = self._open_root(create=create)
         try:
             return self._open_child(root, FOOTERS_DIRECTORY, create=create)
         finally:
