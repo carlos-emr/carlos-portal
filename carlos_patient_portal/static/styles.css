@@ -794,7 +794,7 @@ h2 {
   background: var(--surface-subtle);
   border-right: 1px solid var(--border-soft);
   /* On a long page the sidebar stays on screen, so the patient never has to scroll back up to
-     reach another section (#254). It is only as tall as its links (a full-height box would slide
+     reach another section (issue 254). It is only as tall as its links (a full-height box would slide
      up off the top at the end of the page), so .dashboard-layout draws the column's shading and
      edge; it scrolls itself if its links ever outgrow the window. */
   position: sticky;
@@ -940,7 +940,7 @@ a.module-tile:focus-visible {
 }
 
 /* A select is as wide as its longest option unless told otherwise: with long provider names it
-   pushed the whole Document passwords page sideways on a phone (#254). */
+   pushed the whole Document passwords page sideways on a phone (issue 254). */
 .filter-field select {
   min-width: 0;
   max-width: 100%;
@@ -1067,7 +1067,7 @@ a.module-tile:focus-visible {
 }
 
 /* On a wide screen a long list of document passwords scrolls inside its own region, so the search
-   above it and the page links below it stay on screen (#254). The region takes keyboard focus
+   above it and the page links below it stay on screen (issue 254). The region takes keyboard focus
    (tabindex in the template), so it scrolls with the arrow keys too. On a phone the list stays
    part of the page: a box that scrolls inside a page that scrolls is hard to use by touch. */
 @media (min-width: 641px) {
@@ -1407,7 +1407,7 @@ a.module-tile:focus-visible {
     background-image: none;
   }
 
-  /* The tabs stay along the top of the window while the page scrolls under them (#254). */
+  /* The tabs stay along the top of the window while the page scrolls under them (issue 254). */
   .module-nav {
     align-items: center;
     flex-direction: row;
@@ -1508,7 +1508,7 @@ a.module-tile:focus-visible {
     padding: 5px 0;
     border-bottom: 0;
     /* A name with no break point (a long hyphenated surname, a pasted reference) wraps inside
-       its card instead of running out of it (#254). break-word, not anywhere: it leaves a
+       its card instead of running out of it (issue 254). break-word, not anywhere: it leaves a
        button's own width alone. */
     overflow-wrap: break-word;
   }

@@ -27,6 +27,7 @@ from carlos_patient_portal.models import (
     PatientPortalPaymentRequest,
     PatientPortalUnlockSecret,
 )
+from carlos_patient_portal.presenters import EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
 from tests.seed_large import (
     DEVICE_COUNT,
     EMAIL_PASSWORD_COUNT,
@@ -128,6 +129,7 @@ def test_seed_large_should_fill_every_list_page_to_its_limit():
     # 50 live clinic messages (the list's limit) and the 24 payment requests the patient still
     # sees: the open and the paid ones, not the withdrawn or expired.
     assert len(MESSAGE_ROW.findall(messages.text)) == 50 + 24
-    assert len(PASSWORD_ROW.findall(passwords.text)) == 100
+    # The document passwords page lists one page of its own size (10), not the API's maximum.
+    assert len(PASSWORD_ROW.findall(passwords.text)) == EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
     assert len(DEVICE_CARD.findall(devices.text)) == DEVICE_COUNT - 2
     assert "FAKE 欧阳慕容司马诸葛医生" in passwords.text
