@@ -619,7 +619,7 @@ The routes:
   - **404** `{"detail": "not found"}` for every other refusal: a bad, expired or replayed
     assertion, an unknown or revoked key, or a removed device.
   - The answer carries no count, no delivery id, no name or clinic name, and no date but the
-    opt-in `expires_at` above: a time only, of no particular document.
+    opt-in `expires_at` above: a time only, which names no document.
 - `DELETE /api/mycarlos/availability/waiting`, body exactly `{"key_id"}`: the key gives itself up
   (a locked app turning its tray notices off). 200 `{"revoked": true}`; afterwards, only 404.
 

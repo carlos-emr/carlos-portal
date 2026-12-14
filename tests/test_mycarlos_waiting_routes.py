@@ -313,8 +313,11 @@ def test_an_opted_in_check_also_says_when_the_earliest_waiting_copy_expires(port
     assert json.loads(one) == {"waiting": True, "expires_at": NOW + 7200}
     add_copy(app, A, expires_at=NOW + 9000)
     add_copy(app, A, expires_at=NOW + 3600)
-    assert json.loads(answered(**opted)) == {"waiting": True, "expires_at": NOW + 3600}
-    assert len(nothing) == len(one) == 41
+    # Another device's copy that expires sooner is never the time this device is told.
+    add_copy(app, B, expires_at=NOW + 1800)
+    several = answered(**opted)
+    assert json.loads(several) == {"waiting": True, "expires_at": NOW + 3600}
+    assert len(nothing) == len(one) == len(several) == 41
     # A caller that does not ask, or asks with another value, gets exactly the old answer.
     assert answered() == ANSWER_WAITING
     assert answered(**{"X-MyCarlos-Waiting-Expiry": "true"}) == ANSWER_WAITING
