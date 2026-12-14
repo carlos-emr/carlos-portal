@@ -22,6 +22,24 @@ complete in tests/test_i18n_catalog.py so the parity test keeps it complete.
 TEXT: dict[str, str] = {
     "account": "Cuenta",
     "account_change_error": "No se pudo completar el cambio de la cuenta.",
+    "account_current_password_wrong": "Revise su contraseña actual e inténtelo de nuevo.",
+    "account_password_mismatch": (
+        "Las contraseñas nuevas no coinciden. Escriba la misma contraseña nueva en ambas casillas."
+    ),
+    "account_password_too_short": (
+        "La contraseña nueva es demasiado corta. Use al menos 12 caracteres."
+    ),
+    "account_password_too_long": (
+        "La contraseña nueva es demasiado larga. Use 256 caracteres o menos."
+    ),
+    "account_password_too_common": (
+        "La contraseña nueva es demasiado común o fácil de adivinar. Varias palabras sin relación "
+        "entre sí son una buena opción."
+    ),
+    "account_password_account_information": (
+        "La contraseña nueva contiene información de su cuenta o de la clínica, como su nombre de "
+        "usuario o su correo electrónico. Elija una que no la contenga."
+    ),
     "account_help": "Ayuda con la cuenta",
     "account_status_contact_notice_failed": (
         "Se actualizaron los datos de contacto del portal, pero no se pudo enviar el correo "

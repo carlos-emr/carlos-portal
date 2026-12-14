@@ -34,6 +34,14 @@ Chinese conventions, shared with myCarlos so a patient meets the same words in b
 TEXT: dict[str, str] = {
     "account": "帳戶",
     "account_change_error": "無法完成帳戶變更。",
+    "account_current_password_wrong": "請檢查您目前的密碼，然後再試一次。",
+    "account_password_mismatch": "兩次輸入的新密碼不一致。請在兩個欄位中輸入相同的新密碼。",
+    "account_password_too_short": "新密碼太短。請至少使用 12 個字元。",
+    "account_password_too_long": "新密碼太長。請使用不超過 256 個字元。",
+    "account_password_too_common": "新密碼太常見或容易被猜到。使用幾個互不相關的詞是不錯的選擇。",
+    "account_password_account_information": (
+        "新密碼包含您的帳戶或診所資訊，例如使用者名稱或電子郵件地址。請選擇不含這些資訊的密碼。"
+    ),
     "account_help": "帳戶說明",
     "account_status_contact_notice_failed": (
         "入口網站聯絡資料已更新，但無法傳送確認電子郵件。如果您並未預期這項變更，請聯絡診所。"

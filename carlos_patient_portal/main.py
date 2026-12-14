@@ -1165,10 +1165,12 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         session: Session,
         *,
         status_code: int,
+        message_key: str = "account_change_error",
     ) -> Response:
         # The error goes in the section of the form that was refused (#251). The line at the top
-        # of the page is kept only for an address that is none of the three forms.
-        message = portal_text(request_locale(request))["account_change_error"]
+        # of the page is kept only for an address that is none of the three forms. `message_key`
+        # picks one of the fixed texts (#262); nothing from the request is shown.
+        message = portal_text(request_locale(request))[message_key]
         notice = account_form_error_notice(message, request.url.path)
         return render_portal_page(
             request,

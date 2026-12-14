@@ -146,7 +146,17 @@ class PhoneChangeRateLimitedError(Exception):
 
 
 class AccountSettingsStepUpError(Exception):
-    """Raised when a sensitive account setting change fails current-password verification."""
+    """Raised when a sensitive account setting change fails current-password verification.
+
+    Also raised for a revoked session and for an account that is locked, disabled or must reset
+    its password. `current_password_wrong` is true only when the current password did not match
+    and that attempt did not lock the account, so a page may then ask the patient to check it
+    (#262); for every other cause it says nothing more specific.
+    """
+
+    def __init__(self, *, current_password_wrong: bool = False) -> None:
+        super().__init__()
+        self.current_password_wrong = current_password_wrong
 
 
 class AccountSettingsValidationError(Exception):
@@ -832,7 +842,8 @@ def verify_current_password(
     now = utc_now()
     account.failed_login_count += 1
     account.updated_at = now
-    if account.failed_login_count >= max_failed_password_attempts:
+    locked_now = account.failed_login_count >= max_failed_password_attempts
+    if locked_now:
         lock_account(
             session,
             account,
@@ -846,7 +857,8 @@ def verify_current_password(
         outcome=AUDIT_OUTCOME_FAILURE,
         reason=ACCOUNT_SETTINGS_REASON_STEP_UP_FAILED,
     )
-    raise AccountSettingsStepUpError()
+    # "Check your current password" would be false once this attempt has locked the account.
+    raise AccountSettingsStepUpError(current_password_wrong=not locked_now)
 
 
 def lock_account_for_settings(
