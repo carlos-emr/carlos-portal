@@ -186,9 +186,11 @@ The Module column below gives the `PortalModule` value, or "always on".
 | GET | `/internal/carlos/patients/{demographic_no}/payment-requests` | `payment_requests` | `routes/payment_requests_internal.py` `internal_list_payment_requests` |
 | POST | `/internal/carlos/patients/{demographic_no}/payment-requests` | `payment_requests` | `routes/payment_requests_internal.py` `internal_create_payment_request` |
 | POST | `/internal/carlos/patients/{demographic_no}/payment-settlements` | `payment_requests` | `routes/payment_requests_internal.py` `internal_report_paid_operation` |
+| POST | `/internal/carlos/patients/{demographic_no}/payment-withdrawals` | `payment_requests` | `routes/payment_requests_internal.py` `internal_withdraw_operation` |
 | GET | `/internal/carlos/patients/{demographic_no}/portal-account` | always on | `internal_routes.py` `internal_get_account_status` |
 | POST | `/internal/carlos/patients/{demographic_no}/portal-account/access` | always on | `internal_routes.py` `internal_set_account_access` |
 | POST | `/internal/carlos/patients/{demographic_no}/unlock` | always on | `internal_routes.py` `internal_unlock_account` |
+| POST | `/internal/carlos/patients/{demographic_no}/system-payment-requests` | `payment_requests` | `routes/payment_requests_internal.py` `internal_job_create_payment_request` |
 | POST | `/internal/carlos/patients/{demographic_no}/unlock-secrets` | `document_passwords` | `internal_routes.py` `internal_create_unlock_secret` |
 | POST | `/internal/carlos/payment-requests/{request_id}/confirm` | `payment_requests` | `routes/payment_requests_internal.py` `internal_confirm_payment_request` |
 | POST | `/internal/carlos/payment-requests/{request_id}/paid` | `payment_requests` | `routes/payment_requests_internal.py` `internal_mark_payment_request_paid` |
