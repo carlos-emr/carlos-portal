@@ -261,7 +261,9 @@ def test_accepted_invites_cannot_be_resent_or_revoked() -> None:
 
 
 def test_dev_admin_invites_are_hidden_outside_development() -> None:
-    app = main.create_app(staging_settings(enable_dev_admin=True))
+    # Outside development the switch cannot even be set (see the refusal test below), so the
+    # route is hidden with it off, which is the only way a staging portal can be configured.
+    app = main.create_app(staging_settings())
     response = TestClient(app, base_url="https://portal.example.test").post(
         "/dev/admin/invites",
         headers=dev_admin_headers(),
@@ -269,6 +271,11 @@ def test_dev_admin_invites_are_hidden_outside_development() -> None:
     )
 
     assert response.status_code == 404
+
+
+def test_dev_admin_switch_is_refused_outside_development() -> None:
+    with pytest.raises(ValueError, match="PATIENT_PORTAL_ENABLE_DEV_ADMIN"):
+        staging_settings(enable_dev_admin=True)
 
 
 def test_dev_admin_invites_require_explicit_development_flag() -> None:
@@ -307,9 +314,7 @@ def test_dev_admin_invites_require_bearer_token() -> None:
 def test_dev_admin_invite_creation_rejects_oversized_json_body_after_auth() -> None:
     app = migrated_development_app()
     oversized_body = (
-        b'{"demographic_no":1234,"email":"'
-        + b"x" * web_support.MAX_JSON_BODY_BYTES
-        + b'"}'
+        b'{"demographic_no":1234,"email":"' + b"x" * web_support.MAX_JSON_BODY_BYTES + b'"}'
     )
 
     missing_token_response = TestClient(app).post(

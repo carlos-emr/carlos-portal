@@ -12,8 +12,23 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Patient sign-in, MFA, password reset and sessions, plus the staff lock and access switches.
+
+Owns the login state machine: password check, MFA challenge (email or SMS code, resend cooldown,
+attempt budget), password-reset tokens, bearer sessions with an absolute lifetime and an idle
+timeout, and logout. Tokens and codes are random, and only their keyed hashes are stored, so a
+database read discloses no usable credential. A failed sign-in for an unknown user verifies a
+dummy Argon2 hash, so timing does not tell real usernames apart. Too many failures lock the
+account: an automated lock expires after its term, and staff may unlock it sooner, which forces a
+fresh password reset. Nothing sets a staff lock today; one would hold until staff unlock it (see
+`lock_is_staff_initiated`). Locking, disabling or resetting revokes the
+account's sessions, pending MFA challenges and reset tokens. The CARLOS-facing unlock and
+enable/disable actions (`unlock_patient_account`, `set_patient_account_access`) live here too, so
+every rule about who may sign in sits in one module. Password hashing itself is `credentials`.
+"""
+
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
@@ -56,8 +71,11 @@ from carlos_patient_portal.models import (
     AUDIT_EVENT_PASSWORD_RESET_REQUEST,
     AUDIT_EVENT_SESSION_LOGOUT,
     AUDIT_OUTCOME_FAILURE,
+    AUDIT_OUTCOME_RESUMED,
     AUDIT_OUTCOME_SUCCESS,
     AUDIT_OUTCOME_THROTTLED,
+    EMAIL_CHANGE_STATUS_PENDING,
+    EMAIL_CHANGE_STATUS_REVOKED,
     MAX_PHONE_NUMBER_LENGTH,
     MFA_CHALLENGE_STATUS_CANCELLED,
     MFA_CHALLENGE_STATUS_PENDING,
@@ -71,6 +89,7 @@ from carlos_patient_portal.models import (
     SESSION_REVOKED_REASON_LOGOUT,
     SESSION_REVOKED_REASON_PASSWORD_RESET,
     PatientPortalAccount,
+    PatientPortalEmailChangeRequest,
     PatientPortalMfaChallenge,
     PatientPortalPasswordResetToken,
     PatientPortalSession,
@@ -96,6 +115,9 @@ AUTH_TOKEN_BYTES = 32
 MFA_CODE_DIGITS = 6
 MFA_CODE_MODULUS = 10**MFA_CODE_DIGITS
 SESSION_LAST_SEEN_UPDATE_INTERVAL = timedelta(minutes=5)
+# The page's keep-alive (#149) writes the session's moment at most this often; calls inside it only
+# answer how long is left. The page itself sends at most one a minute.
+SESSION_KEEPALIVE_MIN_INTERVAL = timedelta(seconds=10)
 SESSION_REVOKED_REASON_IDLE_TIMEOUT = "idle_timeout"
 
 
@@ -189,6 +211,9 @@ class MfaChallengeDelivery:
     reserved_cooldown: timedelta | None = None
     # The channel reservation this send created; display-only state has no ownership.
     expected_account_sent_at: datetime | None = None
+    # Set when a sign-in inside the send cooldown went back to a challenge that was already
+    # pending (#147): the time its code was sent. Nothing is sent for such a delivery.
+    resumed_sent_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -211,6 +236,10 @@ class PasswordResetRequestResult:
 class AuthenticatedPortalSession:
     account: PatientPortalAccount
     portal_session: PatientPortalSession
+    # The moment the idle clock counts from, as the server holds it AFTER this request: `now`
+    # when this request wrote it, otherwise the stored value (the write is lazy, see
+    # SESSION_LAST_SEEN_UPDATE_INTERVAL). `idle_remaining_seconds` reads it.
+    last_seen_at: datetime | None = None
 
 
 def hash_auth_token(secret: str, purpose: str, token: str) -> str:
@@ -263,6 +292,16 @@ def normalize_phone_number(phone_number: str | None) -> str | None:
     if not 8 <= len(digits) <= 15:
         raise ValueError("phone_number must contain between 8 and 15 digits")
     return e164_number
+
+
+def normalize_submitted_phone_number(phone_number: str | None) -> str | None:
+    """Validate a new patient contact before dropping visual separators."""
+    number = phone_number.strip().removeprefix("+") if phone_number is not None else ""
+    if any(not (char in "0123456789().-" or char.isspace()) for char in number):
+        raise ValueError(
+            "phone_number must use ASCII digits, without extension or dialing instructions"
+        )
+    return normalize_phone_number(phone_number)
 
 
 def hash_mfa_code(secret: str, challenge_token: str, code: str) -> str:
@@ -330,6 +369,17 @@ def seconds_until_allowed(last_sent_at: datetime, now: datetime, cooldown: timed
 
     elapsed_seconds = (comparable_now - comparable_last_sent_at).total_seconds()
     return max(1, ceil(cooldown.total_seconds() - elapsed_seconds))
+
+
+def seconds_until(value: datetime, now: datetime) -> int:
+    """Whole seconds from `now` until `value`, rounded up; 0 once `value` has passed."""
+    comparable_value = value
+    comparable_now = now
+    if comparable_value.tzinfo is None:
+        comparable_value = comparable_value.replace(tzinfo=UTC)
+    if comparable_now.tzinfo is None:
+        comparable_now = comparable_now.replace(tzinfo=UTC)
+    return max(0, ceil((comparable_value - comparable_now).total_seconds()))
 
 
 class PasswordHashUnusableError(Exception):
@@ -478,6 +528,18 @@ def revoke_pending_password_reset_tokens(
         reset_token.status = PASSWORD_RESET_STATUS_REVOKED
 
 
+def revoke_pending_contact_change(session: Session, account_id: int) -> None:
+    """Require fresh authorization before a pending recovery destination can be applied."""
+    session.execute(
+        update(PatientPortalEmailChangeRequest)
+        .where(
+            PatientPortalEmailChangeRequest.account_id == account_id,
+            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
+        )
+        .values(status=EMAIL_CHANGE_STATUS_REVOKED)
+    )
+
+
 def lock_is_staff_initiated(account: PatientPortalAccount) -> bool:
     """Report whether a lock was applied by staff rather than by the failure-budget automation.
 
@@ -562,6 +624,7 @@ def lock_account(
             )
         cancel_pending_mfa_challenges(session, account.id, now=now)
         revoke_pending_password_reset_tokens(session, account.id)
+        revoke_pending_contact_change(session, account.id)
         record_audit_event(
             session,
             event_type=AUDIT_EVENT_ACCOUNT_LOCK,
@@ -605,6 +668,7 @@ def create_mfa_challenge(
     challenge_token_secret: str,
     code_secret: str,
     now: datetime,
+    resume_challenge_token: str | None = None,
 ) -> MfaChallengeDelivery:
     normalized_delivery_method = normalize_mfa_delivery_method(delivery_method)
     if normalized_delivery_method == MFA_DELIVERY_METHOD_EMAIL and not policy.allow_email_mfa:
@@ -617,6 +681,34 @@ def create_mfa_challenge(
         cooldown = policy.mfa_sms_resend_cooldown
         last_sent_at = account.last_mfa_sms_sent_at
     if last_sent_at is not None and not is_past(last_sent_at + cooldown, now):
+        # Inside the send cooldown no new code may go out (that is what the limit is for). But a
+        # patient who left the code page and signed in again still holds the code that was sent:
+        # when the browser can name that challenge, it is still pending and unexpired and it is
+        # this account's, the code page is shown again for it. Nothing is sent and no counter
+        # changes (#147).
+        if resume_challenge_token is not None:
+            resumed = resume_pending_mfa_challenge(
+                session,
+                account,
+                delivery_method=normalized_delivery_method,
+                challenge_token=resume_challenge_token,
+                challenge_token_secret=challenge_token_secret,
+                allow_email=policy.allow_email_mfa,
+                now=now,
+            )
+            if resumed is not None:
+                record_audit_event(
+                    session,
+                    event_type=AUDIT_EVENT_MFA_CHALLENGE,
+                    outcome=AUDIT_OUTCOME_RESUMED,
+                    actor_type=AUDIT_ACTOR_TYPE_PATIENT,
+                    actor=account.username,
+                    clinic_id=account.clinic_id,
+                    demographic_no=account.demographic_no,
+                    account_id=account.id,
+                    reason=normalized_delivery_method,
+                )
+                return resumed
         retry_after_seconds = seconds_until_allowed(last_sent_at, now, cooldown)
         record_audit_event(
             session,
@@ -707,6 +799,7 @@ def start_login(
     mfa_code_secret: str,
     clinic_id: str,
     delivery_method: str | None = None,
+    resume_challenge_token: str | None = None,
 ) -> LoginResult:
     now = utc_now()
     try:
@@ -735,7 +828,7 @@ def start_login(
     # rather than service-wide, and the per-client login limiter plus the Argon2 concurrency
     # semaphore in credentials.py cap how fast a single source can drive it — but a distributed
     # source aimed at one known username can still cause it. Revisit alongside the shared edge
-    # limit the README requires before pilot traffic.
+    # limit docs/configuration.md requires in front of every production deployment.
     account = session.scalar(
         select(PatientPortalAccount)
         .where(
@@ -860,6 +953,7 @@ def start_login(
                 challenge_token_secret=mfa_challenge_token_secret,
                 code_secret=mfa_code_secret,
                 now=now,
+                resume_challenge_token=resume_challenge_token,
             )
         except (MfaDeliveryUnavailableError, MfaRateLimitedError) as exc:
             record_audit_event(
@@ -923,12 +1017,16 @@ def get_mfa_challenge_for_token(
     session: Session,
     challenge_token: str,
     *,
+    clinic_id: str,
     challenge_token_secret: str,
 ) -> PatientPortalMfaChallenge | None:
     return session.scalar(
-        select(PatientPortalMfaChallenge).where(
+        select(PatientPortalMfaChallenge)
+        .join(PatientPortalAccount, PatientPortalAccount.id == PatientPortalMfaChallenge.account_id)
+        .where(
+            PatientPortalAccount.clinic_id == clinic_id,
             PatientPortalMfaChallenge.challenge_token_hash
-            == hash_auth_token(challenge_token_secret, "mfa_challenge", challenge_token)
+            == hash_auth_token(challenge_token_secret, "mfa_challenge", challenge_token),
         )
     )
 
@@ -962,6 +1060,7 @@ def get_mfa_challenge_delivery_state(
     session: Session,
     challenge_token: str,
     *,
+    clinic_id: str,
     challenge_token_secret: str,
     preferred_delivery_method: str | None = None,
     allow_email: bool = True,
@@ -969,6 +1068,7 @@ def get_mfa_challenge_delivery_state(
     challenge = get_mfa_challenge_for_token(
         session,
         challenge_token,
+        clinic_id=clinic_id,
         challenge_token_secret=challenge_token_secret,
     )
     if challenge is None or challenge.status != MFA_CHALLENGE_STATUS_PENDING:
@@ -1010,9 +1110,56 @@ def get_mfa_challenge_delivery_state(
     )
 
 
+def resume_pending_mfa_challenge(
+    session: Session,
+    account: PatientPortalAccount,
+    *,
+    delivery_method: str,
+    challenge_token: str,
+    challenge_token_secret: str,
+    allow_email: bool,
+    now: datetime,
+) -> MfaChallengeDelivery | None:
+    """The still-valid challenge a sign-in inside the send cooldown may go back to, or None.
+
+    Read-only: it sends nothing and changes no counter, expiry or attempt limit of the challenge
+    (the code page's own verify and resend routes keep enforcing them). The challenge must be the
+    one the browser named, belong to THIS account (the password just checked), still be pending
+    and unexpired, and be of the delivery method that was asked for (the cooldown is per method);
+    anything else is None, and the caller keeps the refusal. The token is only compared through
+    its hash, as everywhere else.
+    """
+    challenge = get_mfa_challenge_for_token(
+        session,
+        challenge_token,
+        clinic_id=account.clinic_id,
+        challenge_token_secret=challenge_token_secret,
+    )
+    if (
+        challenge is None
+        or challenge.account_id != account.id
+        or challenge.status != MFA_CHALLENGE_STATUS_PENDING
+        or challenge.delivery_method != delivery_method
+        or is_past(challenge.expires_at, now)
+    ):
+        return None
+    delivery = get_mfa_challenge_delivery_state(
+        session,
+        challenge_token,
+        clinic_id=account.clinic_id,
+        challenge_token_secret=challenge_token_secret,
+        preferred_delivery_method=delivery_method,
+        allow_email=allow_email,
+    )
+    if delivery is None:
+        return None
+    return replace(delivery, resumed_sent_at=challenge.created_at)
+
+
 def resend_mfa_challenge(
     session: Session,
     *,
+    clinic_id: str,
     challenge_token: str,
     delivery_method: str,
     policy: AuthPolicy,
@@ -1023,6 +1170,7 @@ def resend_mfa_challenge(
     challenge = get_mfa_challenge_for_token(
         session,
         challenge_token,
+        clinic_id=clinic_id,
         challenge_token_secret=challenge_token_secret,
     )
     if challenge is None:
@@ -1310,6 +1458,7 @@ def record_mfa_delivery_outcome(
 def verify_mfa_challenge(
     session: Session,
     *,
+    clinic_id: str,
     challenge_token: str,
     code: str,
     policy: AuthPolicy,
@@ -1321,6 +1470,7 @@ def verify_mfa_challenge(
     challenge = get_mfa_challenge_for_token(
         session,
         challenge_token,
+        clinic_id=clinic_id,
         challenge_token_secret=challenge_token_secret,
     )
     if challenge is None:
@@ -1481,9 +1631,8 @@ def request_password_reset(
         session.scalars(
             select(PatientPortalPasswordResetToken)
             .where(
-                PatientPortalPasswordResetToken.account_id == (
-                    account.id if account_is_eligible and account is not None else 0
-                ),
+                PatientPortalPasswordResetToken.account_id
+                == (account.id if account_is_eligible and account is not None else 0),
                 PatientPortalPasswordResetToken.status == PASSWORD_RESET_STATUS_PENDING,
             )
             .with_for_update()
@@ -1706,6 +1855,7 @@ def complete_password_reset(
     account.updated_at = now
     reset_record.status = PASSWORD_RESET_STATUS_USED
     reset_record.used_at = now
+    revoke_pending_contact_change(session, account.id)
     revoke_account_sessions(
         session,
         account.id,
@@ -1729,6 +1879,7 @@ def complete_password_reset(
 def authenticate_session_token(
     session: Session,
     *,
+    clinic_id: str,
     session_token: str,
     session_token_secret: str,
     idle_timeout: timedelta,
@@ -1737,9 +1888,12 @@ def authenticate_session_token(
         raise ValueError("idle_timeout must be positive")
     now = utc_now()
     portal_session = session.scalar(
-        select(PatientPortalSession).where(
+        select(PatientPortalSession)
+        .join(PatientPortalAccount, PatientPortalAccount.id == PatientPortalSession.account_id)
+        .where(
+            PatientPortalAccount.clinic_id == clinic_id,
             PatientPortalSession.token_hash
-            == hash_auth_token(session_token_secret, "session", session_token)
+            == hash_auth_token(session_token_secret, "session", session_token),
         )
     )
     if (
@@ -1769,7 +1923,7 @@ def authenticate_session_token(
         raise PortalSessionInvalidError()
 
     last_seen_cutoff = now - min(SESSION_LAST_SEEN_UPDATE_INTERVAL, idle_timeout / 2)
-    session.execute(
+    written = session.execute(
         update(PatientPortalSession)
         .where(
             PatientPortalSession.id == portal_session.id,
@@ -1782,18 +1936,98 @@ def authenticate_session_token(
         .values(last_seen_at=now)
         .execution_options(synchronize_session="fetch")
     )
-    return AuthenticatedPortalSession(account=account, portal_session=portal_session)
+    return AuthenticatedPortalSession(
+        account=account,
+        portal_session=portal_session,
+        last_seen_at=now if written.rowcount else last_seen_at,
+    )
+
+
+def idle_remaining_seconds(
+    authenticated_session: AuthenticatedPortalSession,
+    *,
+    idle_timeout: timedelta,
+    now: datetime | None = None,
+) -> int:
+    """Whole seconds before this session ends, whichever limit comes first.
+
+    The idle limit counts from the last moment the server saw the session; the absolute lifetime
+    (`expires_at`) is never moved by anything and also ends it. A number of seconds, not a time,
+    so that a patient's clock cannot make the page wrong. Never negative.
+    """
+    current = now or utc_now()
+    portal_session = authenticated_session.portal_session
+    last_seen_at = (
+        authenticated_session.last_seen_at
+        or portal_session.last_seen_at
+        or portal_session.created_at
+    )
+    idle_ends = _as_utc(last_seen_at) + idle_timeout
+    session_ends = _as_utc(portal_session.expires_at)
+    remaining = min(idle_ends, session_ends) - _as_utc(current)
+    return max(0, int(remaining.total_seconds()))
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+def keep_session_alive(
+    session: Session,
+    *,
+    clinic_id: str,
+    session_token: str,
+    session_token_secret: str,
+    idle_timeout: timedelta,
+) -> AuthenticatedPortalSession:
+    """Restart the idle clock now, for the page's keep-alive (any activity on the page).
+
+    Authenticates first, so a dead, revoked, idle-expired or locked session gets the same refusal
+    (and the same idle revoke) as any other request. Only `last_seen_at` moves: `expires_at`, the
+    absolute lifetime, is never extended. The write is skipped when the stored moment is already
+    less than `SESSION_KEEPALIVE_MIN_INTERVAL` old, so a page that sends one per interaction costs
+    the database at most one write per interval per session.
+    """
+    authenticated = authenticate_session_token(
+        session,
+        clinic_id=clinic_id,
+        session_token=session_token,
+        session_token_secret=session_token_secret,
+        idle_timeout=idle_timeout,
+    )
+    now = utc_now()
+    last_seen_at = authenticated.last_seen_at or authenticated.portal_session.created_at
+    if _as_utc(now) - _as_utc(last_seen_at) < SESSION_KEEPALIVE_MIN_INTERVAL:
+        return authenticated
+    written = session.execute(
+        update(PatientPortalSession)
+        .where(
+            PatientPortalSession.id == authenticated.portal_session.id,
+            PatientPortalSession.revoked_at.is_(None),
+        )
+        .values(last_seen_at=now)
+        .execution_options(synchronize_session="fetch")
+    )
+    if not written.rowcount:
+        raise PortalSessionInvalidError()
+    return AuthenticatedPortalSession(
+        account=authenticated.account,
+        portal_session=authenticated.portal_session,
+        last_seen_at=now,
+    )
 
 
 def logout_patient_session(
     session: Session,
     *,
+    clinic_id: str,
     session_token: str,
     session_token_secret: str,
     idle_timeout: timedelta,
 ) -> None:
     authenticated_session = authenticate_session_token(
         session,
+        clinic_id=clinic_id,
         session_token=session_token,
         session_token_secret=session_token_secret,
         idle_timeout=idle_timeout,
@@ -1854,6 +2088,8 @@ def unlock_patient_account(
         now=now,
     )
     cancel_pending_mfa_challenges(session, account.id, now=now)
+    revoke_pending_password_reset_tokens(session, account.id)
+    revoke_pending_contact_change(session, account.id)
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_ACCOUNT_UNLOCK,
@@ -1922,6 +2158,7 @@ def set_patient_account_access(
             )
             cancel_pending_mfa_challenges(session, account.id, now=now)
             revoke_pending_password_reset_tokens(session, account.id)
+            revoke_pending_contact_change(session, account.id)
 
     record_audit_event(
         session,

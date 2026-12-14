@@ -1,5 +1,12 @@
 # Patient Portal Runtime — why the portal is a separate Python service
 
+- **Covers:** the decision to build the portal as a separate Python service beside CARLOS, and its
+  amendments.
+- **For:** reviewers and maintainers weighing a change to that decision.
+- **Source of truth:** this decision record. What has changed since it was written is in the
+  [architecture overview](overview.md#what-changed-since-the-runtime-decision-4-nov-2026).
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 **Status:** accepted for the MVP / pilot, open to revisit before general availability
 **Applies to:** this repository
 **Written:** 2026-08-13, from the implementation in
@@ -106,7 +113,7 @@ Accepted costs, stated plainly:
   database engines, two backup/restore procedures, two sets of security advisories.
 - Portal dependency advisories are release-blocking, not routine — the service handles credentials
   and the AES-256-GCM keys that protect patient passphrases. `cryptography` in particular is called
-  out in `README.md`.
+  out in [Local setup, "Dependency decisions"](../setup.md#dependency-decisions).
 - The clinic/deployment operator owns SMTP/SMS delivery, database and backup alerting, restore
   drills, and incident response; CARLOS maintainers own application regressions and migration
   compatibility. Runbooks must name both before pilot traffic.
@@ -193,9 +200,23 @@ and sends a normal invite to the email already on file. Nothing typed on the pag
 destination, so the portal never learns whether a request matched.
 
 What is stored, per request (`patient_portal_signup_requests`): the three details inside one
-AES-256-GCM payload under the outbox keyring, a keyed hash of the health card number (the same one
-the audit events carry), and the time it arrived and expires. Nothing else: no client address, no
-name, no chart number. Audit events carry keyed hashes only.
+AES-256-GCM payload under the outbox keyring, a keyed hash of the health card number, and the time
+it arrived and expires. Nothing else: no client address, no name, no chart number. The per-card
+limit counts `patient_portal_signup_card_attempts` (clinic, card hash, time), whose rows are
+deleted once they leave the per-card window. Audit events name a request by its id and carry no
+card hash; the client is a keyed hash.
+
+Three consequences are deliberate:
+- **Card floods are not in the audit trail.** A refusal by the per-card limit is audited as
+  `health_card_rate_limited` with no card, so the trail cannot show that one card was flooded.
+  Do not add the card hash back to see that: it would sit in the audit trail for its whole
+  retention, which is what the counter table exists to avoid.
+- **A request id links to its card for a while.** Until the request row is deleted at its
+  `expires_at` (the request TTL), its `health_card_hash` joins an audit row's request id to the
+  card. After that, nothing in the portal does.
+- **Lengthening the per-card window takes effect gradually.** Rows already deleted under the
+  shorter window cannot count, so the limit is looser until the new window has passed.
+  Shortening it takes effect at once.
 
 When it is deleted: when CARLOS reports a result, or at the first sign-up submission or
 `cleanup-transient-auth` run after its TTL (one day by default) passes, whichever comes first. As
@@ -213,7 +234,8 @@ These belong in this document but cannot be reconstructed from the code:
 
 ## See also
 
-- `README.md` — configuration, operations, and the current pilot-blocker list
+- [The documentation index](../index.md): setup, configuration and operations, and the per-clinic
+  [real-data readiness record](../../deploy/REAL_DATA_READINESS.md)
 - [CARLOS layer naming policy](https://github.com/carlos-emr/carlos/blob/develop/docs/architecture/layer-names.md)
   — the naming policy the portal's `*ViewModel`, `*ViewModelAssembler`, and service modules follow
 

@@ -12,12 +12,27 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
-from datetime import UTC, datetime
+"""The portal's tables and the fixed vocabularies they allow.
+
+Owns every SQLAlchemy model: accounts, sessions, MFA challenges, reset tokens, email-change
+requests, invites, sign-up requests, unlock secrets, booking prompts with their offered times and
+choices, payment requests, outbound deliveries, audit events, the shared assertion-nonce table,
+and the myCarlos device, key and mailbox tables. It also owns the constants for event types,
+statuses, lengths and vocabularies. The vocabularies are closed lists enforced by check
+constraints, so a prompt or a payment request is built from fixed values, never staff free text,
+and carries no clinical detail. Patient credentials (session, MFA, reset and invite tokens) and
+identity proofs are stored only as hashes or ciphertext.
+Changing a vocabulary or a column needs an Alembic migration under `migrations/`, and
+`database.check_database_schema_current` refuses to run against a schema that is not at its head.
+"""
+
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -52,6 +67,12 @@ AUDIT_EVENT_BOOKING_PROMPT_OFFER = "booking_prompt.offer"
 AUDIT_EVENT_BOOKING_PROMPT_READ = "booking_prompt.read"
 AUDIT_EVENT_BOOKING_PROMPT_RESULT = "booking_prompt.result"
 AUDIT_EVENT_BOOKING_PROMPT_WITHDRAW = "booking_prompt.withdraw"
+AUDIT_EVENT_PAYMENT_REQUEST_CREATE = "payment_request.create"
+AUDIT_EVENT_PAYMENT_REQUEST_CONFIRM = "payment_request.confirm"
+AUDIT_EVENT_PAYMENT_REQUEST_LIST = "payment_request.list"
+AUDIT_EVENT_PAYMENT_REQUEST_PAID = "payment_request.paid"
+AUDIT_EVENT_PAYMENT_REQUEST_READ = "payment_request.read"
+AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW = "payment_request.withdraw"
 AUDIT_EVENT_ACCOUNT_CONTACT_UPDATE = "account.contact_update"
 AUDIT_EVENT_ACCOUNT_DISABLE = "account.disable"
 AUDIT_EVENT_ACCOUNT_EMAIL_CHANGE_CONFIRM = "account.email_change_confirm"
@@ -85,6 +106,9 @@ AUDIT_EVENT_RETENTION_POLICY_OVERRIDE = "retention.policy_override"
 AUDIT_EVENT_SESSION_LOGOUT = "session.logout"
 # A self sign-up request from the public page (carlos-portal#15), stored or refused by a limit.
 AUDIT_EVENT_SIGNUP_REQUEST = "signup.request"
+# CARLOS collecting a stored request, and reporting what it did with it (carlos-portal#16).
+AUDIT_EVENT_SIGNUP_CLAIM = "signup.claim"
+AUDIT_EVENT_SIGNUP_RESULT = "signup.result"
 AUDIT_EVENT_STAFF_ACTION = "staff.action"
 AUDIT_EVENT_FHIR_READ = "fhir.read"
 AUDIT_EVENT_FHIR_SEARCH = "fhir.search"
@@ -94,6 +118,9 @@ AUDIT_EVENT_UNLOCK_SECRET_PUBLISH = "unlock_secret.publish"
 AUDIT_EVENT_UNLOCK_SECRET_READ = "unlock_secret.read"
 AUDIT_EVENT_UNLOCK_SECRET_REVOKE = "unlock_secret.revoke"
 AUDIT_OUTCOME_FAILURE = "failure"
+# A sign-in inside the code-send cooldown went back to the code page of the challenge that was
+# already pending (no new code sent): its own outcome, apart from a throttled refusal (#147).
+AUDIT_OUTCOME_RESUMED = "resumed"
 AUDIT_OUTCOME_SUCCESS = "success"
 AUDIT_OUTCOME_THROTTLED = "throttled"
 MFA_DELIVERY_METHOD_EMAIL = "email"
@@ -153,6 +180,28 @@ MAX_BOOKING_SLOT_DURATION_MINUTES = 480
 # clinical detail and can be translated. Changing either list needs a migration for its constraint.
 BOOKING_PROMPT_URGENCIES = ("routine", "soon", "as_soon_as_possible")
 BOOKING_PROMPT_APPOINTMENT_TYPES = ("follow_up", "annual_exam", "lab_review")
+# Payment requests (Phase 0 of billing through the portal): a clinic asks a patient to pay an amount
+# the clinic recorded. A closed vocabulary and integers only, never a description, a name or free
+# text: payment information about care is itself personal health information, so the portal holds
+# the least it can (an opaque reference, an amount, a category, a status, times).
+PAYMENT_REQUEST_CATEGORIES = ("uninsured_service", "form_or_note", "missed_appointment", "other")
+# How the patient is told to pay. One value now (the clinic's own instructions: an Interac
+# e-Transfer, cash at the desk); a processor's hosted page is a later value, added by a migration of
+# this constraint and never as free text.
+PAYMENT_REQUEST_METHODS = ("clinic_instructions",)
+PAYMENT_REQUEST_CURRENCY = "CAD"
+PAYMENT_REQUEST_STATUS_SENT = "sent"
+PAYMENT_REQUEST_STATUS_READ = "read"
+PAYMENT_REQUEST_STATUS_PAID = "paid"
+PAYMENT_REQUEST_STATUS_WITHDRAWN = "withdrawn"
+# Not stored: a sent or read request past its due-by expiry (see `payment_request_state`).
+PAYMENT_REQUEST_STATE_EXPIRED = "expired"
+# Cents: at least a cent, at most CA$100,000 (a request above that is a keying mistake).
+MIN_PAYMENT_AMOUNT_CENTS = 1
+MAX_PAYMENT_AMOUNT_CENTS = 10_000_000
+# The invoice reference is an opaque random id CARLOS maps to its own invoice (a UUID is 36
+# characters).
+MAX_PAYMENT_INVOICE_REF_LENGTH = 64
 CONTACT_REVIEW_STATUS_PENDING = "pending"
 CONTACT_REVIEW_STATUS_REVIEWED = "reviewed"
 CONTACT_REVIEW_DECISION_APPROVED = "approved"
@@ -196,6 +245,10 @@ MAX_UNLOCK_SECRET_REVOKE_REASON_LENGTH = 64
 UNLOCK_SECRET_NONCE_LENGTH = 12
 OUTBOX_NONCE_LENGTH = 12
 SIGNUP_REQUEST_NONCE_LENGTH = 12
+# What CARLOS reports for a claimed sign-up request (carlos-portal#16).
+SIGNUP_RESULT_MATCHED = "matched"
+SIGNUP_RESULT_NO_MATCH = "no_match"
+SIGNUP_RESULT_INELIGIBLE = "ineligible"
 MAX_INVITE_DELIVERY_OPERATION_ID_LENGTH = 64
 MAX_INVITE_DELIVERY_REFERENCE_LENGTH = 128
 MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH = 64
@@ -227,6 +280,10 @@ CLINIC_KEY_STATUS_REVOKED = "revoked"
 DEMOGRAPHIC_NO_POSITIVE_SQL = "demographic_no > 0"
 EXPIRY_AFTER_CREATION_SQL = "expires_at > created_at"
 PENDING_STATUS_SQL = "status = 'pending'"
+# Migration 0036 adds this check with the same text.
+INVITE_PROOF_WIPED_WHEN_RETIRED_SQL = (
+    "status not in ('revoked', 'superseded') or proof_salt is null"
+)
 BOOKING_CHOICE_PENDING_STATE_SQL = "state = 'pending'"
 
 
@@ -961,6 +1018,13 @@ class PatientPortalInvite(Base):
             name="ck_patient_portal_invites_proof_hash_version",
         ),
         CheckConstraint(
+            # A revoked or superseded invite is never checked against its proof again, so the
+            # transition must wipe it (with the check above, all five proof columns go together).
+            # An accepted one may keep it briefly for a sign-up result; cleanup wipes it after.
+            INVITE_PROOF_WIPED_WHEN_RETIRED_SQL,
+            name="ck_pp_invites_proof_wiped_when_retired",
+        ),
+        CheckConstraint(
             EXPIRY_AFTER_CREATION_SQL,
             name="ck_patient_portal_invites_expires_after_created",
         ),
@@ -1433,6 +1497,172 @@ class PatientPortalBookingPrompt(Base):
     offer_digest: Mapped[str | None] = mapped_column(String(HASH_LENGTH), nullable=True)
 
 
+class PatientPortalPaymentRequest(Base):
+    """A clinic's request that a patient pay an amount, shown to them after sign-in (Phase 0).
+
+    Built from a closed vocabulary and integers only: an opaque invoice reference CARLOS maps to
+    its own invoice, the amount due now in cents with its tax portion, a category, a due date and
+    a status. No description, no patient name, no free text, because what a payment was for would
+    tell a reader about the care. The portal takes no payment and holds no card data: the patient
+    is shown how the clinic wants to be paid, staff record the payment in CARLOS, and CARLOS tells
+    the portal when the request is paid.
+    """
+
+    __tablename__ = "patient_portal_payment_requests"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_payment_requests_clinic_id_length",
+        ),
+        CheckConstraint(
+            DEMOGRAPHIC_NO_POSITIVE_SQL,
+            name="ck_pp_payment_requests_demographic_no_positive",
+        ),
+        CheckConstraint(
+            f"length(operation_id) between 1 and {MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH}",
+            name="ck_pp_payment_requests_operation_id_length",
+        ),
+        CheckConstraint(
+            f"length(invoice_ref) between 1 and {MAX_PAYMENT_INVOICE_REF_LENGTH}",
+            name="ck_pp_payment_requests_invoice_ref_length",
+        ),
+        CheckConstraint(
+            "category in ('uninsured_service', 'form_or_note', 'missed_appointment', 'other')",
+            name="ck_pp_payment_requests_category",
+        ),
+        CheckConstraint(
+            "payment_method in ('clinic_instructions')",
+            name="ck_pp_payment_requests_payment_method",
+        ),
+        CheckConstraint(
+            f"currency = '{PAYMENT_REQUEST_CURRENCY}'",
+            name="ck_pp_payment_requests_currency",
+        ),
+        CheckConstraint(
+            f"amount_cents between {MIN_PAYMENT_AMOUNT_CENTS} and {MAX_PAYMENT_AMOUNT_CENTS}",
+            name="ck_pp_payment_requests_amount",
+        ),
+        CheckConstraint(
+            "tax_cents >= 0 and tax_cents <= amount_cents",
+            name="ck_pp_payment_requests_tax",
+        ),
+        CheckConstraint(
+            "status in ('sent', 'read', 'paid', 'withdrawn')",
+            name="ck_pp_payment_requests_status",
+        ),
+        CheckConstraint(
+            f"length(created_by) between 1 and {MAX_BOOKING_PROMPT_ACTOR_LENGTH}",
+            name="ck_pp_payment_requests_created_by_length",
+        ),
+        CheckConstraint(
+            EXPIRY_AFTER_CREATION_SQL,
+            name="ck_pp_payment_requests_expiry_after_creation",
+        ),
+        # Read stays recorded after a withdrawal or payment, so staff can still see the patient saw
+        # it; a paid request was necessarily opened or at least recorded by CARLOS as paid.
+        CheckConstraint(
+            "status != 'read' or read_at is not null",
+            name="ck_pp_payment_requests_read_at_present",
+        ),
+        CheckConstraint(
+            "status != 'sent' or read_at is null",
+            name="ck_pp_payment_requests_sent_is_unread",
+        ),
+        CheckConstraint(
+            "(status = 'withdrawn' and withdrawn_at is not null and withdrawn_by is not null) or "
+            "(status != 'withdrawn' and withdrawn_at is null and withdrawn_by is null and "
+            "withdrawn_by_id is null)",
+            name="ck_pp_payment_requests_withdrawn_fields",
+        ),
+        CheckConstraint(
+            "(status = 'paid' and paid_at is not null) or (status != 'paid' and paid_at is null)",
+            name="ck_pp_payment_requests_paid_fields",
+        ),
+        # The patient never sees an unconfirmed request, so one cannot have been read.
+        CheckConstraint(
+            "status != 'read' or confirmed_at is not null",
+            name="ck_pp_payment_requests_read_was_confirmed",
+        ),
+        Index(
+            "ux_pp_payment_requests_clinic_operation",
+            "clinic_id",
+            "operation_id",
+            unique=True,
+        ),
+        # One shown request per invoice. An unconfirmed request is outside the index, so one that
+        # expired unseen (CARLOS never confirmed it) does not block the invoice's next request;
+        # create_payment_request refuses a second request while any other one still stands.
+        Index(
+            "ux_pp_payment_requests_clinic_invoice_ref",
+            "clinic_id",
+            "invoice_ref",
+            unique=True,
+            postgresql_where=text("confirmed_at is not null"),
+            sqlite_where=text("confirmed_at is not null"),
+        ),
+        Index(
+            "ix_pp_payment_requests_clinic_patient_created",
+            "clinic_id",
+            "demographic_no",
+            "created_at",
+        ),
+        Index(
+            "ix_pp_payment_requests_account_status_expires",
+            "account_id",
+            "status",
+            "expires_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), nullable=False)
+    demographic_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey(ACCOUNT_FOREIGN_KEY_TARGET, ondelete="CASCADE"),
+        nullable=False,
+    )
+    operation_id: Mapped[str] = mapped_column(
+        String(MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH),
+        nullable=False,
+    )
+    invoice_ref: Mapped[str] = mapped_column(String(MAX_PAYMENT_INVOICE_REF_LENGTH), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    payment_method: Mapped[str] = mapped_column(String(32), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    # The amount due NOW, in cents, and the tax portion of it (a separate integer so a receipt can
+    # show the split); never the invoice total.
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    tax_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(MAX_BOOKING_PROMPT_ACTOR_LENGTH), nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(
+        String(MAX_BOOKING_PROMPT_ACTOR_LENGTH),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+    due_on: Mapped[date] = mapped_column(Date, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When CARLOS confirmed it saved the request; until then the patient does not see it (Ben,
+    # 4 Dec 2026: "the portal waits to notify"). Set at creation for a CARLOS that does not ask to
+    # confirm, so older clients keep today's behaviour.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_by: Mapped[str | None] = mapped_column(
+        String(MAX_BOOKING_PROMPT_ACTOR_LENGTH),
+        nullable=True,
+    )
+    withdrawn_by_id: Mapped[str | None] = mapped_column(
+        String(MAX_BOOKING_PROMPT_ACTOR_LENGTH),
+        nullable=True,
+    )
+
+
 BOOKING_PROMPT_FOREIGN_KEY_TARGET = "patient_portal_booking_prompts.id"
 BOOKING_SLOT_COPY_ABSENT_SQL = (
     "slot_id is null and starts_at is null and duration_minutes is null and "
@@ -1619,8 +1849,17 @@ class PatientPortalSignupRequest(Base):
     requests (carlos-portal#16), matches them against a chart, and invites the patient at the
     email address already on file. The health card number, date of birth and typed email exist
     only inside `encrypted_payload`, encrypted with the outbox keyring. `health_card_hash` is the
-    same keyed hash the `signup.request` audit events carry, so a later claim or result can be
-    audited without decrypting. A row lives until CARLOS reports a result or `expires_at` passes.
+    keyed hash the per-card limit counts by (`PatientPortalSignupCardAttempt`); audit events name
+    the request by its id and carry no card hash. A row, and so its `health_card_hash`, lives
+    until `expires_at` passes, even after a result: until then a request id in the audit trail
+    still joins to the card's hash here.
+
+    CARLOS collects a request under a lease (carlos-portal#16): `lease_token_hash` is the SHA-256
+    of the token only the claiming call was given, and `lease_expires_at` is when another claim may
+    take the request. Reporting a result deletes the encrypted details (`encrypted_payload` and
+    `encryption_nonce` become NULL, which a CHECK ties to `result`) and keeps what an identical
+    repeat needs to be answered as a repeat: the lease, the result, and the invite id. The row is
+    then deleted with the rest at `expires_at`.
     """
 
     __tablename__ = "patient_portal_signup_requests"
@@ -1645,7 +1884,38 @@ class PatientPortalSignupRequest(Base):
             EXPIRY_AFTER_CREATION_SQL,
             name="ck_pp_signup_requests_expiry_after_creation",
         ),
-        # The backlog count, the expiry purge, and (carlos-portal#16) the claim all filter on it.
+        CheckConstraint(
+            f"lease_token_hash is null or length(lease_token_hash) = {HASH_LENGTH}",
+            name="ck_pp_signup_requests_lease_token_hash_length",
+        ),
+        CheckConstraint(
+            "(lease_token_hash is null) = (lease_expires_at is null)",
+            name="ck_pp_signup_requests_lease_complete",
+        ),
+        CheckConstraint(
+            "result is null or result in ('matched', 'no_match', 'ineligible')",
+            name="ck_pp_signup_requests_result_values",
+        ),
+        # A reported request holds a result, never its details; an open one holds its details.
+        CheckConstraint(
+            "(result is null and encrypted_payload is not null and encryption_nonce is not null "
+            "and invite_id is null and resulted_at is null) or "
+            "(result = 'matched' and encrypted_payload is null and encryption_nonce is null "
+            "and invite_id is not null and invite_id > 0 and resulted_at is not null "
+            "and lease_token_hash is not null) or "
+            "(result in ('no_match', 'ineligible') and encrypted_payload is null "
+            "and encryption_nonce is null and invite_id is null and resulted_at is not null "
+            "and lease_token_hash is not null)",
+            name="ck_pp_signup_requests_result_shape",
+        ),
+        CheckConstraint(
+            "prepared_invite_id is null or prepared_invite_id > 0",
+            name="ck_pp_signup_requests_prepared_invite_positive",
+        ),
+        # One invite belongs to one request: two requests can never share a prepared invite (the
+        # NULLs of requests without one do not collide).
+        Index("uq_pp_signup_requests_prepared_invite", "prepared_invite_id", unique=True),
+        # The backlog count, the expiry purge, and the claim all filter on it.
         Index("ix_pp_signup_requests_expires", "expires_at"),
         # CARLOS reports a result by id. A reused id could delete a newer patient's request.
         {"sqlite_autoincrement": True},
@@ -1654,8 +1924,9 @@ class PatientPortalSignupRequest(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), nullable=False)
     health_card_hash: Mapped[str] = mapped_column(String(HASH_LENGTH), nullable=False)
-    encrypted_payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    encryption_nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # NULL once CARLOS has reported a result: the details are deleted, the row is not.
+    encrypted_payload: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    encryption_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     encryption_key_id: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -1663,6 +1934,57 @@ class PatientPortalSignupRequest(Base):
         nullable=False,
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_token_hash: Mapped[str | None] = mapped_column(String(HASH_LENGTH), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    # The one invite the sign-up job prepared for this request (carlos-portal#16's invite route).
+    # A match can only be reported with this invite.
+    prepared_invite_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    result: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The invite CARLOS made for a match. Not a foreign key, as the audit trail's invite_id is not:
+    # the portal checks the invite exists in this clinic when the result arrives.
+    invite_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    resulted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PatientPortalSignupCardAttempt(Base):
+    """One stored sign-up request, as the per-card limit counts it: the card's keyed hash and when.
+
+    The limit used to count `signup.request` audit events by the card hash in `resource_id`, which
+    kept that hash for the whole audit retention. A row here lives at most the longest window the
+    settings allow plus a margin (SIGNUP_CARD_PURGE_MARGIN), the age at which
+    `cleanup-transient-auth` deletes it; each submission deletes rows older than its own per-card
+    window plus the margin, so on a portal that takes sign-ups they go sooner. It holds nothing
+    else, so the audit trail can say a request was stored without saying whose card it was.
+    """
+
+    __tablename__ = "patient_portal_signup_card_attempts"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_signup_card_attempts_clinic_id_length",
+        ),
+        CheckConstraint(
+            f"length(health_card_hash) = {HASH_LENGTH}",
+            name="ck_pp_signup_card_attempts_health_card_hash_length",
+        ),
+        # The per-card count.
+        Index(
+            "ix_pp_signup_card_attempts_card_created",
+            "clinic_id",
+            "health_card_hash",
+            "created_at",
+        ),
+        # The purge of rows past the window.
+        Index("ix_pp_signup_card_attempts_created", "created_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), nullable=False)
+    health_card_hash: Mapped[str] = mapped_column(String(HASH_LENGTH), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class PatientPortalAuditEvent(Base):
@@ -1698,20 +2020,23 @@ class PatientPortalAuditEvent(Base):
                 "'login', 'mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
                 "'password_reset.complete', 'password_reset.delivery', "
                 "'password_reset.request', 'retention.policy_override', 'session.logout', "
-                "'signup.request', "
+                "'signup.request', 'signup.claim', 'signup.result', "
                 "'staff.action', "
                 "'fhir.read', 'fhir.search', "
                 "'booking_prompt.create', 'booking_prompt.delivery', 'booking_prompt.list', "
                 "'booking_prompt.read', 'booking_prompt.withdraw', "
                 "'booking_prompt.offer', 'booking_prompt.choice', 'booking_prompt.result', "
                 "'booking_prompt.decline', "
+                "'payment_request.confirm', "
+                "'payment_request.create', 'payment_request.list', 'payment_request.paid', "
+                "'payment_request.read', 'payment_request.withdraw', "
                 "'unlock_secret.create', 'unlock_secret.list', 'unlock_secret.read', "
                 "'unlock_secret.publish', 'unlock_secret.revoke')"
             ),
             name="ck_patient_portal_audit_events_event_type",
         ),
         CheckConstraint(
-            "outcome in ('success', 'failure', 'throttled')",
+            "outcome in ('success', 'failure', 'throttled', 'resumed')",
             name="ck_patient_portal_audit_events_outcome",
         ),
         CheckConstraint(
@@ -2344,3 +2669,65 @@ class PatientPortalMyCarlosWaitingKey(Base):
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_by: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+# --- The push handle (carlos-portal, iPhone push piece 6) ---------------------------------------
+# The provider's own handle for a destination (an APNs device token), kept apart from the policy
+# tables and encrypted at rest. A destination has at most one, and a new token replaces the old.
+MYCARLOS_PUSH_HANDLE_PLATFORMS = ("ios_apns", "macos_apns")
+MYCARLOS_PUSH_HANDLE_ENVIRONMENTS = ("sandbox", "production")
+
+
+class PatientPortalMyCarlosPushHandle(Base):
+    """The encrypted APNs device token of one live destination.
+
+    The token is AES-GCM encrypted under a key derived from the portal's keyring (`key_id` names
+    the keyring entry, so a rotation can still read old rows); the destination, platform and
+    environment are bound in as associated data, so a row copied under another destination or
+    environment does not decrypt. The row goes with the destination's revocation and with an APNs
+    410. Nothing here names a patient or a document.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_push_handles"
+    __table_args__ = (
+        CheckConstraint(
+            f"platform in ({_sql_list(MYCARLOS_PUSH_HANDLE_PLATFORMS)})",
+            name="ck_pp_mycarlos_push_handles_platform",
+        ),
+        CheckConstraint(
+            f"environment in ({_sql_list(MYCARLOS_PUSH_HANDLE_ENVIRONMENTS)})",
+            name="ck_pp_mycarlos_push_handles_environment",
+        ),
+        CheckConstraint(
+            f"length(destination_id) = {UUID_TEXT_LENGTH}",
+            name="ck_pp_mycarlos_push_handles_destination",
+        ),
+        CheckConstraint("length(nonce) = 12", name="ck_pp_mycarlos_push_handles_nonce"),
+        Index("ux_pp_mycarlos_push_handles_destination", "destination_id", unique=True),
+        Index("ix_pp_mycarlos_push_handles_device", "device_id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    destination_id: Mapped[str] = mapped_column(String(UUID_TEXT_LENGTH), nullable=False)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey(ACCOUNT_FOREIGN_KEY_TARGET, name="fk_pp_mycarlos_push_handles_account"),
+        nullable=False,
+    )
+    device_id: Mapped[int] = mapped_column(
+        ForeignKey("patient_portal_mycarlos_devices.id", name="fk_pp_mycarlos_push_handles_device"),
+        nullable=False,
+    )
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    environment: Mapped[str] = mapped_column(String(10), nullable=False)
+    key_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary(12), nullable=False)
+    # 256 bytes holds the longest token the route accepts: 200 hex characters + the 16-byte AES-GCM
+    # tag = 216. Raise the column (and the migration) together with the token cap, never one alone.
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary(256), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )

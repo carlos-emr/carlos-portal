@@ -51,10 +51,12 @@ from tests.support import (
     TEST_STAFF_ASSERTION_KEY_ID,
     TEST_STAFF_ASSERTION_PUBLIC_KEY,
     TEST_STAFF_ASSERTION_PUBLIC_KEYRING,
+    RecordingPortalEmailSender,
     activation_request,
     carlos_job_headers,
     carlos_staff_headers,
     migrated_staging_app,
+    sent_mfa_code,
     sign_staff_assertion,
     upgrade_to_head,
 )
@@ -126,9 +128,13 @@ def internal_app(**overrides: object):
         "unlock_secret_encryption_secret": UNLOCK_SECRET,
         **overrides,
     }
+    # A development portal returns and prints no code (#135): a test reads what was emailed.
+    sender = RecordingPortalEmailSender()
     app = create_app(
-        Settings(**settings_values)
+        Settings(**settings_values),
+        email_sender=sender,
     )
+    app.state.test_email_sender = sender
     upgrade_to_head(app.state.database_engine)
     return app
 
@@ -930,10 +936,14 @@ def test_internal_delivery_commit_audits_committing_staff_once(resend) -> None:
         )
         assert committed.status_code == 200
     with app.state.session_factory() as session:
-        events = list(session.scalars(select(PatientPortalAuditEvent).where(
-            PatientPortalAuditEvent.invite_id == invite_id,
-            PatientPortalAuditEvent.resource_type == "delivery_reference",
-        )))
+        events = list(
+            session.scalars(
+                select(PatientPortalAuditEvent).where(
+                    PatientPortalAuditEvent.invite_id == invite_id,
+                    PatientPortalAuditEvent.resource_type == "delivery_reference",
+                )
+            )
+        )
         assert len(events) == 1
         assert events[0].event_type == (
             AUDIT_EVENT_INVITE_RESEND if resend else AUDIT_EVENT_INVITE_CREATE
@@ -1245,7 +1255,7 @@ def test_internal_unlock_secret_is_hidden_until_carlos_publishes_it() -> None:
         "/auth/mfa/verify",
         json={
             "mfa_challenge_token": login.json()["mfa_challenge_token"],
-            "code": login.json()["development_mfa_code"],
+            "code": sent_mfa_code(app),
         },
     )
     patient_headers = {
@@ -1302,7 +1312,7 @@ def test_pending_unlock_secret_cannot_be_retrieved_by_id_before_publication() ->
         "/auth/mfa/verify",
         json={
             "mfa_challenge_token": login.json()["mfa_challenge_token"],
-            "code": login.json()["development_mfa_code"],
+            "code": sent_mfa_code(app),
         },
     )
     patient_headers = {"Authorization": f"Bearer {verified.json()['session_token']}"}
@@ -1467,7 +1477,8 @@ def test_password_reset_does_not_cross_clinic_boundaries() -> None:
 
     # The external response stays generic; only the absence of a token proves the scope check.
     assert reset_request.status_code == 202
-    assert reset_request.json()["development_reset_token"] is None
+    assert reset_request.json() == {"status": "reset_requested"}
+    assert app.state.test_email_sender.messages == []
     with app.state.session_factory() as session:
         assert session.scalars(select(PatientPortalPasswordResetToken)).all() == []
 
@@ -1825,6 +1836,7 @@ def test_internal_contact_review_feed_pages_beyond_one_hundred_requests() -> Non
 # rejected before the request model is ever validated. That ordering is itself asserted below.
 STAFF = "staff"
 BOOKING_SYNC_JOB = "job:booking-sync"
+SIGNUP_POLL_JOB = "job:signup-poll"
 INTERNAL_ROUTE_PERMISSIONS = (
     ("POST", "/internal/carlos/patients/1234/invites", STAFF, "portal.invite.manage"),
     ("POST", "/internal/carlos/patients/1234/invites/prepare", STAFF, "portal.invite.manage"),
@@ -1865,6 +1877,23 @@ INTERNAL_ROUTE_PERMISSIONS = (
         "portal.booking_prompt.manage",
     ),
     ("POST", "/internal/carlos/booking-prompts/1/withdraw", STAFF, "portal.booking_prompt.manage"),
+    ("POST", "/internal/carlos/patients/1234/payment-requests", STAFF, "portal.payment.manage"),
+    ("GET", "/internal/carlos/patients/1234/payment-requests", STAFF, "portal.payment.manage"),
+    ("POST", "/internal/carlos/payment-requests/1/withdraw", STAFF, "portal.payment.manage"),
+    ("POST", "/internal/carlos/payment-requests/1/paid", STAFF, "portal.payment.manage"),
+    ("POST", "/internal/carlos/payment-requests/1/confirm", STAFF, "portal.payment.manage"),
+    (
+        "POST",
+        "/internal/carlos/patients/1234/payment-settlements",
+        "job:payment-settlement",
+        "portal.payment.report_paid",
+    ),
+    (
+        "POST",
+        "/internal/carlos/patients/1234/payment-confirmations",
+        "job:payment-settlement",
+        "portal.payment.confirm",
+    ),
     (
         "GET",
         "/internal/carlos/booking-prompts/choices",
@@ -1876,6 +1905,42 @@ INTERNAL_ROUTE_PERMISSIONS = (
         "/internal/carlos/booking-prompts/1/choice-result",
         BOOKING_SYNC_JOB,
         "portal.booking_prompt.sync",
+    ),
+    (
+        "POST",
+        "/internal/carlos/signup-requests/claim",
+        SIGNUP_POLL_JOB,
+        "portal.signup.manage",
+    ),
+    (
+        "POST",
+        "/internal/carlos/signup-requests/1/result",
+        SIGNUP_POLL_JOB,
+        "portal.signup.manage",
+    ),
+    (
+        "POST",
+        "/internal/carlos/signup-requests/1/invite/prepare",
+        SIGNUP_POLL_JOB,
+        "portal.invite.manage",
+    ),
+    (
+        "POST",
+        "/internal/carlos/signup-requests/1/invite/commit-delivery",
+        SIGNUP_POLL_JOB,
+        "portal.invite.manage",
+    ),
+    (
+        "POST",
+        "/internal/carlos/signup-requests/1/invite/resend",
+        SIGNUP_POLL_JOB,
+        "portal.invite.manage",
+    ),
+    (
+        "POST",
+        "/internal/carlos/signup-requests/1/invite/resend/commit-delivery",
+        SIGNUP_POLL_JOB,
+        "portal.invite.manage",
     ),
 )
 STAFF_ROUTES = tuple(route for route in INTERNAL_ROUTE_PERMISSIONS if route[2] == STAFF)
@@ -1904,6 +1969,9 @@ def test_internal_openapi_contract_is_stable() -> None:
         "/internal/carlos/booking-prompts/{prompt_id}/withdraw": ["post"],
         "/internal/carlos/contact-reviews": ["get"],
         "/internal/carlos/contact-reviews/{review_request_id}/decision": ["post"],
+        "/internal/carlos/payment-requests/{request_id}/confirm": ["post"],
+        "/internal/carlos/payment-requests/{request_id}/paid": ["post"],
+        "/internal/carlos/payment-requests/{request_id}/withdraw": ["post"],
         "/internal/carlos/invites/{invite_id}/commit-delivery": ["post"],
         "/internal/carlos/invites/{invite_id}/resend": ["post"],
         "/internal/carlos/invites/{invite_id}/resend/prepare": ["post"],
@@ -1913,9 +1981,18 @@ def test_internal_openapi_contract_is_stable() -> None:
         "/internal/carlos/patients/{demographic_no}/invites": ["get", "post"],
         "/internal/carlos/patients/{demographic_no}/invites/prepare": ["post"],
         "/internal/carlos/patients/{demographic_no}/portal-account": ["get"],
+        "/internal/carlos/patients/{demographic_no}/payment-requests": ["get", "post"],
+        "/internal/carlos/patients/{demographic_no}/payment-confirmations": ["post"],
+        "/internal/carlos/patients/{demographic_no}/payment-settlements": ["post"],
         "/internal/carlos/patients/{demographic_no}/portal-account/access": ["post"],
         "/internal/carlos/patients/{demographic_no}/unlock": ["post"],
         "/internal/carlos/patients/{demographic_no}/unlock-secrets": ["post"],
+        "/internal/carlos/signup-requests/claim": ["post"],
+        "/internal/carlos/signup-requests/{request_id}/invite/commit-delivery": ["post"],
+        "/internal/carlos/signup-requests/{request_id}/invite/resend": ["post"],
+        "/internal/carlos/signup-requests/{request_id}/invite/resend/commit-delivery": ["post"],
+        "/internal/carlos/signup-requests/{request_id}/invite/prepare": ["post"],
+        "/internal/carlos/signup-requests/{request_id}/result": ["post"],
         "/internal/carlos/unlock-secrets/{unlock_secret_id}/publish": ["post"],
         "/internal/carlos/unlock-secrets/{unlock_secret_id}/revoke": ["post"],
     }
@@ -1929,6 +2006,8 @@ def route_template(path: str) -> str:
         .replace("/unlock-secrets/1/", "/unlock-secrets/{unlock_secret_id}/")
         .replace("/contact-reviews/1/", "/contact-reviews/{review_request_id}/")
         .replace("/booking-prompts/1/", "/booking-prompts/{prompt_id}/")
+        .replace("/payment-requests/1/", "/payment-requests/{request_id}/")
+        .replace("/signup-requests/1/", "/signup-requests/{request_id}/")
     )
 
 
@@ -1941,9 +2020,7 @@ def test_internal_route_permission_manifest_covers_every_route() -> None:
         if getattr(route, "path", "").startswith("/internal/carlos")
         for method in sorted(getattr(route, "methods", set()) - {"HEAD", "OPTIONS"})
     }
-    declared = {
-        (method, route_template(path)) for method, path, _, _ in INTERNAL_ROUTE_PERMISSIONS
-    }
+    declared = {(method, route_template(path)) for method, path, _, _ in INTERNAL_ROUTE_PERMISSIONS}
 
     assert declared == registered
 
@@ -2228,7 +2305,7 @@ def test_staff_disable_immediately_revokes_an_already_authenticated_session() ->
         "/auth/mfa/verify",
         json={
             "mfa_challenge_token": login.json()["mfa_challenge_token"],
-            "code": login.json()["development_mfa_code"],
+            "code": sent_mfa_code(app),
         },
     )
     token = verified.json()["session_token"]
@@ -2357,9 +2434,7 @@ PREVIOUS_INTERNAL_API_TOKEN = "r" * MIN_PRODUCTION_SECRET_LENGTH
 
 def test_previous_internal_api_token_is_accepted_during_rotation() -> None:
     """Both tokens work while _PREVIOUS is set, so CARLOS can be cut over independently."""
-    client = TestClient(
-        internal_app(internal_api_token_previous=PREVIOUS_INTERNAL_API_TOKEN)
-    )
+    client = TestClient(internal_app(internal_api_token_previous=PREVIOUS_INTERNAL_API_TOKEN))
 
     with_active = client.post(
         "/internal/carlos/patients/1234/invites",

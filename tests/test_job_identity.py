@@ -151,6 +151,7 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "device-approval-sync",
         "key-publish",
         "signup-poll",
+        "payment-settlement",
     }
     for name, job in SYSTEM_JOBS.items():
         assert job.name == name
@@ -168,13 +169,22 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "portal.mycarlos.delivery.upload",
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",
+        "portal.mycarlos.delivery.holds.read",
+    }
+    assert SYSTEM_JOBS["payment-settlement"].permissions == {
+        "portal.payment.report_paid",
+        "portal.payment.confirm",
     }
     assert JOB_ONLY_PERMISSIONS == {
+        "portal.payment.report_paid",
+        "portal.payment.confirm",
         SYNC,
+        SIGNUP,
         "portal.mycarlos.clinic_keys.publish",
         "portal.mycarlos.delivery.upload",
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",
+        "portal.mycarlos.delivery.holds.read",
         "portal.mycarlos.device_approval.requests.read",
         "portal.mycarlos.device_approval.challenges.publish",
         "portal.mycarlos.device_approval.approvals.read",
@@ -185,17 +195,30 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
     }
 
 
-def test_no_route_is_open_to_the_signup_job_yet() -> None:
+def test_signup_and_payment_jobs_are_limited_to_their_designated_routes() -> None:
     app = internal_app()
-    jobs = {
-        getattr(dependency.call, internal_routes.CALLER_POLICY_ATTRIBUTE).job
-        for route in app.routes
-        if getattr(route, "path", "").startswith("/internal/carlos/")
-        for dependency in route.dependant.dependencies
-        if hasattr(dependency.call, internal_routes.CALLER_POLICY_ATTRIBUTE)
-    }
+    paths_by_job: dict[str | None, set[str]] = {}
+    for route in app.routes:
+        if not getattr(route, "path", "").startswith("/internal/carlos/"):
+            continue
+        for dependency in route.dependant.dependencies:
+            policy = getattr(dependency.call, internal_routes.CALLER_POLICY_ATTRIBUTE, None)
+            if policy is not None:
+                paths_by_job.setdefault(policy.job, set()).add(route.path)
 
-    assert jobs == {None, "booking-sync"}
+    assert set(paths_by_job) == {None, "booking-sync", "signup-poll", "payment-settlement"}
+    assert paths_by_job["signup-poll"] == {
+        "/internal/carlos/signup-requests/claim",
+        "/internal/carlos/signup-requests/{request_id}/result",
+        "/internal/carlos/signup-requests/{request_id}/invite/prepare",
+        "/internal/carlos/signup-requests/{request_id}/invite/commit-delivery",
+        "/internal/carlos/signup-requests/{request_id}/invite/resend",
+        "/internal/carlos/signup-requests/{request_id}/invite/resend/commit-delivery",
+    }
+    assert paths_by_job["payment-settlement"] == {
+        "/internal/carlos/patients/{demographic_no}/payment-settlements",
+        "/internal/carlos/patients/{demographic_no}/payment-confirmations",
+    }
 
 
 def test_a_refusal_code_must_be_one_the_audit_log_knows() -> None:

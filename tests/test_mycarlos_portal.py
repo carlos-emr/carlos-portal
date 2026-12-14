@@ -15,6 +15,7 @@ from carlos_patient_portal import web_support
 from carlos_patient_portal.auth import create_patient_session
 from carlos_patient_portal.config import Settings
 from carlos_patient_portal.credentials import hash_password
+from carlos_patient_portal.device_identity import record_device_seen
 from carlos_patient_portal.i18n import MYCARLOS_TEXT_CATALOG
 from carlos_patient_portal.models import (
     PatientPortalAccount,
@@ -46,6 +47,8 @@ def make_portal(*, enabled=True, require_mfa=True, session_secret=None):
     sms = RecordingPortalSmsSender()
     app = migrated_development_app(
         sms_sender=sms,
+        # These accounts sign in by SMS; the tests that want a mail path bring their own sender.
+        no_email_sender=True,
         mycarlos_delivery_enabled=enabled,
         require_mfa=require_mfa,
         public_base_url="https://portal.example.test",
@@ -241,7 +244,7 @@ def test_device_name_is_escaped_and_only_owned_device_can_be_removed():
     app, client, sms, account_id = make_portal()
     sign_in(client, sms)
     key = stored_device(app, account_id, "FAKE owned", "<script>alert(1)</script>")
-    page = client.get("/portal/account")
+    page = client.get("/portal/mycarlos")
     assert "<script>alert(1)</script>" not in page.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text
     path = f"/portal/account/mycarlos/devices/{key}/remove"
@@ -403,4 +406,192 @@ def test_email_proof_is_environment_bound_and_cookie_is_scoped_secure_and_cleare
     assert any(
         web_support.PORTAL_MFA_PROOF_COOKIE_NAME in value and "Max-Age=0" in value
         for value in cleared.headers.getlist("set-cookie")
+    )
+
+
+def test_a_device_that_checks_in_shows_its_time_and_loses_the_not_seen_recently_chip():
+    app, client, sms, account_id = make_portal()
+    sign_in(client, sms)
+    key = stored_device(app, account_id, "FAKE card", "FAKE Pixel phone")
+    with app.state.session_factory() as session, session.begin():
+        device = session.scalar(
+            select(PatientPortalMyCarlosDevice).where(
+                PatientPortalMyCarlosDevice.device_key_id == key
+            )
+        )
+        # Linked long ago and never seen: nothing was recorded, so it reads as unused for months.
+        device.linked_at = utc_now() - timedelta(days=200)
+        device_id = device.id
+    before = client.get("/portal/mycarlos").text
+    assert before.count("mycarlos-device-status-stale") == 1
+    assert "Not yet seen" in before
+
+    # One accepted device request records the check-in (the same call its route makes).
+    record_device_seen(app.state.session_factory, device_id)
+
+    after = client.get("/portal/mycarlos").text
+    assert "mycarlos-device-status-stale" not in after
+    assert after.count("mycarlos-device-status-active") == 1
+    assert "Not yet seen" not in after
+    # The card shows the moment as a <time> element, as for any seen device.
+    assert after.count("<time ") == before.count("<time ") + 1
+
+
+def test_linked_devices_are_cards_on_the_link_page_and_account_only_points_to_them():
+    app, client, sms, account_id = make_portal()
+    sign_in(client, sms)
+    key = stored_device(app, account_id, "FAKE card", "FAKE Pixel phone")
+    stale_key = stored_device(app, account_id, "FAKE old card", "FAKE old laptop")
+    with app.state.session_factory() as session, session.begin():
+        old = session.scalar(
+            select(PatientPortalMyCarlosDevice).where(
+                PatientPortalMyCarlosDevice.device_key_id == stale_key
+            )
+        )
+        old.linked_at = utc_now() - timedelta(days=200)
+        old.last_seen_at = utc_now() - timedelta(days=90)
+    link_page = client.get("/portal/mycarlos").text
+    # A heading for the section, one list item for each device, named by its device.
+    assert 'id="mycarlos-devices-heading"' in link_page
+    assert link_page.count('class="mycarlos-device-card"') == 2
+    assert 'aria-labelledby="mycarlos-device-name-1"' in link_page
+    assert "FAKE Pixel phone" in link_page and "FAKE old laptop" in link_page
+    # Each card has its state as words, its two moments as <time> with the date as the title, and
+    # Remove naming its device.
+    assert link_page.count("mycarlos-device-status-active") == 1
+    assert link_page.count("mycarlos-device-status-stale") == 1
+    # The never-seen device has no last-seen moment to write relatively.
+    assert link_page.count("<time ") == 3 and "data-relative" in link_page
+    assert f'href="/portal/account/mycarlos/devices/{key}/remove"' in link_page
+    assert 'aria-label="Remove device: FAKE Pixel phone"' in link_page
+    # The list is below the Create a code action, which the empty state would point to.
+    assert link_page.index('id="mycarlos-link-action"') < link_page.index(
+        'id="mycarlos-devices-heading"'
+    )
+    account_page = client.get("/portal/account").text
+    assert "FAKE Pixel phone" not in account_page
+    assert 'id="mycarlos-devices-heading"' not in account_page
+    assert '/portal/mycarlos#mycarlos-devices-heading"' in account_page
+    assert "Manage your linked devices on the Link myCarlos page." in account_page
+
+
+def _devices_section(page_text):
+    """The Linked devices section of the Link myCarlos page, from its heading to its end."""
+    start = page_text.index('id="mycarlos-devices-heading"')
+    return page_text[start : page_text.index("</section>", start)]
+
+
+def test_linked_devices_with_none_show_a_card_with_no_second_create_a_code_action():
+    app, client, sms, _account = make_portal()
+    sign_in(client, sms)
+    link_page = client.get("/portal/mycarlos").text
+    assert "mycarlos-devices-empty" in link_page
+    assert "No linked devices yet" in link_page
+    # The page's one Create a code button is the one under the code, above the devices section.
+    assert re.search(
+        r'<button[^>]*id="mycarlos-link-action"[^>]*>Create a code</button>', link_page
+    )
+    assert link_page.count("Create a code</button>") == 1
+    assert link_page.index('id="mycarlos-link-action"') < link_page.index(
+        'id="mycarlos-devices-heading"'
+    )
+    # The card keeps its title and text and has no action of its own: no link, no button, nothing
+    # that points at the one above.
+    section = _devices_section(link_page)
+    assert "No linked devices yet" in section
+    assert MYCARLOS_TEXT_CATALOG["en"]["mycarlos_devices_empty_body"] in section
+    assert "<a " not in section and "<button" not in section
+    assert "primary-action" not in section
+    assert 'href="#mycarlos-link-action"' not in link_page
+    # Only the empty-state card: no device cards.
+    assert 'class="mycarlos-device-card"' not in link_page
+
+
+def test_linked_devices_empty_card_has_no_verify_action_either_when_a_step_up_is_needed():
+    app, client, sms, _account = make_portal(require_mfa=False)
+    sign_in(client, sms, mfa=False)
+    link_page = client.get("/portal/mycarlos").text
+    # Without the MFA proof the page offers Verify, not Create a code, once, under the code area.
+    assert "mycarlos-devices-empty" in link_page
+    assert link_page.count('id="mycarlos-link-action"') == 1
+    verify = re.search(r'<button[^>]*id="mycarlos-link-action"[^>]*>([^<]+)</button>', link_page)
+    assert verify is not None and verify.group(1) == MYCARLOS_TEXT_CATALOG["en"]["mycarlos_verify"]
+    assert 'action="/portal/mycarlos/code"' not in link_page
+    section = _devices_section(link_page)
+    assert "<a " not in section and "<button" not in section
+    assert 'href="#mycarlos-link-action"' not in link_page
+
+
+def test_no_state_of_the_link_page_offers_create_a_code_in_the_devices_section():
+    # Normal state, a code just issued (Create another code), a list of devices, the removal
+    # confirmation (no list at all) and the verify state: the action exists once where there is one,
+    # and the Linked devices section never carries a second.
+    app, client, sms, account_id = make_portal()
+    sign_in(client, sms)
+    normal = client.get("/portal/mycarlos").text
+    assert normal.count('id="mycarlos-link-action"') == 1
+    csrf = form_token(client)
+    issued = client.post("/portal/mycarlos/code", data={"csrf_token": csrf}).text
+    assert MYCARLOS_TEXT_CATALOG["en"]["mycarlos_another"] in issued
+    assert issued.count('id="mycarlos-link-action"') == 1
+    assert issued.count(MYCARLOS_TEXT_CATALOG["en"]["mycarlos_another"]) == 1
+    assert 'href="#mycarlos-link-action"' not in issued
+    key = stored_device(app, account_id, "FAKE confirm card", "FAKE confirm phone")
+    with_device = client.get("/portal/mycarlos").text
+    section = _devices_section(with_device)
+    # A list of devices carries each card's own Remove link and nothing that creates a code.
+    assert "Create a code" not in section and "Create another code" not in section
+    assert "primary-action" not in section
+    confirmation = client.get(f"/portal/account/mycarlos/devices/{key}/remove").text
+    assert "mycarlos-devices-heading" not in confirmation
+    assert 'href="#mycarlos-link-action"' not in confirmation
+    app2, client2, sms2, _account2 = make_portal(require_mfa=False)
+    sign_in(client2, sms2, mfa=False)
+    needs_verify = client2.get("/portal/mycarlos").text
+    assert needs_verify.count('id="mycarlos-link-action"') == 1
+    assert 'href="#mycarlos-link-action"' not in needs_verify
+
+
+@pytest.mark.parametrize("locale", sorted(MYCARLOS_TEXT_CATALOG))
+def test_the_verify_to_create_label_is_gone_from_every_language(locale):
+    # The empty card's second action was the only user of this label.
+    assert "mycarlos_verify_to_create" not in MYCARLOS_TEXT_CATALOG[locale]
+
+
+def test_removing_a_device_comes_back_to_the_link_page_with_the_result_announced():
+    app, client, sms, account_id = make_portal()
+    sign_in(client, sms)
+    key = stored_device(app, account_id, "FAKE removable", "FAKE removable phone")
+    path = f"/portal/account/mycarlos/devices/{key}/remove"
+    confirmation = client.get(path)
+    # Keep returns to the Link page, where the list now is.
+    assert re.search(r'href="[^"]*/portal/mycarlos"', confirmation.text)
+    result = client.post(
+        path, data={"csrf_token": csrf_token_from_response(confirmation)}, follow_redirects=False
+    )
+    assert result.status_code == 303
+    assert result.headers["location"] == (
+        "/portal/mycarlos?status=mycarlos-device-removed#mycarlos-devices-heading"
+    )
+    after = client.get("/portal/mycarlos?status=mycarlos-device-removed")
+    # The result is in a polite status region, and the removed device is gone.
+    notice = re.search(
+        r'<p class="form-notice" role="status" id="mycarlos-devices-notice">([^<]+)</p>', after.text
+    )
+    assert notice is not None and notice.group(1) == "Device removed."
+    assert "FAKE removable phone" not in after.text
+    # A status region already in the page is not announced, so the notice sits right under the
+    # heading the redirect focuses and is that heading's description, read out with the focus.
+    heading = re.search(r'<h2 id="mycarlos-devices-heading"[^>]*>', after.text)
+    assert heading is not None
+    assert 'tabindex="-1"' in heading.group(0)
+    assert 'aria-describedby="mycarlos-devices-notice"' in heading.group(0)
+    section = after.text[heading.end() :]
+    assert re.match(r"[^<]*</h2>\s*<p class=\"form-notice\" role=\"status\"", section)
+    # Without a removal there is nothing to describe the heading with.
+    assert 'aria-describedby="mycarlos-devices-notice"' not in client.get("/portal/mycarlos").text
+    # An unknown status says nothing.
+    assert (
+        'class="form-notice" role="status"'
+        not in client.get("/portal/mycarlos?status=anything").text
     )

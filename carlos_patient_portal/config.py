@@ -12,13 +12,29 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Runtime configuration: the `PATIENT_PORTAL_*` environment and the policy it must satisfy.
+
+`Settings` is the web process's configuration. `OutboxSettings` is the reduced set the delivery
+worker may hold. `MigrationDatabaseSettings` is the database URL alone, for migrations. Parsing
+lives here: the keyrings (outbox, unlock-secret, staff and job Ed25519 public keys) and the
+booking locations. So does every start-up refusal. Outside development the portal requires its
+own secrets (each at least the production minimum length), the internal API token, MFA, SMTP with
+STARTTLS and an HTTPS public URL, an HTTPS SMS webhook if one is set, distinct runtime, schema-owner
+and maintenance database roles, and an explicit opt-in before audit retention drops below the
+default. A development-only setting outside development is refused by name, never by value. These
+checks run at every process start and in production preflight, so a misconfigured deployment
+fails before it touches patient data.
+"""
+
 import json
 import re
+import tempfile
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64DecodeError
 from email.utils import parseaddr
 from functools import lru_cache
 from ipaddress import ip_address, ip_network
+from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -67,6 +83,7 @@ DEFAULT_DEVELOPMENT_SMTP_FROM_ADDRESS = "carlos-test@openo-dev.local"
 MIN_PRODUCTION_SECRET_LENGTH = 32
 MAX_CLINIC_ID_LENGTH = 64
 MAX_CONFIG_CLINIC_ID_LENGTH = 20
+MAX_PUBLIC_BASE_URL_LENGTH = 2048
 CLINIC_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 STAFF_ASSERTION_KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 JOB_ASSERTION_KEYRING_VARIABLE = "PATIENT_PORTAL_INTERNAL_JOB_ASSERTION_PUBLIC_KEYRING"
@@ -74,6 +91,12 @@ JOB_ASSERTION_KEYRING_VARIABLE = "PATIENT_PORTAL_INTERNAL_JOB_ASSERTION_PUBLIC_K
 CLINIC_BOOKING_PHONE_PATTERN = re.compile(
     r"(?=(?:[^0-9]*[0-9]){7})\+?\(?[0-9][0-9 ().-]{2,24}(?:\s*(?:ext\.?|x)\s*[0-9]{1,6})?",
     re.IGNORECASE,
+)
+# One plain address: no display name, no angle brackets, no comma list; the Help page links it as
+# `mailto:`. The local part leaves out `? & % # = /` on purpose: `?bcc=`, `&body=`, `%0d%0a` and a
+# `#` would turn into mail-client headers or a second recipient in the link.
+CLINIC_CONTACT_EMAIL_PATTERN = re.compile(
+    r"[A-Za-z0-9.!$'*+^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 )
 BOOKING_LOCATIONS_VARIABLE = "PATIENT_PORTAL_BOOKING_LOCATIONS"
 BOOKING_LOCATION_CODE_PATTERN = re.compile(rf"[a-z0-9_-]{{1,{MAX_BOOKING_LOCATION_CODE_LENGTH}}}")
@@ -93,7 +116,7 @@ MIN_AUDIT_RETENTION_DAYS = 30
 # allowlist entry can match an IPv6 literal in either form. The only pattern that would match is the
 # literal "[", which would accept every IPv6 host and is therefore not an option. Keeping the entry
 # implied IPv6 probes were supported when they always received 400. An IPv6-only probe must target a
-# hostname (or the canonical public host) rather than an address literal; see README.
+# hostname (or the canonical public host) rather than an address literal; see docs/configuration.md.
 DEFAULT_PROBE_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 DEFAULT_CLINIC_ID = "default"
 DEFAULT_CLINIC_NAME = "Your clinic"
@@ -330,8 +353,26 @@ class Settings(BaseSettings):
     # Shown with a booking prompt so the patient knows how to book. Without it the prompt says to
     # contact the clinic.
     clinic_booking_phone: str | None = Field(default=None, max_length=32)
+    # Optional contact details for the Help page. All blank by default, and Help then only says
+    # "Contact the clinic". Any that are set are shown in place of that line, in every language
+    # (the clinic writes the hours itself); the labels are translated.
+    clinic_contact_phone: str | None = Field(default=None, max_length=32)
+    clinic_contact_email: str | None = Field(default=None, max_length=254)
+    clinic_contact_hours: str | None = Field(default=None, max_length=200)
+    clinic_contact_url: str | None = Field(default=None, max_length=2048)
     # A booking prompt disappears from the patient's messages after this long.
     booking_prompt_ttl_days: int = Field(default=90, ge=1, le=366)
+    # A payment request disappears from the patient's messages after this long unpaid; a paid one
+    # stays as a record of payment.
+    payment_request_ttl_days: int = Field(default=90, ge=1, le=366)
+    # How long a request CARLOS asked to confirm waits, unseen by the patient, for CARLOS's confirm
+    # that it saved the request. Never confirmed, it expires silently. The default covers two of
+    # CARLOS's hourly reconciliation runs after a failed immediate confirm.
+    payment_request_confirm_window_minutes: int = Field(default=180, ge=60, le=1440)
+    # How the clinic wants to be paid (for example an Interac e-Transfer address, or "at the front
+    # desk"), shown with every payment request as plain text. The clinic's own words: no markup,
+    # escaped where shown. Unset, a request tells the patient to contact the clinic.
+    payment_instructions: str | None = Field(default=None, max_length=500)
     # Where an offered appointment time can be, as comma-separated `code=Label` pairs such as
     # "main=Main Street Office,east=East Office". CARLOS sends a code with a time; the patient sees
     # the label. Unset, CARLOS cannot send a location with an offered time.
@@ -362,6 +403,19 @@ class Settings(BaseSettings):
     # credentials and notice keys (mycarlos_availability_dispatch.AvailabilityDispatch), which no
     # setting provides yet.
     mycarlos_availability_enabled: bool = False
+    # iPhone push (carlos-portal, piece 7). The portal signs Apple's provider token with the
+    # team's `.p8` key, which it holds on its own disk (0600, outside the repository; see
+    # docs/apns-key-operations.md). Off by default. Needs a delivery, mailbox and availability
+    # switch on, a real encryption keyring (the device tokens are encrypted at rest) and the
+    # notice-token key below. A bad key file stops the portal at start-up.
+    mycarlos_apns_enabled: bool = False
+    mycarlos_apns_team_id: str | None = None
+    mycarlos_apns_key_id: str | None = None
+    mycarlos_apns_key_path: Path | None = None
+    mycarlos_apns_bundle_id: str | None = None
+    # The portal's own HMAC key for the opaque notice token a push carries (URL-safe base64 of at
+    # least 32 random bytes). Never leaves the portal.
+    mycarlos_notice_token_key: SecretStr | None = None
     mycarlos_mailbox_device_bytes: int = Field(default=268435456, ge=20971520)
     mycarlos_mailbox_account_bytes: int = Field(default=1073741824, ge=20971520)
     mycarlos_mailbox_clinic_bytes: int = Field(default=21474836480, ge=20971520)
@@ -375,7 +429,13 @@ class Settings(BaseSettings):
     mycarlos_mailbox_device_downloads_per_minute: int = Field(default=60, ge=1)
     mycarlos_mailbox_device_receipts_per_minute: int = Field(default=120, ge=1)
     mycarlos_mailbox_clinic_sync_pages_per_minute: int = Field(default=120, ge=1)
-    public_base_url: str | None = Field(default=None, max_length=2048)
+    # The clinic's hold (the hold-length design, stage 2): how long a sealed copy may wait for a
+    # device that says it takes that long. A device that says less, or nothing (7 days), is held
+    # to its own. Until the module settings are stored, this env setting is the clinic's.
+    # The floor is 7 days until stage 3 ships: today's CARLOS seals every copy for 7 days, so a
+    # shorter hold would refuse them all. Stage 3 (CARLOS writes the hold per device) lowers it.
+    mycarlos_mailbox_hold_days: int = Field(default=30, ge=7, le=90)
+    public_base_url: str | None = Field(default=None, max_length=MAX_PUBLIC_BASE_URL_LENGTH)
     # Linked from every page footer as the "Source code" offer AGPL-3.0 section 13 requires. Never
     # optional: the offer must be present on every page, so a blank value fails startup.
     source_code_url: str = Field(default=DEFAULT_SOURCE_CODE_URL, max_length=2048)
@@ -455,6 +515,12 @@ class Settings(BaseSettings):
     smtp_username: str | None = Field(default=None, max_length=254)
     smtp_password: SecretStr | None = None
     smtp_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    # Development only (#135). A development portal prints no sign-in code and returns none; with
+    # no SMTP host it writes each outgoing email to this private file instead (default: a file in
+    # the system temp directory), so a developer and the browser checks can read it. Set the
+    # first to false to turn that off; the path is refused outside development.
+    development_mail_outbox: bool = True
+    development_mail_outbox_path: Path | None = None
     sms_webhook_url: str | None = Field(default=None, max_length=2048)
     sms_webhook_token: SecretStr | None = None
     sms_sender_id: str = Field(default="CARLOS", min_length=1, max_length=32)
@@ -536,11 +602,18 @@ class Settings(BaseSettings):
         ge=60 * 60,
         le=7 * 24 * 60 * 60,
     )
-    # Database limits, counted from audit events so every web worker shares them. A request over
-    # either limit is answered with the same page as any other and nothing is stored.
+    # Database limits, shared by every web worker: the per-client one counts sign-up audit events,
+    # the per-card one the counter table patient_portal_signup_card_attempts (no audit row holds a
+    # card's hash). A request over either limit is answered with the same page as any other and
+    # nothing is stored. Every web worker must run with the same values.
     self_signup_max_requests_per_client: int = Field(default=5, ge=1, le=1000)
     self_signup_client_window_seconds: int = Field(default=60 * 60, ge=60, le=24 * 60 * 60)
     self_signup_max_requests_per_health_card: int = Field(default=3, ge=1, le=100)
+    # The per-card counter keeps its rows this long plus a margin (SIGNUP_CARD_PURGE_MARGIN); the
+    # cleanup job keeps them for the upper bound plus the margin, whatever this is set to. After the
+    # window is lengthened, rows already deleted under the shorter one cannot count, so the new
+    # window fills in gradually.
+    # The upper bound is MAX_SIGNUP_HEALTH_CARD_WINDOW (self_signup.py); keep the two equal.
     self_signup_health_card_window_seconds: int = Field(
         default=24 * 60 * 60,
         ge=60 * 60,
@@ -550,6 +623,12 @@ class Settings(BaseSettings):
     # a full password-reset queue does, so a stopped CARLOS poller cannot grow it without limit.
     self_signup_queue_max_pending: int = Field(default=1_000, ge=10, le=1_000_000)
     self_signup_queue_retry_after_seconds: int = Field(default=5 * 60, ge=1, le=60 * 60)
+    # CARLOS's claim (carlos-portal#16) leases a request for this long. A poller that stops before
+    # reporting its result releases the request to the next claim once the lease has run out.
+    self_signup_claim_lease_seconds: int = Field(default=5 * 60, ge=30, le=60 * 60)
+    # How long after an invite was last sent the sign-up job may ask for a new code for it (the
+    # portal's clock). The CARLOS design suggests 30 minutes.
+    self_signup_invite_resend_cooldown_seconds: int = Field(default=30 * 60, ge=60, le=24 * 60 * 60)
     # Every answered request takes at least this long, so a stored request and one refused by a
     # rate limit cannot be told apart by timing. 0 turns the floor off (tests only).
     self_signup_response_floor_ms: int = Field(default=250, ge=0, le=5_000)
@@ -706,6 +785,10 @@ class Settings(BaseSettings):
         "service_name",
         "clinic_name",
         "clinic_booking_phone",
+        "clinic_contact_phone",
+        "clinic_contact_email",
+        "clinic_contact_hours",
+        "clinic_contact_url",
         "booking_locations",
         "maintenance_database_url",
         mode="before",
@@ -731,6 +814,65 @@ class Settings(BaseSettings):
             raise ValueError(
                 "PATIENT_PORTAL_CLINIC_BOOKING_PHONE must be a phone number, optionally with an "
                 "extension, such as 555-123-4567 ext. 2"
+            )
+        return value
+
+    @field_validator("clinic_contact_phone")
+    @classmethod
+    def validate_clinic_contact_phone(cls, value: str | None) -> str | None:
+        if value is not None and CLINIC_BOOKING_PHONE_PATTERN.fullmatch(value) is None:
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_PHONE must be a phone number, optionally with an "
+                "extension, such as 555-123-4567 ext. 2"
+            )
+        return value
+
+    @field_validator("clinic_contact_email")
+    @classmethod
+    def validate_clinic_contact_email(cls, value: str | None) -> str | None:
+        if value is not None and CLINIC_CONTACT_EMAIL_PATTERN.fullmatch(value) is None:
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_EMAIL must be one email address, such as "
+                "frontdesk@clinic.example"
+            )
+        return value
+
+    @field_validator("clinic_contact_hours")
+    @classmethod
+    def validate_clinic_contact_hours(cls, value: str | None) -> str | None:
+        if value is not None and any(
+            ord(character) < 32 or ord(character) == 127 for character in value
+        ):
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_HOURS must be one line of text without control "
+                "characters"
+            )
+        return value
+
+    @field_validator("clinic_contact_url")
+    @classmethod
+    def validate_clinic_contact_url(cls, value: str | None) -> str | None:
+        """An https link only: the value becomes an `href` every patient sees on the Help page."""
+        if value is None:
+            return value
+        if any(ord(character) < 33 or ord(character) == 127 for character in value):
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_URL must not contain spaces or control characters"
+            )
+        parsed_url = urlsplit(value)
+        try:
+            _ = parsed_url.port
+        except ValueError as exc:
+            raise ValueError("PATIENT_PORTAL_CLINIC_CONTACT_URL must contain a valid port") from exc
+        if (
+            parsed_url.scheme != "https"
+            or parsed_url.hostname is None
+            or parsed_url.username is not None
+            or parsed_url.password is not None
+        ):
+            raise ValueError(
+                "PATIENT_PORTAL_CLINIC_CONTACT_URL must be an https:// address without a user "
+                "name or password"
             )
         return value
 
@@ -952,6 +1094,7 @@ class Settings(BaseSettings):
         "dev_admin_token",
         "smtp_password",
         "sms_webhook_token",
+        "mycarlos_notice_token_key",
         mode="before",
     )
     @classmethod
@@ -1156,6 +1299,42 @@ class Settings(BaseSettings):
                         "assertion public key; every job needs its own key pair"
                     )
 
+    def validate_no_development_settings_outside_development(self) -> None:
+        """Refuse a development-only setting outside development, so a mistake fails loudly.
+
+        Outside development these switches are inert (the development gates all hang on
+        `is_development`), which is why a production file that carried one used to start normally
+        with no sign of the mistake. Production preflight and every process start now refuse it,
+        naming the variable (never its value):
+
+        * `PATIENT_PORTAL_ENABLE_DEV_ADMIN=true` and any `PATIENT_PORTAL_DEV_ADMIN_TOKEN`
+          (the development admin API);
+        * `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX=true` written explicitly, where that setting
+          exists (the development mail outbox; its default of true is harmless and not refused,
+          and `false` is the documented way to turn it off, so only an explicit true is).
+
+        `PATIENT_PORTAL_ENABLE_DEV_ADMIN=false`, as the production example file has it, stays valid.
+        """
+        if self.is_development:
+            return
+        present = []
+        if self.enable_dev_admin:
+            present.append("PATIENT_PORTAL_ENABLE_DEV_ADMIN")
+        if self.dev_admin_token is not None:
+            present.append("PATIENT_PORTAL_DEV_ADMIN_TOKEN")
+        mail_outbox = "development_mail_outbox"
+        if (
+            mail_outbox in type(self).model_fields
+            and mail_outbox in self.model_fields_set
+            and getattr(self, mail_outbox)
+        ):
+            present.append("PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX")
+        if present:
+            raise ValueError(
+                "development-only settings must not be set outside development: "
+                + ", ".join(present)
+            )
+
     def validate_admin_and_mfa_policy(self) -> None:
         if self.is_dev_admin_enabled and self.dev_admin_token is None:
             raise ValueError(
@@ -1193,7 +1372,15 @@ class Settings(BaseSettings):
                 "PATIENT_PORTAL_SMTP_FROM_ADDRESS is required when PATIENT_PORTAL_SMTP_HOST is set"
             )
 
+    @property
+    def resolved_development_mail_outbox_path(self) -> Path:
+        return self.development_mail_outbox_path or (
+            Path(tempfile.gettempdir()) / "patient-portal-development-mail.jsonl"
+        )
+
     def validate_smtp_transport(self) -> None:
+        if not self.is_development and self.development_mail_outbox_path is not None:
+            raise ValueError("PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH is only for development")
         if not self.is_development and self.smtp_host is not None:
             if not self.smtp_starttls:
                 raise ValueError("PATIENT_PORTAL_SMTP_STARTTLS must be enabled outside development")
@@ -1341,6 +1528,15 @@ class Settings(BaseSettings):
                 "PATIENT_PORTAL_CLINIC_NAME must be explicitly configured outside development"
             )
 
+    def validate_payment_request_policy(self) -> None:
+        # The confirm extends an unconfirmed request from the window to the full life, so the
+        # window must be shorter; otherwise every request CARLOS asks to confirm is refused.
+        if self.payment_request_confirm_window_minutes >= self.payment_request_ttl_days * 1440:
+            raise ValueError(
+                "PATIENT_PORTAL_PAYMENT_REQUEST_CONFIRM_WINDOW_MINUTES must be shorter than "
+                "PATIENT_PORTAL_PAYMENT_REQUEST_TTL_DAYS"
+            )
+
     def validate_session_policy(self) -> None:
         if self.session_idle_timeout_seconds > self.session_ttl_seconds:
             raise ValueError(
@@ -1397,6 +1593,45 @@ class Settings(BaseSettings):
         """Whether this deployment runs below the regulatory-default retention."""
         return self.audit_retention_days < DEFAULT_AUDIT_RETENTION_DAYS
 
+    def validate_apns_policy(self) -> None:
+        """The iPhone push settings: all present and well formed when it is on, nothing read from
+        disk here (the key file is checked when the runtime is built)."""
+        if not self.mycarlos_apns_enabled:
+            return
+        if not (
+            self.mycarlos_delivery_enabled
+            and self.mycarlos_mailbox_enabled
+            and self.mycarlos_availability_enabled
+        ):
+            raise ValueError(
+                "PATIENT_PORTAL_MYCARLOS_APNS_ENABLED requires the myCarlos delivery, mailbox and "
+                "availability switches"
+            )
+        for name, value in (
+            ("TEAM_ID", self.mycarlos_apns_team_id),
+            ("KEY_ID", self.mycarlos_apns_key_id),
+            ("BUNDLE_ID", self.mycarlos_apns_bundle_id),
+        ):
+            if not value:
+                raise ValueError(f"PATIENT_PORTAL_MYCARLOS_APNS_{name} is required for push")
+        if self.mycarlos_apns_key_path is None or not self.mycarlos_apns_key_path.is_absolute():
+            raise ValueError("PATIENT_PORTAL_MYCARLOS_APNS_KEY_PATH must be an absolute path")
+        if not self.resolved_outbox_keyring:
+            raise ValueError(
+                "PATIENT_PORTAL_MYCARLOS_APNS_ENABLED requires an outbox encryption secret or "
+                "keyring: device tokens are encrypted at rest"
+            )
+        encoded = self.secret_value("mycarlos_notice_token_key")
+        try:
+            key = urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)) if encoded else b""
+        except (Base64DecodeError, ValueError):
+            key = b""
+        if len(key) < 32:
+            raise ValueError(
+                "PATIENT_PORTAL_MYCARLOS_NOTICE_TOKEN_KEY must be URL-safe base64 of at "
+                "least 32 bytes"
+            )
+
     @model_validator(mode="after")
     def reject_unsafe_runtime_policy(self) -> "Settings":
         if self.mycarlos_approval_enabled:
@@ -1410,6 +1645,7 @@ class Settings(BaseSettings):
         self.validate_required_production_services()
         self.validate_internal_api_rotation_policy()
         self.validate_job_assertion_keyring_policy()
+        self.validate_no_development_settings_outside_development()
         self.validate_admin_and_mfa_policy()
         self.validate_smtp_policy()
         self.validate_sms_policy()
@@ -1418,6 +1654,8 @@ class Settings(BaseSettings):
         self.validate_database_transport_policy()
         self.validate_clinic_policy()
         self.validate_session_policy()
+        self.validate_payment_request_policy()
+        self.validate_apns_policy()
         return self
 
 
@@ -1463,6 +1701,7 @@ class OutboxSettings(Settings):
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_SECRET or "
                 "PATIENT_PORTAL_OUTBOX_ENCRYPTION_KEYRING must be set outside development"
             )
+        self.validate_no_development_settings_outside_development()
         self.validate_smtp_policy()
         self.validate_database_transport_policy()
         self.validate_clinic_policy()

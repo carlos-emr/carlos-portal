@@ -58,6 +58,7 @@ from carlos_patient_portal.auth import (
     record_password_reset_delivery_outcome,
     request_password_reset,
     resend_mfa_challenge,
+    seconds_until,
     start_login,
     verify_mfa_challenge,
 )
@@ -109,12 +110,14 @@ from carlos_patient_portal.web_support import (
     CSRF_COOKIE_PATH,
     EMAIL_CHANGE_TEMPLATE,
     MFA_DELIVERY_UNAVAILABLE_DETAIL,
+    MFA_PENDING_COOKIE_NAME,
     MFA_VERIFICATION_FAILED_DETAIL,
     NOT_FOUND_DETAIL,
     PASSWORD_RESET_COMPLETE_TEMPLATE,
     REQUEST_LOCALE_STATE_ATTRIBUTE,
     BrowserFormValidationError,
     auth_error_response,
+    clear_mfa_pending_cookie,
     clear_portal_session_cookie,
     create_csrf_token,
     first_form_value_or_empty,
@@ -134,6 +137,7 @@ from carlos_patient_portal.web_support import (
     request_locale,
     set_csrf_cookie,
     set_locale_cookie,
+    set_mfa_pending_cookie,
     set_portal_mfa_proof_cookie,
     set_portal_session_cookie,
     templates,
@@ -204,7 +208,6 @@ def build_auth_dependencies(
         error_message: str | None = None,
         notice_message: str | None = None,
         form_values: dict[str, str] | None = None,
-        development_reset_url: str | None = None,
     ) -> Response:
         return render_public_auth_template(
             request,
@@ -215,7 +218,6 @@ def build_auth_dependencies(
             error_message=error_message,
             notice_message=notice_message,
             form_values=form_values,
-            development_reset_url=development_reset_url,
         )
 
     def render_mfa_page(
@@ -244,6 +246,14 @@ def build_auth_dependencies(
         if retry_after_seconds is not None:
             response.headers["Retry-After"] = str(retry_after_seconds)
         set_csrf_cookie(response, csrf_token, settings=settings, path=CSRF_COOKIE_PATH)
+        # The code page is the one place the challenge token is in the browser; keep it for as long
+        # as the challenge lives so "Back to sign in" and signing in again can return here (#147).
+        set_mfa_pending_cookie(
+            response,
+            delivery.challenge_token,
+            expires_in_seconds=seconds_until(delivery.expires_at, utc_now()),
+            settings=settings,
+        )
         return response
 
     def get_browser_mfa_delivery_state(
@@ -255,6 +265,7 @@ def build_auth_dependencies(
         return get_mfa_challenge_delivery_state(
             session,
             payload.mfa_challenge_token,
+            clinic_id=runtime.settings.clinic_id,
             challenge_token_secret=runtime.token_keys.mfa,
             preferred_delivery_method=preferred_delivery_method,
             allow_email=auth_policy.allow_email_mfa,
@@ -306,6 +317,12 @@ def register_login_routes(
             "login_client",
             get_request_client_reference(request, deps.settings),
         )
+        # A browser that left the code page ("Back to sign in") still holds the pending challenge's
+        # token in a cookie. It is only an offer: start_login uses it solely when the password is
+        # right AND the send cooldown would otherwise refuse the sign-in (#147).
+        pending_cookie = (
+            (request.cookies.get(MFA_PENDING_COOKIE_NAME) or None) if is_browser_form else None
+        )
         try:
             result = await run_in_threadpool(
                 start_login,
@@ -319,6 +336,7 @@ def register_login_routes(
                 mfa_code_secret=runtime.token_keys.mfa,
                 clinic_id=deps.settings.clinic_id,
                 delivery_method=payload.mfa_delivery_method,
+                resume_challenge_token=pending_cookie,
             )
         except InvalidCredentialsError:
             return auth_error_response(
@@ -366,7 +384,7 @@ def register_login_routes(
                 json_content={"detail": MFA_DELIVERY_UNAVAILABLE_DETAIL},
             )
         except MfaRateLimitedError as exc:
-            return auth_error_response(
+            refusal = auth_error_response(
                 is_browser_form=is_browser_form,
                 request=request,
                 render_index_response=deps.render_index_response,
@@ -374,6 +392,26 @@ def register_login_routes(
                 browser_message=mfa_rate_limited_message(request, exc.retry_after_seconds),
                 json_content={"detail": "MFA code was sent recently; try again later"},
                 headers={"Retry-After": str(exc.retry_after_seconds)},
+            )
+            if pending_cookie is not None:
+                # The offered challenge could not be resumed (another account's, expired, spent or
+                # of the other delivery method): the stale cookie goes, the refusal is as before.
+                clear_mfa_pending_cookie(refusal, settings=deps.settings)
+            return refusal
+        resumed_sent_at = (
+            result.mfa_challenge.resumed_sent_at if result.mfa_challenge is not None else None
+        )
+        if result.mfa_challenge is not None and resumed_sent_at is not None:
+            # Back on the code page of the challenge already pending: its audit row (outcome
+            # "resumed") is committed, and nothing is sent. Browser forms only: the cookie that
+            # makes a resume possible is only read for them.
+            await run_in_threadpool(session.commit)
+            return deps.render_mfa_page(
+                request,
+                result.mfa_challenge,
+                notice_message=localized_auth_text(request)["mfa_resumed_notice"].format(
+                    time=resumed_sent_at.strftime("%H:%M")
+                ),
             )
         if result.mfa_challenge is not None:
             await run_in_threadpool(session.commit)
@@ -418,7 +456,7 @@ def register_login_routes(
                 settings=deps.settings,
             )
             return redirect_response
-        return login_response_payload(result, settings=deps.settings)
+        return login_response_payload(result)
 
 
 def register_mfa_routes(
@@ -442,6 +480,7 @@ def register_mfa_routes(
             delivery = await run_in_threadpool(
                 resend_mfa_challenge,
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 challenge_token=payload.mfa_challenge_token,
                 delivery_method=payload.mfa_delivery_method,
                 policy=deps.auth_policy,
@@ -569,7 +608,7 @@ def register_mfa_routes(
                     else "mfa_new_code_sent_sms"
                 ],
             )
-        return mfa_challenge_response_payload(delivery, settings=deps.settings)
+        return mfa_challenge_response_payload(delivery)
 
     @app.post("/auth/mfa/verify", response_model=MfaVerifyResponse)
     async def verify_mfa(
@@ -585,6 +624,7 @@ def register_mfa_routes(
             session_token = await run_in_threadpool(
                 verify_mfa_challenge,
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 challenge_token=payload.mfa_challenge_token,
                 code=payload.code,
                 policy=deps.auth_policy,
@@ -655,11 +695,14 @@ def register_mfa_routes(
                 status_code=status.HTTP_303_SEE_OTHER,
             )
             set_portal_session_cookie(redirect_response, session_token, settings=deps.settings)
+            # The challenge is spent: nothing is left to resume (#147).
+            clear_mfa_pending_cookie(redirect_response, settings=deps.settings)
             if deps.settings.mycarlos_delivery_enabled:
                 verified_challenge = await run_in_threadpool(
                     get_mfa_challenge_for_token,
                     session,
                     payload.mfa_challenge_token,
+                    clinic_id=runtime.settings.clinic_id,
                     challenge_token_secret=runtime.token_keys.mfa,
                 )
                 if (
@@ -717,6 +760,7 @@ def register_mfa_routes(
                 get_mfa_challenge_delivery_state,
                 session,
                 challenge_token,
+                clinic_id=runtime.settings.clinic_id,
                 challenge_token_secret=runtime.token_keys.mfa,
                 allow_email=deps.auth_policy.allow_email_mfa,
             )
@@ -838,7 +882,7 @@ def register_password_reset_routes(
                         "email": payload.email,
                     },
                 )
-            return password_reset_request_response_payload(None, settings=deps.settings)
+            return password_reset_request_response_payload()
 
         result = await run_in_threadpool(
             request_password_reset,
@@ -850,18 +894,17 @@ def register_password_reset_routes(
             reset_token_secret=runtime.token_keys.password_reset,
             clinic_id=deps.settings.clinic_id,
         )
-        response_reset_token = result.reset_token
-        development_reset_url = None
         if result.reset_token is not None and result.recipient is not None:
             reset_url = build_password_reset_url(
                 request,
                 settings=deps.settings,
                 reset_token=result.reset_token,
             )
-            # Development delivers inline so a developer sees a delivery failure immediately and
-            # gets `development_reset_url` back in the response; the timing signal that leaks
-            # does not matter on a disposable database. Every non-development submission returns
-            # above after enqueuing the same account-neutral command.
+            # Development delivers inline so a developer sees a delivery failure immediately; the
+            # timing signal that leaks does not matter on a disposable database. Every
+            # non-development submission returns above after enqueuing the same account-neutral
+            # command. The link is never part of the answer (#135): it reaches the patient only
+            # by email.
             await run_in_threadpool(session.commit)
             try:
                 await run_in_threadpool(
@@ -887,7 +930,6 @@ def register_password_reset_routes(
                     "Password reset email delivery failed: %s",
                     type(exc).__name__,
                 )
-                response_reset_token = None
             else:
                 await run_in_threadpool(
                     record_password_reset_delivery_outcome,
@@ -896,7 +938,6 @@ def register_password_reset_routes(
                     outcome=AUDIT_OUTCOME_SUCCESS,
                 )
                 await run_in_threadpool(session.commit)
-                development_reset_url = reset_url
         if is_browser_form:
             return deps.render_password_reset_request(
                 request,
@@ -906,9 +947,8 @@ def register_password_reset_routes(
                     "username": payload.username,
                     "email": payload.email,
                 },
-                development_reset_url=development_reset_url,
             )
-        return password_reset_request_response_payload(response_reset_token, settings=deps.settings)
+        return password_reset_request_response_payload()
 
     @app.post("/auth/password-reset/complete", response_model=PasswordResetCompleteResponse)
     async def complete_reset(
@@ -1145,6 +1185,7 @@ def register_logout_route(
         try:
             logout_patient_session(
                 session,
+                clinic_id=runtime.settings.clinic_id,
                 session_token=session_token,
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -1155,4 +1196,5 @@ def register_logout_route(
             session.commit()
             raise HTTPException(status_code=401, detail=AUTHENTICATION_REQUIRED_DETAIL) from exc
         clear_portal_session_cookie(response, settings=settings)
+        clear_mfa_pending_cookie(response, settings=settings)
         return {"status": "logged_out"}

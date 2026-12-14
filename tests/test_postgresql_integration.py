@@ -1,14 +1,15 @@
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, timedelta
 from threading import Barrier, Event, Lock
 from uuid import uuid4
 
 import pytest
+from alembic import command
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, inspect, select, text
+from sqlalchemy import create_engine, event, func, inspect, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -58,6 +59,7 @@ from carlos_patient_portal.invites import (
     PendingInviteExistsError,
     activate_prepared_invite,
     create_invite,
+    get_invite,
     prepare_create_invite,
     prepare_resend_invite,
 )
@@ -71,6 +73,7 @@ from carlos_patient_portal.models import (
     OUTBOX_STATUS_DELIVERED,
     OUTBOX_STATUS_PENDING,
     PatientPortalAccount,
+    PatientPortalAuditEvent,
     PatientPortalBookingChoice,
     PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
@@ -79,6 +82,7 @@ from carlos_patient_portal.models import (
     PatientPortalInvite,
     PatientPortalOutboundDelivery,
     PatientPortalSession,
+    PatientPortalSignupCardAttempt,
     PatientPortalSignupRequest,
     PatientPortalStaffAssertionUse,
     utc_now,
@@ -92,13 +96,24 @@ from carlos_patient_portal.self_signup import (
     hash_signup_health_card,
     submit_signup_request,
 )
+from carlos_patient_portal.signup_claims import (
+    SignupResultConflictError,
+    claim_signup_requests,
+    record_signup_result,
+)
 from carlos_patient_portal.staff_identity import (
     CarlosServiceAuthenticationError,
     StaffPrincipal,
     consume_staff_assertion,
 )
 from carlos_patient_portal.token_keys import PortalTokenKeys
-from tests.support import TEST_STAFF_ASSERTION_PUBLIC_KEY, carlos_staff_headers
+from tests.support import (
+    TEST_STAFF_ASSERTION_PUBLIC_KEY,
+    RecordingPortalEmailSender,
+    alembic_config_for_tests,
+    carlos_staff_headers,
+    sent_reset_token,
+)
 
 POSTGRES_URL = os.getenv("PORTAL_TEST_POSTGRES_URL")
 INTERNAL_TOKEN = "i" * 32
@@ -173,38 +188,32 @@ def test_postgresql_runtime_role_cannot_rewrite_or_delete_audit_events() -> None
                 )
             )
             quoted_database = engine.dialect.identifier_preparer.quote(database_name)
-            connection.execute(
-                text(f"REVOKE TEMPORARY ON DATABASE {quoted_database} FROM PUBLIC")
-            )
+            connection.execute(text(f"REVOKE TEMPORARY ON DATABASE {quoted_database} FROM PUBLIC"))
             connection.execute(text("REVOKE ALL ON SCHEMA public FROM PUBLIC"))
             connection.execute(text(f'DROP ROLE IF EXISTS "{incoming_role}"'))
             connection.execute(text(f'DROP ROLE IF EXISTS "{runtime_role}"'))
             connection.execute(text(f'DROP ROLE IF EXISTS "{owner_role}"'))
             connection.execute(text(f'CREATE ROLE "{owner_role}" NOLOGIN'))
             connection.execute(
-                text(f'CREATE ROLE "{runtime_role}" LOGIN PASSWORD \'{runtime_password}\'')
+                text(f"CREATE ROLE \"{runtime_role}\" LOGIN PASSWORD '{runtime_password}'")
             )
             connection.execute(
                 text(f'GRANT CONNECT ON DATABASE {quoted_database} TO "{runtime_role}"')
             )
             connection.execute(text(f'GRANT USAGE ON SCHEMA public TO "{runtime_role}"'))
+            connection.execute(text(f'GRANT SELECT ON public.alembic_version TO "{runtime_role}"'))
             connection.execute(
-                text(f'GRANT SELECT ON public.alembic_version TO "{runtime_role}"')
+                text(f'ALTER TABLE public.patient_portal_audit_events OWNER TO "{owner_role}"')
             )
             connection.execute(
                 text(
-                    f'ALTER TABLE public.patient_portal_audit_events OWNER TO "{owner_role}"'
-                )
-            )
-            connection.execute(
-                text(
-                    f'GRANT SELECT, INSERT ON public.patient_portal_audit_events '
+                    f"GRANT SELECT, INSERT ON public.patient_portal_audit_events "
                     f'TO "{runtime_role}"'
                 )
             )
             connection.execute(
                 text(
-                    f'GRANT USAGE, SELECT ON SEQUENCE patient_portal_audit_events_id_seq '
+                    f"GRANT USAGE, SELECT ON SEQUENCE patient_portal_audit_events_id_seq "
                     f'TO "{runtime_role}"'
                 )
             )
@@ -278,10 +287,7 @@ def test_postgresql_runtime_role_cannot_rewrite_or_delete_audit_events() -> None
             quoted_owner = engine.dialect.identifier_preparer.quote(original_owner)
             with engine.begin() as connection:
                 connection.execute(
-                    text(
-                        "ALTER TABLE public.patient_portal_audit_events "
-                        f"OWNER TO {quoted_owner}"
-                    )
+                    text(f"ALTER TABLE public.patient_portal_audit_events OWNER TO {quoted_owner}")
                 )
                 connection.execute(text(f'DROP ROLE IF EXISTS "{incoming_role}"'))
                 connection.execute(text(f'DROP OWNED BY "{runtime_role}"'))
@@ -477,7 +483,8 @@ def test_postgresql_password_reset_and_contact_update_serialize_without_deadlock
         demographic_no=5234,
     )
     settings = postgres_settings()
-    app = create_app(settings)
+    sender = RecordingPortalEmailSender()
+    app = create_app(settings, email_sender=sender)
     client = TestClient(app)
     reset_request = client.post(
         "/auth/password-reset/request",
@@ -487,7 +494,7 @@ def test_postgresql_password_reset_and_contact_update_serialize_without_deadlock
         },
     )
     assert reset_request.status_code == 202
-    reset_token = reset_request.json()["development_reset_token"]
+    reset_token = sent_reset_token(sender)
     assert reset_token
 
     engine = create_portal_engine(POSTGRES_URL)
@@ -1202,8 +1209,10 @@ def test_postgresql_outbox_claim_is_exclusive_under_concurrent_workers() -> None
             )
 
         with ThreadPoolExecutor(max_workers=2) as executor:
-            results = [future.result(timeout=30) for future in
-                       [executor.submit(claim_one), executor.submit(claim_one)]]
+            results = [
+                future.result(timeout=30)
+                for future in [executor.submit(claim_one), executor.submit(claim_one)]
+            ]
 
         claimed = [result for result in results if result is not None]
         assert len(claimed) == 1, "both workers claimed the same row"
@@ -1264,7 +1273,9 @@ def test_postgresql_first_preparation_racing_legacy_create_cannot_strand_deliver
                 }
                 if prepared:
                     invite, _ = prepare_create_invite(
-                        session, 1234, "Preparing Staff",
+                        session,
+                        1234,
+                        "Preparing Staff",
                         delivery_operation_id="concurrent-first-delivery",
                         encryption_secret="e" * 32,
                         encryption_key_id="test-key",
@@ -1318,7 +1329,9 @@ def expired_postgres_invite():
     try:
         with Session(engine) as session, session.begin():
             original, _ = create_invite(
-                session, 1234, "Preparing Staff",
+                session,
+                1234,
+                "Preparing Staff",
                 clinic_id="postgres-clinic",
                 identity_proof=IdentityProof(
                     email="cleanup.race@example.com",
@@ -1335,9 +1348,33 @@ def expired_postgres_invite():
         engine.dispose()
 
 
+def test_scoped_invite_lookup_locks_only_the_owning_clinics_row(expired_postgres_invite) -> None:
+    engine, invite_id, _ = expired_postgres_invite
+    available = (
+        select(PatientPortalInvite.id)
+        .where(PatientPortalInvite.id == invite_id)
+        .with_for_update(skip_locked=True)
+    )
+    with Session(engine) as lookup, lookup.begin():
+        with pytest.raises(InviteNotFoundError):
+            get_invite(lookup, invite_id, clinic_id="other-clinic", lock=True)
+        # The owner can still acquire the row lock while the refused lookup is open.
+        with Session(engine) as observer:
+            assert observer.scalar(available) == invite_id
+
+        assert get_invite(lookup, invite_id, clinic_id="postgres-clinic", lock=True).id == invite_id
+        with Session(engine) as observer:
+            assert observer.scalar(available) is None
+
+    with Session(engine) as observer:
+        assert observer.scalar(available) == invite_id
+
+
 def prepare_cleanup_race_resend(session, original_id):
     return prepare_resend_invite(
-        session, original_id, "Preparing Staff",
+        session,
+        original_id,
+        "Preparing Staff",
         clinic_id="postgres-clinic",
         delivery_operation_id="cleanup-race-resend",
         encryption_secret="e" * 32,
@@ -1380,10 +1417,7 @@ def test_postgresql_cleanup_locks_original_before_a_new_preparation(
             assert allow_delete.wait(timeout=10)
 
     def observe_preparation(connection, cursor, statement, parameters, context, executemany):
-        if (
-            connection.info.get("invite_review_worker") == "prepare"
-            and "FOR UPDATE" in statement
-        ):
+        if connection.info.get("invite_review_worker") == "prepare" and "FOR UPDATE" in statement:
             preparation_started.set()
 
     def clean_from_worker():
@@ -1439,7 +1473,9 @@ def test_postgresql_same_operation_first_preparations_racing_return_one_token() 
         with Session(engine) as session, session.begin():
             session.execute(text("SET LOCAL statement_timeout = '15s'"))
             invite, invite_token = prepare_create_invite(
-                session, 1234, "Preparing Staff",
+                session,
+                1234,
+                "Preparing Staff",
                 clinic_id="postgres-clinic",
                 actor_id="preparing-provider",
                 delivery_operation_id="in-flight-first-retry",
@@ -1491,7 +1527,9 @@ def test_postgresql_same_operation_resend_preparations_racing_return_one_token()
             session.connection().info["invite_retry_worker"] = worker
             session.execute(text("SET LOCAL statement_timeout = '15s'"))
             invite, invite_token = prepare_resend_invite(
-                session, original_id, "Preparing Staff",
+                session,
+                original_id,
+                "Preparing Staff",
                 clinic_id="postgres-clinic",
                 actor_id="preparing-provider",
                 delivery_operation_id="in-flight-resend-retry",
@@ -1504,7 +1542,9 @@ def test_postgresql_same_operation_resend_preparations_racing_return_one_token()
     try:
         with Session(engine) as session, session.begin():
             original, _ = create_invite(
-                session, 1234, "Preparing Staff",
+                session,
+                1234,
+                "Preparing Staff",
                 clinic_id="postgres-clinic",
                 actor_id="preparing-provider",
                 identity_proof=IdentityProof(
@@ -1833,6 +1873,109 @@ def test_postgresql_simultaneous_identical_results_record_once_and_notify_once()
         engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "order", ["disable_before_pick", "disable_before_decline", "pick_before_disable"]
+)
+def test_postgresql_booking_decision_and_account_disable_serialize(order) -> None:
+    """Observe the actual prompt lock wait and verify the final offer in both lock orders."""
+    from tests.test_mycarlos_mailbox_postgresql import observe_block
+
+    assert POSTGRES_URL is not None
+    clean_postgresql_database()
+    account_id = insert_postgres_account(username="booking.decision", demographic_no=1234)
+    engine = create_portal_engine(POSTGRES_URL)
+    worker_pid: Future[int] = Future()
+    patient_first = order == "pick_before_disable"
+
+    def disable(session):
+        set_patient_account_access(
+            session, account_id, "Synthetic Staff", enabled=False, clinic_id="postgres-clinic"
+        )
+        cancel_pending_choices_for_account(
+            session, account_id, actor="Synthetic Staff", actor_id=None
+        )
+
+    def waiting_writer():
+        with Session(engine) as session, session.begin():
+            session.execute(text("SET LOCAL statement_timeout = '15s'"))
+            worker_pid.set_result(session.scalar(text("SELECT pg_backend_pid()")))
+            if patient_first:
+                disable(session)
+                return
+            # The disable has not committed, so this is the active account the patient
+            # authenticated with. The decision must read current status after its lock wait.
+            account = session.get(PatientPortalAccount, account_id)
+            assert account.status == ACCOUNT_STATUS_ACTIVE
+            with pytest.raises(booking_choices.BookingAccountInactiveError):
+                if order == "disable_before_decline":
+                    decline_offered_slots(session, prompt_id, account=account)
+                else:
+                    choose_offered_slot(session, prompt_id, slot_ids[0], account=account)
+
+    try:
+        prompt_id, slot_ids = create_postgres_offer(engine, operation_id="decision-disable")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with Session(engine) as holder, holder.begin():
+                holder.execute(text("SET LOCAL statement_timeout = '15s'"))
+                holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+                if patient_first:
+                    # Hold the same prompt row as the patient decision. Staff must have
+                    # reached this prompt holding the account before the patient continues.
+                    holder.scalar(
+                        select(PatientPortalBookingPrompt.id)
+                        .where(PatientPortalBookingPrompt.id == prompt_id)
+                        .with_for_update()
+                    )
+                else:
+                    disable(holder)
+                worker = pool.submit(waiting_writer)
+                observe_block(engine, holder_pid, worker_pid.result(timeout=5), worker)
+                if patient_first:
+                    account = holder.get(PatientPortalAccount, account_id)
+                    choose_offered_slot(holder, prompt_id, slot_ids[0], account=account)
+            worker.result(timeout=15)
+
+        with Session(engine) as session:
+            assert session.get(PatientPortalAccount, account_id).status == "disabled"
+            prompt = session.get(PatientPortalBookingPrompt, prompt_id)
+            assert (
+                list(
+                    session.scalars(
+                        select(PatientPortalBookingOfferedSlot.id)
+                        .where(PatientPortalBookingOfferedSlot.prompt_id == prompt_id)
+                        .order_by(PatientPortalBookingOfferedSlot.position)
+                    )
+                )
+                == slot_ids
+            )
+            choices = list(
+                session.scalars(
+                    select(PatientPortalBookingChoice).where(
+                        PatientPortalBookingChoice.prompt_id == prompt_id
+                    )
+                )
+            )
+            if patient_first:
+                assert prompt.status == "read"
+                (choice,) = choices
+                assert choice.state == "withdrawn"
+                assert all(
+                    value is None
+                    for value in (
+                        choice.slot_id,
+                        choice.starts_at,
+                        choice.duration_minutes,
+                        choice.visit_mode,
+                        choice.location_code,
+                    )
+                )
+            else:
+                assert prompt.status == "sent"
+                assert not choices
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize("action", ["choose_expired_prompt", "choose_started_slot", "decline"])
 def test_postgresql_choice_rechecks_time_after_waiting_for_prompt_lock(monkeypatch, action) -> None:
     assert POSTGRES_URL is not None
@@ -1854,7 +1997,8 @@ def test_postgresql_choice_rechecks_time_after_waiting_for_prompt_lock(monkeypat
             session.execute(text("SET LOCAL statement_timeout = '10s'"))
             account = session.get(PatientPortalAccount, account_id)
             expected = (
-                BookingSlotUnavailableError if action == "choose_started_slot"
+                BookingSlotUnavailableError
+                if action == "choose_started_slot"
                 else BookingPromptNotFoundError
             )
             with pytest.raises(expected):
@@ -1871,15 +2015,17 @@ def test_postgresql_choice_rechecks_time_after_waiting_for_prompt_lock(monkeypat
                     now + timedelta(seconds=1)
                 )
             else:
-                session.get(PatientPortalBookingPrompt, prompt_id).expires_at = (
-                    now + timedelta(seconds=1)
+                session.get(PatientPortalBookingPrompt, prompt_id).expires_at = now + timedelta(
+                    seconds=1
                 )
         event.listen(engine, "before_cursor_execute", observe_lock)
         with ThreadPoolExecutor(max_workers=1) as executor:
             with Session(engine) as holding, holding.begin():
-                holding.scalar(select(PatientPortalBookingPrompt).where(
-                    PatientPortalBookingPrompt.id == prompt_id
-                ).with_for_update())
+                holding.scalar(
+                    select(PatientPortalBookingPrompt)
+                    .where(PatientPortalBookingPrompt.id == prompt_id)
+                    .with_for_update()
+                )
                 worker = executor.submit(submit_choice)
                 assert lock_attempted.wait(timeout=5)
                 clock[0] = now + timedelta(seconds=2)
@@ -1917,8 +2063,14 @@ def test_postgresql_cleanup_skips_prompt_while_result_holds_parent_lock(state) -
             session.connection().info["booking_cleanup_worker"] = "result"
             session.execute(text("SET LOCAL statement_timeout = '10s'"))
             return record_choice_result(
-                session, prompt_id, clinic_id="postgres-clinic", choice_id=choice_id,
-                result="booked", actor="Sync", actor_id="sync", notice=POSTGRES_BOOKING_NOTICE,
+                session,
+                prompt_id,
+                clinic_id="postgres-clinic",
+                choice_id=choice_id,
+                result="booked",
+                actor="Sync",
+                actor_id="sync",
+                notice=POSTGRES_BOOKING_NOTICE,
             ).recorded
 
     try:
@@ -1928,8 +2080,14 @@ def test_postgresql_cleanup_skips_prompt_while_result_holds_parent_lock(state) -
             choice_id = choose_offered_slot(session, prompt_id, slot_ids[0], account=account).id
             if state == "booked":
                 record_choice_result(
-                    session, prompt_id, clinic_id="postgres-clinic", choice_id=choice_id,
-                    result="booked", actor="Sync", actor_id="sync", notice=POSTGRES_BOOKING_NOTICE,
+                    session,
+                    prompt_id,
+                    clinic_id="postgres-clinic",
+                    choice_id=choice_id,
+                    result="booked",
+                    actor="Sync",
+                    actor_id="sync",
+                    notice=POSTGRES_BOOKING_NOTICE,
                 )
                 session.get(PatientPortalBookingChoice, choice_id).starts_at = (
                     utc_now() - timedelta(days=2)
@@ -2053,8 +2211,29 @@ def test_postgresql_self_signup_limits_hold_across_workers() -> None:
         assert one_client == ["rate_limited"] * 3 + ["stored"] * 5
         assert stored == 8
         assert backlog == ["queue_full"] * 2 + ["stored"] * 10
+        one_card_hash = hash_signup_health_card(audit_secret, "9876543210")
         with Session(engine) as session:
             assert session.scalar(select(func.count(PatientPortalSignupRequest.id))) == 18
+            # The per-card counter took exactly the three stored requests of the raced card, and
+            # one row per stored request in all.
+            assert (
+                session.scalar(
+                    select(func.count(PatientPortalSignupCardAttempt.id)).where(
+                        PatientPortalSignupCardAttempt.health_card_hash == one_card_hash
+                    )
+                )
+                == 3
+            )
+            assert session.scalar(select(func.count(PatientPortalSignupCardAttempt.id))) == 18
+            # No audit row carries a card's hash.
+            assert (
+                session.scalar(
+                    select(func.count(PatientPortalAuditEvent.id)).where(
+                        PatientPortalAuditEvent.resource_id == one_card_hash
+                    )
+                )
+                == 0
+            )
     finally:
         engine.dispose()
 
@@ -2099,3 +2278,235 @@ def test_postgresql_self_signup_page_answers_alike_when_workers_race_one_card() 
     with Session(app.state.database_engine) as session:
         assert session.scalar(select(func.count(PatientPortalSignupRequest.id))) == 3
     app.state.database_engine.dispose()
+
+
+def test_postgresql_signup_claims_never_hand_one_request_to_two_pollers() -> None:
+    """Pollers claiming at the same moment lease disjoint requests (carlos-portal#16)."""
+    assert POSTGRES_URL is not None
+    clean_postgresql_database()
+    engine = create_portal_engine(POSTGRES_URL)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    audit_secret = "a" * 32
+    keys = {"primary": "o" * 32}
+    request_count = 12
+    try:
+        with session_factory.begin() as session:
+            for index in range(request_count):
+                card = f"73000000{index:02d}"
+                outcome = submit_signup_request(
+                    session,
+                    details=SignupRequestDetails(
+                        health_card_number=card,
+                        date_of_birth=date(1975, 3, 14),
+                        email="fake.patient@example.test",
+                    ),
+                    clinic_id="postgres-clinic",
+                    client_reference_hash=hash_signup_client(audit_secret, f"192.0.2.{index}"),
+                    health_card_hash=hash_signup_health_card(audit_secret, card),
+                    encryption_secret=keys["primary"],
+                    encryption_key_id="primary",
+                    policy=_postgres_signup_policy(),
+                )
+                assert outcome == "stored"
+        barrier = Barrier(6)
+
+        def poller(_index: int) -> list[int]:
+            barrier.wait(timeout=10)
+            with session_factory.begin() as session:
+                claim = claim_signup_requests(
+                    session,
+                    clinic_id="postgres-clinic",
+                    limit=3,
+                    lease_seconds=300,
+                    encryption_keys=keys,
+                    actor="Patient self sign-up",
+                    actor_id="job:signup-poll",
+                    assertion_key_id=None,
+                    assertion_id=None,
+                )
+                return [claimed.request_id for claimed in claim.requests]
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            batches = list(executor.map(poller, range(6)))
+
+        handed_out = [request_id for batch in batches for request_id in batch]
+        assert len(handed_out) == len(set(handed_out)), "a request went to two pollers"
+        # SKIP LOCKED may leave a poller with fewer than three, never with more.
+        assert handed_out
+        assert all(len(batch) <= 3 for batch in batches)
+        with Session(engine) as session:
+            leased = session.scalar(
+                select(func.count(PatientPortalSignupRequest.id)).where(
+                    PatientPortalSignupRequest.lease_token_hash.is_not(None)
+                )
+            )
+        assert leased == len(handed_out)
+    finally:
+        engine.dispose()
+
+
+def test_postgresql_signup_results_race_to_one_outcome() -> None:
+    """The same result twice records once; two different results leave one and a conflict."""
+    assert POSTGRES_URL is not None
+    clean_postgresql_database()
+    engine = create_portal_engine(POSTGRES_URL)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    audit_secret = "a" * 32
+    keys = {"primary": "o" * 32}
+    tokens: dict[int, str] = {}
+    try:
+        with session_factory.begin() as session:
+            for index in range(2):
+                card = f"74000000{index:02d}"
+                submit_signup_request(
+                    session,
+                    details=SignupRequestDetails(
+                        health_card_number=card,
+                        date_of_birth=date(1975, 3, 14),
+                        email="fake.patient@example.test",
+                    ),
+                    clinic_id="postgres-clinic",
+                    client_reference_hash=hash_signup_client(audit_secret, f"192.0.2.{index}"),
+                    health_card_hash=hash_signup_health_card(audit_secret, card),
+                    encryption_secret=keys["primary"],
+                    encryption_key_id="primary",
+                    policy=_postgres_signup_policy(),
+                )
+        with session_factory.begin() as session:
+            for claimed in claim_signup_requests(
+                session,
+                clinic_id="postgres-clinic",
+                limit=2,
+                lease_seconds=300,
+                encryption_keys=keys,
+                actor="Patient self sign-up",
+                actor_id="job:signup-poll",
+                assertion_key_id=None,
+                assertion_id=None,
+            ).requests:
+                tokens[claimed.request_id] = claimed.lease_token
+        assert len(tokens) == 2
+        barrier = Barrier(2)
+
+        def report(request_id: int, result: str) -> object:
+            barrier.wait(timeout=10)
+            try:
+                with session_factory.begin() as session:
+                    return record_signup_result(
+                        session,
+                        request_id,
+                        clinic_id="postgres-clinic",
+                        lease_token=tokens[request_id],
+                        result=result,
+                        invite_id=None,
+                        identity_proof_secret="i" * 32,
+                        encryption_keys=keys,
+                        actor="Patient self sign-up",
+                        actor_id="job:signup-poll",
+                        assertion_key_id=None,
+                        assertion_id=None,
+                    ).recorded
+            except SignupResultConflictError:
+                return "conflict"
+
+        first_id, second_id = sorted(tokens)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            same = sorted(map(str, executor.map(lambda _: report(first_id, "no_match"), range(2))))
+        barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            different = sorted(
+                map(
+                    str,
+                    executor.map(
+                        lambda result: report(second_id, result), ["no_match", "ineligible"]
+                    ),
+                )
+            )
+
+        assert same == ["False", "True"]
+        assert different == ["True", "conflict"]
+        with Session(engine) as session:
+            rows = session.scalars(
+                select(PatientPortalSignupRequest).order_by(PatientPortalSignupRequest.id)
+            ).all()
+            assert all(row.result is not None and row.encrypted_payload is None for row in rows)
+    finally:
+        engine.dispose()
+
+
+def test_postgresql_signup_claim_migration_alters_in_place_and_keeps_the_grants() -> None:
+    """0025 must alter the signup table where it is, not copy, drop and rename it.
+
+    A copy and rename (what Alembic's batch mode does on SQLite) would drop the table with its
+    GRANTs, and the application role would lose its access on upgrade. The table keeps its oid, the
+    role keeps its privileges both ways, and the CHECKs are there after the upgrade and gone after
+    the downgrade.
+    """
+    assert POSTGRES_URL is not None
+    schema = "sc25_" + uuid4().hex
+    role = "portal_test_sc25_" + uuid4().hex[:10]
+    bootstrap = create_engine(POSTGRES_URL)
+    with bootstrap.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        connection.execute(text(f'CREATE ROLE "{role}" NOLOGIN'))
+    engine = create_engine(
+        POSTGRES_URL, connect_args={"options": f"-csearch_path={schema},pg_catalog"}
+    )
+    table = "patient_portal_signup_requests"
+    new_checks = {
+        "ck_pp_signup_requests_lease_token_hash_length",
+        "ck_pp_signup_requests_lease_complete",
+        "ck_pp_signup_requests_result_values",
+        "ck_pp_signup_requests_result_shape",
+    }
+
+    def table_state(connection) -> tuple[int, set[str], dict[str, bool]]:
+        oid = connection.scalar(text(f"select '{schema}.{table}'::regclass::oid"))
+        checks = set(
+            connection.scalars(
+                text("select conname from pg_constraint where conrelid = :oid and contype = 'c'"),
+                {"oid": oid},
+            )
+        )
+        privileges = {
+            privilege: bool(
+                connection.scalar(
+                    text("select has_table_privilege(:role, :table, :privilege)"),
+                    {"role": role, "table": f"{schema}.{table}", "privilege": privilege},
+                )
+            )
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE")
+        }
+        return int(oid), checks, privileges
+
+    try:
+        with engine.begin() as connection:
+            config = alembic_config_for_tests()
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0024_avail_device_removed")
+            connection.execute(text(f'GRANT USAGE ON SCHEMA "{schema}" TO "{role}"'))
+            connection.execute(
+                text(f'GRANT SELECT, INSERT, UPDATE, DELETE ON "{schema}"."{table}" TO "{role}"')
+            )
+            oid_before, checks_before, privileges_before = table_state(connection)
+            assert all(privileges_before.values())
+            assert not new_checks & checks_before
+
+            command.upgrade(config, "0025_signup_claim")
+            oid_up, checks_up, privileges_up = table_state(connection)
+            assert oid_up == oid_before, "the table was recreated, not altered in place"
+            assert privileges_up == privileges_before
+            assert new_checks <= checks_up
+
+            command.downgrade(config, "0024_avail_device_removed")
+            oid_down, checks_down, privileges_down = table_state(connection)
+            assert oid_down == oid_before, "the downgrade recreated the table"
+            assert privileges_down == privileges_before
+            assert not new_checks & checks_down
+    finally:
+        engine.dispose()
+        with bootstrap.begin() as connection:
+            # Schemas are kept for review, as the other PostgreSQL migration tests keep theirs.
+            connection.execute(text(f'DROP OWNED BY "{role}"'))
+            connection.execute(text(f'DROP ROLE IF EXISTS "{role}"'))
+        bootstrap.dispose()

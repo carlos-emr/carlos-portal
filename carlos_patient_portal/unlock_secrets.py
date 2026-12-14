@@ -12,6 +12,20 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Escrow of the passphrases that open CARLOS's encrypted emails and PDFs.
+
+CARLOS creates a passphrase here, sends the encrypted correspondence, and then publishes the
+passphrase, which makes it visible to the patient in the portal. Only a published passphrase
+reaches a patient surface. A pending one may be read back only by CARLOS's own retry inside the
+create-then-publish window. Passphrases are generated from the packaged word list and stored with
+AES-256-GCM, under a key derived with HKDF-SHA256 from the configured unlock-secret encryption
+secret. The clinic, patient, secret type and key id are bound in as associated data, so a
+ciphertext cannot be moved to another patient. A keyring allows rotation
+(`reencrypt_unlock_secrets`, run by `maintenance`). Every create, read and revoke is audited, and
+reads are scoped to the clinic and patient. Staff lists and provider filters are bounded, and
+never show the passphrase.
+"""
+
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -759,6 +773,53 @@ def list_unlock_secrets(
         .offset(normalized_offset)
     )
     return list(session.scalars(statement))
+
+
+def page_unlock_secrets(
+    session: Session,
+    *,
+    clinic_id: str,
+    account_id: int,
+    demographic_no: int,
+    secret_type: str,
+    search: str | None,
+    provider: str | None,
+    created_from: datetime | None,
+    created_before: datetime | None,
+    limit: int,
+    requested_offset: int,
+) -> tuple[int, list[PatientPortalUnlockSecret]]:
+    """Return the active count and rows, clamping the requested page in the same statement."""
+    page_size = normalize_list_limit(limit)
+    filtered = _filtered_unlock_secret_statement(
+        clinic_id=clinic_id,
+        account_id=account_id,
+        demographic_no=demographic_no,
+        secret_type=secret_type,
+        search=search,
+        provider=provider,
+        created_from=created_from,
+        created_before=created_before,
+    )
+    totals = filtered.with_only_columns(
+        func.count(PatientPortalUnlockSecret.id).label("record_count"),
+        maintain_column_froms=True,
+    ).cte("unlock_secret_totals")
+    count = totals.c.record_count
+    offset = select(
+        case(
+            (count == 0, 0),
+            (count <= requested_offset, (count - 1) // page_size * page_size),
+            else_=requested_offset,
+        )
+    ).scalar_subquery()
+    rows = session.execute(
+        filtered.add_columns(select(count).scalar_subquery())
+        .order_by(PatientPortalUnlockSecret.created_at.desc(), PatientPortalUnlockSecret.id.desc())
+        .limit(page_size)
+        .offset(offset)
+    ).all()
+    return (rows[0][1], [record for record, _ in rows]) if rows else (0, [])
 
 
 def list_unlock_secret_provider_identities(

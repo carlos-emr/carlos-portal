@@ -91,6 +91,27 @@ TEXT: dict[str, str] = {
     "booking_prompt_suggested_by_clinic": "Sua clínica sugeriu esta consulta.",
     "booking_prompt_title_annual_exam": "Agende seu exame anual",
     "booking_prompt_title_follow_up": "Agende uma consulta de retorno",
+    "payment_request_amount": "Valor a pagar",
+    "payment_request_contact": "Entre em contato com {clinic_name} para combinar o pagamento.",
+    "payment_request_due": "Vencimento em {due}",
+    "payment_request_how_to_pay": "Como pagar",
+    "payment_request_includes_tax": "Inclui {tax} de impostos",
+    "payment_request_no_online": (
+        "Você não pode pagar neste site. A clínica marca esta solicitação como paga quando "
+        "registra o seu pagamento."
+    ),
+    "payment_request_status_open": "Pagamento solicitado",
+    "payment_request_status_paid": "Pagamento recebido. Obrigado.",
+    "payment_request_form_or_note_title": (
+        "Um pagamento é solicitado por um formulário ou atestado"
+    ),
+    "payment_request_missed_appointment_title": (
+        "Um pagamento é solicitado por uma consulta perdida"
+    ),
+    "payment_request_other_title": "Sua clínica solicita um pagamento",
+    "payment_request_uninsured_service_title": (
+        "Um pagamento é solicitado por um serviço não coberto"
+    ),
     "booking_prompt_title_lab_review": (
         "Agende uma consulta para revisar seus resultados de exames laboratoriais"
     ),
@@ -192,7 +213,11 @@ TEXT: dict[str, str] = {
         "correspondentes do prontuário no CARLOS."
     ),
     "contact_change_success_heading": "Dados de contato atualizados",
+    "contact_email": "E-mail",
+    "contact_hours": "Horário",
+    "contact_phone": "Telefone",
     "contact_the_clinic": "Entrar em contato com a clínica",
+    "contact_website": "Site",
     "copy": "Copiar",
     "copy_failed": "Selecione e copie manualmente",
     "copied": "Copiado",
@@ -233,15 +258,17 @@ TEXT: dict[str, str] = {
     "date_of_birth_month_choose": "Escolha um mês",
     "date_of_birth_year": "Ano",
     "date_to": "Data final",
-    "development_mfa_code": (
-        "Código de acesso de desenvolvimento (o mesmo código enviado por e-mail, para agilizar "
-        "os testes; será removido depois):"
-    ),
-    "development_reset_link": (
-        "Link de redefinição de senha de desenvolvimento (também enviado por e-mail quando o "
-        "e-mail está configurado):"
-    ),
     "documents": "Documentos",
+    "documents_link_mycarlos": (
+        "Vincule o myCarlos para receber seus documentos no seu dispositivo."
+    ),
+    "documents_nothing_waiting": "Nada está esperando.",
+    "documents_waiting_one": (
+        "{count} documento está esperando por você. Abra o myCarlos para recebê-lo."
+    ),
+    "documents_waiting_other": (
+        "{count} documentos estão esperando por você. Abra o myCarlos para recebê-los."
+    ),
     "email": "E-mail",
     "email_codes_rate": "Os códigos por e-mail podem ser reenviados uma vez por minuto.",
     "email_password": "Senha do documento",
@@ -261,6 +288,7 @@ TEXT: dict[str, str] = {
     "incorrect_username_or_password": "Nome de usuário ou senha incorretos",
     "invite_code": "Código do convite",
     "language_aria_label": "Idioma",
+    "skip_to_content": "Ir para o conteúdo principal",
     "logo_alt": "CARLOS",
     "logout": "Sair",
     "message_back": "Voltar para as mensagens",
@@ -286,6 +314,10 @@ TEXT: dict[str, str] = {
     ),
     "mfa_new_code_sent_email": "Um novo código foi enviado por e-mail.",
     "mfa_new_code_sent_sms": "Um novo código foi enviado por SMS.",
+    "mfa_resumed_notice": (
+        "O código de acesso enviado às {time} UTC ainda é válido. Digite-o abaixo. "
+        "Nenhum novo código foi enviado."
+    ),
     "mfa_rate_limited_one": "Um código foi enviado há pouco. Tente novamente em {seconds} segundo.",
     "mfa_rate_limited_other": (
         "Um código foi enviado há pouco. Tente novamente em {seconds} segundos."
@@ -299,14 +331,24 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Verificar",
     "mfa_verification_failed": "Não foi possível concluir a verificação em duas etapas.",
     "modal_close": "OK",
+    "idle_warning_title": "Sua sessão está prestes a terminar",
+    "idle_warning_body": (
+        "Para a sua privacidade, você será desconectado em {seconds} segundos, "
+        "a menos que continue conectado."
+    ),
+    "idle_stay_signed_in": "Continuar conectado",
+    "signed_out_idle_notice": "Você foi desconectado porque a página ficou inativa.",
     "module_navigation": "Módulos do portal",
     "mfa_method": "Método",
     "new_password": "Nova senha",
     "new_password_confirmation": "Confirmar nova senha",
     "next": "Próxima",
-    "no_email_passwords": "Nenhuma senha de documento",
+    "no_email_passwords": (
+        "Nenhuma senha de documento por enquanto. As senhas dos documentos criptografados que "
+        "sua clínica envia fora do myCarlos (por exemplo, um PDF por e-mail) aparecem aqui "
+        "quando a clínica as fornece."
+    ),
     "no_matching_email_passwords": "Nenhuma senha de documento correspondente",
-    "open_reset_page": "Abrir página de redefinição",
     "password_label": "Senha",
     "password_hidden": "Oculta",
     "password_for": "Senha de {subject}",
@@ -333,6 +375,22 @@ TEXT: dict[str, str] = {
     "password_reset_success": "Sua senha foi redefinida. Entre com a nova senha.",
     "password_reset_success_heading": "Senha redefinida",
     "password_reset_update": "Atualizar senha",
+    "preferences": "Preferências",
+    "preferences_appearance": "Aparência",
+    "preferences_appearance_legend": "Esquema de cores",
+    "appearance_system": "Sistema",
+    "appearance_light": "Claro",
+    "appearance_dark": "Escuro",
+    "appearance_high_contrast": "Alto contraste",
+    "appearance_high_contrast_help": (
+        "Texto e bordas mais fortes e um contorno de foco mais espesso."
+    ),
+    "preferences_save": "Salvar preferências",
+    "preferences_saved": "Preferências salvas.",
+    "preferences_save_failed": (
+        "Não foi possível salvar a sua escolha, então a página voltou à anterior."
+    ),
+    "preferences_language": "Idioma",
     "password_updated": "Senha atualizada",
     "patient_dashboard": "Painel do paciente",
     "phone": "Telefone",
@@ -340,6 +398,10 @@ TEXT: dict[str, str] = {
     "phone_confirmation_code": "Código de confirmação do telefone",
     "confirm_phone": "Confirmar número de telefone",
     "resend_phone_confirmation": "Enviar outro código",
+    "phone_confirmation_sent_to": "Um código de confirmação foi enviado por SMS para {number}.",
+    "phone_confirmation_expired": (
+        "O código de confirmação enviado para {number} expirou. Envie outro código."
+    ),
     "previous": "Anterior",
     "provider": "Profissional",
     "provider_options_truncated": (
@@ -448,8 +510,7 @@ TEXT: dict[str, str] = {
     "outbound_booking_update_note": "A atualização só é exibida depois que você entrar.",
     "outbound_email_confirm_subject": "Confirme seu novo e-mail do {service_name}",
     "outbound_email_confirm_intro": (
-        "Este endereço foi informado como o novo e-mail de contato de uma conta do "
-        "{service_name}."
+        "Este endereço foi informado como o novo e-mail de contato de uma conta do {service_name}."
     ),
     "outbound_email_confirm_link_lead": "Abra este link para confirmá-lo:",
     "outbound_email_confirm_expiry_one": (
@@ -537,8 +598,14 @@ MYCARLOS_TEXT: dict[str, str] = {
     "mycarlos_another": "Criar outro código",
     "mycarlos_linked": "Vinculado em",
     "mycarlos_last_seen": "Última atividade",
-    "mycarlos_empty": (
-        "Nenhum dispositivo vinculado. Escolha Vincular o myCarlos para adicionar um."
+    "mycarlos_devices_moved": (
+        "Gerencie seus dispositivos vinculados na página Vincular o myCarlos."
+    ),
+    "mycarlos_status_active": "Ativo",
+    "mycarlos_status_stale": "Não visto recentemente",
+    "mycarlos_devices_empty_title": "Nenhum dispositivo vinculado ainda",
+    "mycarlos_devices_empty_body": (
+        "Crie um código e digite-o no myCarlos para vincular seu dispositivo a esta conta."
     ),
     "mycarlos_remove_question": "Remover este dispositivo?",
     "mycarlos_remove_effect": (

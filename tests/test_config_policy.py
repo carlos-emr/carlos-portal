@@ -370,6 +370,90 @@ def test_settings_validation_errors_hide_rejected_database_credentials() -> None
     assert sentinel_password not in str(exc_info.value)
 
 
+@pytest.mark.parametrize("environment", ("production", "staging"))
+@pytest.mark.parametrize(
+    ("overrides", "named"),
+    (
+        ({"enable_dev_admin": True}, "PATIENT_PORTAL_ENABLE_DEV_ADMIN"),
+        (
+            {"enable_dev_admin": True, "dev_admin_token": DEV_ADMIN_TOKEN},
+            "PATIENT_PORTAL_ENABLE_DEV_ADMIN, PATIENT_PORTAL_DEV_ADMIN_TOKEN",
+        ),
+        ({"dev_admin_token": DEV_ADMIN_TOKEN}, "PATIENT_PORTAL_DEV_ADMIN_TOKEN"),
+    ),
+)
+def test_development_admin_settings_are_refused_outside_development(
+    environment: str, overrides: dict[str, object], named: str
+) -> None:
+    """A development switch in a real environment used to be inert; it now stops the start."""
+    factory = production_settings if environment == "production" else staging_settings
+
+    with pytest.raises(
+        ValidationError, match="development-only settings must not be set outside development"
+    ) as refused:
+        factory(**overrides)
+
+    assert named in str(refused.value)
+    # The value of a token is never part of the message.
+    assert DEV_ADMIN_TOKEN not in str(refused.value)
+
+
+@pytest.mark.parametrize("environment", ("production", "staging"))
+def test_an_explicit_false_dev_admin_switch_stays_valid_outside_development(
+    environment: str,
+) -> None:
+    factory = production_settings if environment == "production" else staging_settings
+
+    settings = factory(enable_dev_admin=False)
+
+    assert not settings.is_dev_admin_enabled
+    assert settings.dev_admin_token is None
+
+
+@pytest.mark.skipif(
+    "development_mail_outbox" not in Settings.model_fields,
+    reason="the development mail outbox setting arrives with the development-code removal (#140)",
+)
+def test_an_explicit_development_mail_outbox_is_refused_outside_development() -> None:
+    with pytest.raises(ValidationError, match="PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX"):
+        production_settings(development_mail_outbox=True)
+    # Left unset (its default is true) or switched off, it is harmless and valid.
+    assert production_settings().is_development is False
+    assert production_settings(development_mail_outbox=False).is_development is False
+
+
+def test_development_admin_settings_stay_available_in_development() -> None:
+    settings = development_settings(enable_dev_admin=True, dev_admin_token=DEV_ADMIN_TOKEN)
+
+    assert settings.is_dev_admin_enabled
+
+
+@pytest.mark.parametrize(
+    ("overrides", "named"),
+    (
+        ({"enable_dev_admin": True}, "PATIENT_PORTAL_ENABLE_DEV_ADMIN"),
+        ({"dev_admin_token": "d" * 32}, "PATIENT_PORTAL_DEV_ADMIN_TOKEN"),
+    ),
+)
+def test_outbox_settings_refuse_development_admin_settings(
+    overrides: dict[str, object], named: str
+) -> None:
+    with pytest.raises(ValidationError, match=named):
+        OutboxSettings(
+            environment="production",
+            clinic_id="clinic-a",
+            clinic_name="Clinic A",
+            public_base_url="https://portal.example.test",
+            database_url="postgresql+psycopg://portal_runtime@localhost/carlos_portal",
+            session_secret="s" * 32,
+            outbox_encryption_secret="o" * 32,
+            smtp_host="mail.internal",
+            smtp_from_address="portal@example.test",
+            smtp_starttls=True,
+            **overrides,
+        )
+
+
 def test_outbox_settings_need_no_web_only_secrets() -> None:
     settings = OutboxSettings(
         environment="production",
@@ -1074,7 +1158,7 @@ def test_an_unset_job_assertion_keyring_turns_every_job_off(value) -> None:
             {"nightly-export": {"export-1": BOOKING_SYNC_KEY}},
             "names an unknown job nightly-export; "
             "known jobs: booking-sync, delivery-sync, device-approval-sync, "
-            "key-publish, signup-poll",
+            "key-publish, payment-settlement, signup-poll",
         ),
         # Text that is not shaped like a job name is not echoed back.
         ({"Booking Sync!": {"k-1": BOOKING_SYNC_KEY}}, r"names an unknown job; known jobs"),

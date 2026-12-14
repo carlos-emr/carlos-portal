@@ -1,7 +1,10 @@
+import re
 from pathlib import Path
 
 from carlos_patient_portal import models
+from carlos_patient_portal.body_limit import internal_body_limit
 from carlos_patient_portal.config import DEFAULT_SOURCE_CODE_URL, OutboxSettings, Settings
+from carlos_patient_portal.mailbox_codec import MAX_SEALED, MAX_UPLOAD
 from carlos_patient_portal.preflight import TABLES_WITHOUT_SEQUENCES
 
 PACKAGE_ROOT = Path(__file__).parents[1] / "carlos_patient_portal"
@@ -67,9 +70,7 @@ def test_production_compose_separates_runtime_and_privileged_jobs() -> None:
     assert "--forwarded-allow-ips=${PORTAL_TRUSTED_PROXY_CIDR" in compose
     assert "carlos-patient-portal-maintenance" in compose
     assert "postgres:16.15-bookworm@sha256:" in compose
-    maintenance_block = compose.split("  maintenance:", 1)[1].split(
-        "  audit-maintenance:", 1
-    )[0]
+    maintenance_block = compose.split("  maintenance:", 1)[1].split("  audit-maintenance:", 1)[0]
     assert "PORTAL_MAINTENANCE_ENV_FILE" not in maintenance_block
     audit_maintenance_block = compose.split("  audit-maintenance:", 1)[1].split(
         "  database-policy:", 1
@@ -95,9 +96,7 @@ def test_production_compose_separates_runtime_and_privileged_jobs() -> None:
 
 
 def test_database_policy_explicitly_grants_every_application_table_and_sequence() -> None:
-    policy = (
-        PACKAGE_ROOT / "deploy" / "postgresql-audit-roles.sql"
-    ).read_text()
+    policy = (PACKAGE_ROOT / "deploy" / "postgresql-audit-roles.sql").read_text()
 
     for table in models.Base.metadata.tables.values():
         assert f"public.{table.name}," in policy or f"public.{table.name}\n" in policy
@@ -128,9 +127,7 @@ def test_database_policy_explicitly_grants_every_application_table_and_sequence(
 
 
 def test_database_identity_query_attests_live_tls() -> None:
-    identity_query = (
-        PACKAGE_ROOT / "deploy" / "postgresql-database-identity.sql"
-    ).read_text()
+    identity_query = (PACKAGE_ROOT / "deploy" / "postgresql-database-identity.sql").read_text()
 
     assert "pg_stat_ssl" in identity_query
     assert "pg_backend_pid()" in identity_query
@@ -151,7 +148,7 @@ def test_production_deploy_requires_digests_and_never_auto_downgrades() -> None:
     assert "^[0-9a-f]{64}$" in script
     assert "PORTAL_ROLLBACK_IMAGE" in script
     assert "PORTAL_COMPOSE_OVERRIDE_FILE" in script
-    assert 'PORTAL_BIND_ADDRESS:-127.0.0.1' in script
+    assert "PORTAL_BIND_ADDRESS:-127.0.0.1" in script
     assert 'PORTAL_BIND_ADDRESS" != "127.0.0.1' in script
     assert "PORTAL_TRUSTED_PROXY_CIDR" in script
     assert "PORTAL_OUTBOX_ENV_FILE" in script
@@ -187,9 +184,7 @@ def test_production_deploy_requires_digests_and_never_auto_downgrades() -> None:
     assert "verify_database_artifacts" in migrate_block
     assert "verify_database_artifacts" in prune_block
     deploy_block = script.split("  deploy)", 1)[1].split("    ;;", 1)[0]
-    assert deploy_block.index("run --rm database-policy") < deploy_block.index(
-        "run --rm preflight"
-    )
+    assert deploy_block.index("run --rm database-policy") < deploy_block.index("run --rm preflight")
     assert deploy_block.index("run --rm preflight") < deploy_block.index("compose up --detach")
     assert script.count("--wait --wait-timeout 90") == 2
     rollback_block = script.split("  rollback)", 1)[1].split("  *)", 1)[0]
@@ -217,7 +212,11 @@ def test_release_image_includes_sbom_and_provenance() -> None:
     assert '--build-arg "OCI_REVISION=$RELEASE_COMMIT"' in workflow
     assert "group: release-patient-portal-${{ github.ref }}" in workflow
     assert "checks: read" in workflow
-    assert '{"patient-portal (3.11)", "patient-portal (3.12)"}' in workflow
+    # Every job of the CI workflow gates a release: the matrix test jobs and the integration job
+    # that builds and smoke-tests the production container.
+    required_checks = workflow.split("required = {", 1)[1].split("}", 1)[0]
+    for check in ("patient-portal (3.11)", "patient-portal (3.12)", "patient-portal-integration"):
+        assert f'"{check}"' in required_checks
     assert 'manifest_error="$RUNNER_TEMP/portal-manifest-inspect.err"' in workflow
     assert "manifest unknown|no such manifest" in workflow
     assert "Could not prove that image tag" in workflow
@@ -253,7 +252,7 @@ def test_production_stack_smoke_covers_success_replay_and_fail_closed_role() -> 
     assert smoke_path.stat().st_mode & 0o111
     assert "sslmode=verify-full" in smoke
     assert "postgres:16.15-bookworm@sha256:" in smoke
-    assert smoke.count('scripts/production-deploy\" deploy') == 2
+    assert smoke.count('scripts/production-deploy" deploy') == 2
     assert "production-elevated.env" in smoke
     assert "preflight accepted an elevated runtime database role" in smoke
     assert "database policy accepted an elevated maintenance role" in smoke
@@ -275,9 +274,7 @@ def test_production_stack_smoke_covers_success_replay_and_fail_closed_role() -> 
     assert smoke.count("deployment probe configuration is invalid") == 2
     assert "database policy accepted an unexpected member of privileged roles" in smoke
     assert "preflight accepted patient data owned by an undeclared database role" in smoke
-    smoke_override = (
-        REPOSITORY_ROOT / "tests" / "compose.production-smoke.yaml"
-    ).read_text()
+    smoke_override = (REPOSITORY_ROOT / "tests" / "compose.production-smoke.yaml").read_text()
     assert "POSTGRES_USER: portal_cluster_admin" in smoke_override
     assert "CREATE ROLE portal_database_admin LOGIN NOSUPERUSER" in smoke
     assert "GRANT portal_schema_owner TO portal_database_admin" in smoke
@@ -391,15 +388,16 @@ def test_reference_proxy_omits_raw_request_target_and_limits_expensive_routes() 
         "/api/mycarlos/link",
     ):
         assert route in configuration
-    assert configuration.count("limit_req zone=") == 12
+    # 12 for the sign-in, reset, activation, MFA, sign-up and link routes (each also under
+    # /patient/), plus the two device-mailbox locations (/api/mycarlos/ and /patient/api/mycarlos/).
+    assert configuration.count("limit_req zone=") == 14
     # The sign-up page is limited on submission only, so reloading the form costs nothing.
     signup_key_map = configuration.split("map $request_method $portal_signup_limit_key {", 1)[1]
     signup_key_map = signup_key_map.split("}", 1)[0]
     assert "POST $binary_remote_addr;" in signup_key_map
     assert 'default "";' in signup_key_map
     assert (
-        "limit_req_zone $portal_signup_limit_key zone=portal_signup:10m rate=3r/m;"
-        in configuration
+        "limit_req_zone $portal_signup_limit_key zone=portal_signup:10m rate=3r/m;" in configuration
     )
     assert "location ^~ /internal/carlos/" in configuration
     assert "allow 10.0.0.0/8" not in configuration
@@ -457,6 +455,77 @@ def test_reference_proxy_restricts_every_internal_prefix_not_just_the_carlos_one
     patient_internal_block = patient_internal_block.split("}", 1)[0]
     assert "return 404;" in patient_internal_block
     assert "proxy_pass" not in patient_internal_block
+
+
+def test_reference_proxy_takes_a_sealed_delivery_up_to_the_mailbox_limit_there_only() -> None:
+    """Left at the server-wide 8m, nginx refused (413) a sealed copy over 8 MiB (the mailbox: 20).
+
+    CARLOS shows a 413 as a failed send (`invalid_delivery`) for a document the software says is
+    fine. Only the delivery upload route gets the larger limit, so every other route keeps the 8m.
+    """
+    configuration = (PACKAGE_ROOT / "deploy" / "nginx.conf").read_text()
+    mib = 1024 * 1024
+
+    # The server-wide limit is unchanged.
+    assert configuration.count("client_max_body_size 8m;") == 1
+    # The one larger limit is nested in the CARLOS location (a separate regex location would
+    # never be considered inside the `^~` prefix), and is the mailbox limit with headroom.
+    internal_block = configuration.split("location ^~ /internal/carlos/ {", 1)[1]
+    internal_block = internal_block.split("\n  }", 1)[0]
+    upload_header = "location ~ ^/internal/carlos/patients/[^/]+/mycarlos/deliveries$ {"
+    assert configuration.count(upload_header) == 1
+    assert upload_header in internal_block
+    upload_block = internal_block.split(upload_header, 1)[1].split("\n    }", 1)[0]
+    assert "client_max_body_size 21m;" in upload_block
+    assert "proxy_pass http://carlos_patient_portal;" in upload_block
+    assert configuration.count("client_max_body_size 21m;") == 1
+    assert 21 * mib > MAX_UPLOAD
+    assert 21 * mib - MAX_UPLOAD >= mib - 4096 - 16  # headroom of about 1 MiB over the real limit
+    assert MAX_SEALED == 20 * mib
+
+    # The regex covers the application's own delivery route and nothing else under the prefix.
+    pattern = re.compile(upload_header.removeprefix("location ~ ").removesuffix(" {"))
+    for path in ("/internal/carlos/patients/123/mycarlos/deliveries",):
+        assert pattern.fullmatch(path)
+        assert internal_body_limit(path) == MAX_UPLOAD
+    for path in (
+        "/internal/carlos/patients/123/mycarlos/devices",
+        "/internal/carlos/patients/123/mycarlos/deliveries/extra",
+        "/internal/carlos/mycarlos/clinic-keys",
+    ):
+        assert not pattern.fullmatch(path)
+
+
+def test_reference_proxy_rate_limits_the_device_mailbox_routes_too() -> None:
+    """Sign-in, reset, activation, MFA, sign-up and linking had `limit_req`; devices had none."""
+    configuration = (PACKAGE_ROOT / "deploy" / "nginx.conf").read_text()
+
+    zone = "limit_req_zone $binary_remote_addr zone=portal_mycarlos_device:10m rate=120r/m;"
+    assert configuration.count(zone) == 1
+    # http-context, so before the server block.
+    assert configuration.index(zone) < configuration.index("server {")
+    for header, proxy in (
+        ("location ^~ /api/mycarlos/ {", "proxy_pass http://carlos_patient_portal;"),
+        (
+            "location ^~ /patient/api/mycarlos/ {",
+            "proxy_pass http://carlos_patient_portal/api/mycarlos/;",
+        ),
+    ):
+        block = configuration.split(header, 1)[1].split("\n  }", 1)[0]
+        assert "limit_req zone=portal_mycarlos_device burst=60 nodelay;" in block
+        assert proxy in block
+    # A refused request is 429, which the myCarlos client reads as "slow down" (it honours
+    # Retry-After and waits); nginx's default 503 would read as "the portal is down". The
+    # server-level setting reaches every location, so none of the new ones may override it.
+    first_location = configuration.index("  location ")
+    assert configuration.count("limit_req_status 429;") == 1
+    assert configuration.index("limit_req_status 429;") < first_location
+    assert "limit_req_status 503" not in configuration
+    # The exact-match link routes keep their own, stricter zone (an exact match beats a prefix).
+    for header in ("location = /api/mycarlos/link {", "location = /patient/api/mycarlos/link {"):
+        block = configuration.split(header, 1)[1].split("\n  }", 1)[0]
+        assert "limit_req zone=portal_mycarlos_link burst=2 nodelay;" in block
+        assert "portal_mycarlos_device" not in block
 
 
 def test_reference_proxy_replaces_untrusted_forwarded_for_in_every_proxy_block() -> None:

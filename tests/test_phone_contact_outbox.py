@@ -114,8 +114,17 @@ def test_authenticated_phone_confirmation_commits_notice_and_clears_its_session_
         with app.state.session_factory() as session:
             authorizing_session_id = session.scalars(select(PatientPortalSession.id)).one()
 
+        refused = submit_contact_change(
+            app, patient, email=SEEDED_INVITE_EMAIL, phone_number="+1 (613) 555-0198 ext. 22"
+        )
+        assert [message["recipient"] for message in sms_sender.messages] == [old_phone]
+        assert refused.status_code == 400
+        with app.state.session_factory() as session:
+            assert session.scalars(select(PatientPortalAccount)).one().phone_number == old_phone
+            assert session.scalar(select(PatientPortalEmailChangeRequest)) is None
+
         requested = submit_contact_change(
-            app, patient, email=SEEDED_INVITE_EMAIL, phone_number=new_phone
+            app, patient, email=SEEDED_INVITE_EMAIL, phone_number="+1 (613) 555-0198"
         )
         assert requested.status_code == 303
         assert requested.headers["location"] == (

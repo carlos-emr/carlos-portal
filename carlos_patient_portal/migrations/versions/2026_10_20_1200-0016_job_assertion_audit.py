@@ -60,8 +60,7 @@ _OLD_EVENT_TYPES = (
 )
 _NEW_EVENT_TYPES = _OLD_EVENT_TYPES.replace(
     "'invite.create', 'invite.list', 'invite.resend', 'invite.revoke', ",
-    "'invite.create', 'invite.list', 'invite.resend', 'invite.revoke', "
-    "'job.auth_refused', ",
+    "'invite.create', 'invite.list', 'invite.resend', 'invite.revoke', 'job.auth_refused', ",
 )
 _KEY_ID_LENGTH_CHECK = "assertion_key_id is null or length(assertion_key_id) between 1 and 64"
 _ASSERTION_ID_LENGTH_CHECK = "assertion_id is null or length(assertion_id) = 36"

@@ -62,19 +62,22 @@ def test_spring_clock_change_uses_the_clinic_wall_time(
 
 
 @pytest.mark.parametrize(
-    ("instant", "expected_timestamp"),
+    ("instant", "expected_offset", "expected_timestamp"),
     [
-        (datetime(2026, 11, 1, 5, 30, tzinfo=UTC), "2026-11-01 01:30 EDT"),
-        (datetime(2026, 11, 1, 6, 30, tzinfo=UTC), "2026-11-01 01:30 EST"),
+        (datetime(2026, 11, 1, 5, 30, tzinfo=UTC), "UTC-04:00", "2026-11-01 01:30 EDT"),
+        (datetime(2026, 11, 1, 6, 30, tzinfo=UTC), "UTC-05:00", "2026-11-01 01:30 EST"),
     ],
 )
-def test_repeated_autumn_hour_keeps_the_offset_in_portal_timestamps(
-    instant: datetime, expected_timestamp: str
+def test_repeated_autumn_hour_keeps_the_offset_in_booking_labels_and_portal_timestamps(
+    instant: datetime, expected_offset: str, expected_timestamp: str
 ) -> None:
-    # Both appointments have the same wall time; the full timestamp distinguishes them.
     assert format_booking_time(instant, "en", "America/Toronto") == (
         "Sunday 1 November",
-        "01:30",
+        f"01:30 ({expected_offset})",
+    )
+    assert format_booking_time(instant, "fr", "America/Toronto") == (
+        "Dimanche 1 novembre",
+        f"1\u00a0h\u00a030 ({expected_offset})",
     )
     assert format_portal_datetime(instant, "en", "America/Toronto") == expected_timestamp
 

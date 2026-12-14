@@ -12,6 +12,23 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Operational maintenance behind `carlos-patient-portal-maintenance`.
+
+Owns the jobs an operator or scheduler runs:
+- audit retention: count and prune rows past `PATIENT_PORTAL_AUDIT_RETENTION_DAYS`, in batches;
+- an ordered JSON export batch for an append-only external audit sink;
+- cleanup of expired transient auth rows;
+- wiping identity proofs nothing will check again;
+- clearing booking data the moment it is no longer needed;
+- the outbox summary;
+- backup and restore of a file-backed SQLite database (development and demos only; production
+  runs PostgreSQL and uses its own backups).
+
+Everything works in bounded batches, so one run never holds a long lock. The SQLite copy is atomic
+and fsynced, opens the source read-only, and refuses to overwrite a target unless asked. Commands
+and their output are `cli`.
+"""
+
 import logging
 import os
 import sqlite3
@@ -27,6 +44,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, aliased
 
+from carlos_patient_portal.approvals import erase_stale_codes
 from carlos_patient_portal.booking_choices import close_lapsed_choices
 from carlos_patient_portal.booking_offers import (
     BOOKED_TIME_RETENTION_AFTER_START,
@@ -43,6 +61,7 @@ from carlos_patient_portal.models import (
     BOOKING_PROMPT_STATUS_CHOICE_PENDING,
     BOOKING_PROMPT_STATUS_DECLINED_ALL,
     BOOKING_PROMPT_STATUS_WITHDRAWN,
+    INVITE_STATUS_ACCEPTED,
     INVITE_STATUS_PENDING,
     INVITE_STATUS_PREPARED,
     INVITE_STATUS_REVOKED,
@@ -59,9 +78,15 @@ from carlos_patient_portal.models import (
     PatientPortalOutboundDelivery,
     PatientPortalPasswordResetToken,
     PatientPortalSession,
+    PatientPortalSignupRequest,
     utc_now,
 )
-from carlos_patient_portal.self_signup import purge_expired_signup_requests
+from carlos_patient_portal.self_signup import (
+    MAX_SIGNUP_HEALTH_CARD_WINDOW,
+    SIGNUP_CARD_PURGE_MARGIN,
+    purge_expired_signup_requests,
+    purge_signup_card_attempts,
+)
 
 DEFAULT_AUDIT_PRUNE_BATCH_SIZE = 1000
 MIN_AUDIT_PRUNE_BATCH_SIZE = 1
@@ -88,6 +113,11 @@ class TransientCleanupResult:
     lapsed_booking_choices: int = 0
     # Self sign-up requests past their TTL that CARLOS never collected.
     signup_requests: int = 0
+    # Per-card sign-up counter rows past the per-card window, which can no longer count.
+    signup_card_attempts: int = 0
+    # Identity proofs of finished invites that a transition had not already wiped (not rows).
+    invite_proofs: int = 0
+    approval_codes: int = 0
 
     @property
     def total(self) -> int:
@@ -103,6 +133,9 @@ class TransientCleanupResult:
             + self.booking_choice_times
             + self.lapsed_booking_choices
             + self.signup_requests
+            + self.signup_card_attempts
+            + self.invite_proofs
+            + self.approval_codes
         )
 
 
@@ -194,9 +227,7 @@ def export_audit_events(
     field_names = tuple(column.name for column in PatientPortalAuditEvent.__table__.columns)
     return [
         {
-            field_name: (
-                value.isoformat() if isinstance(value, datetime) else value
-            )
+            field_name: (value.isoformat() if isinstance(value, datetime) else value)
             for field_name in field_names
             if (value := getattr(event, field_name)) is not None
         }
@@ -208,6 +239,7 @@ def cleanup_transient_auth_rows(
     session: Session,
     *,
     before: datetime,
+    clinic_id: str | None = None,
     batch_size: int = DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     dry_run: bool = False,
     now: datetime | None = None,
@@ -218,7 +250,13 @@ def cleanup_transient_auth_rows(
     times do not: they are the portal's only appointment data, so they go at the first run after
     they stop being useful, whatever the retention window. Nor do self sign-up requests, which
     hold a health card number, a date of birth and an email address: they go at the first run
-    after their TTL passes.
+    after their TTL passes. The per-card sign-up counter's rows go once they are older than the
+    longest per-card window the settings allow plus SIGNUP_CARD_PURGE_MARGIN. Not the configured
+    window: this job may run with other settings than the sign-up workers, and does not take their
+    admission lock, so a shorter window here, a clock ahead of theirs or a submission in flight
+    could otherwise delete a row a worker still counts. Each submission already deletes rows past
+    its own window, so this only bounds what a quiet portal keeps. When a clinic is supplied,
+    clear its expired approval codes independently of clinic polling and the retention cutoff.
     """
     normalized_batch_size = normalize_prune_batch_size(batch_size)
     current_time = now or utc_now()
@@ -233,9 +271,7 @@ def cleanup_transient_auth_rows(
         .exists()
     )
     settled_outbox_predicate = and_(
-        PatientPortalOutboundDelivery.status.in_(
-            (OUTBOX_STATUS_DELIVERED, OUTBOX_STATUS_FAILED)
-        ),
+        PatientPortalOutboundDelivery.status.in_((OUTBOX_STATUS_DELIVERED, OUTBOX_STATUS_FAILED)),
         PatientPortalOutboundDelivery.created_at < before,
     )
     outbound_delivery_ids = list(
@@ -460,7 +496,85 @@ def cleanup_transient_auth_rows(
         batch_size=normalized_batch_size,
         dry_run=dry_run,
     )
+    counts["signup_card_attempts"] = purge_signup_card_attempts(
+        session,
+        before=current_time - MAX_SIGNUP_HEALTH_CARD_WINDOW - SIGNUP_CARD_PURGE_MARGIN,
+        batch_size=normalized_batch_size,
+        dry_run=dry_run,
+    )
+    # After the sign-up purge, so an accepted invite whose request has just gone is released.
+    counts["invite_proofs"] = wipe_spent_invite_proofs(
+        session,
+        batch_size=normalized_batch_size,
+        dry_run=dry_run,
+    )
+    if clinic_id is not None:
+        counts["approval_codes"] = erase_stale_codes(
+            session,
+            clinic_id,
+            int(current_time.timestamp()),
+            limit=normalized_batch_size,
+            dry_run=dry_run,
+        )
     return TransientCleanupResult(**counts)
+
+
+def spent_invite_proof_predicate() -> ColumnElement[bool]:
+    """An invite whose identity proof is still stored though nothing will check it again.
+
+    Revoked and superseded invites, and accepted ones no sign-up request is still waiting on (see
+    `open_signup_request_needs_proof`). Pending and prepared invites keep theirs for activation.
+    """
+    waiting_request = (
+        select(PatientPortalSignupRequest.id)
+        .where(
+            PatientPortalSignupRequest.prepared_invite_id == PatientPortalInvite.id,
+            PatientPortalSignupRequest.result.is_(None),
+        )
+        .exists()
+    )
+    return and_(
+        PatientPortalInvite.proof_salt.is_not(None),
+        or_(
+            PatientPortalInvite.status.in_((INVITE_STATUS_REVOKED, INVITE_STATUS_SUPERSEDED)),
+            and_(PatientPortalInvite.status == INVITE_STATUS_ACCEPTED, ~waiting_request),
+        ),
+    )
+
+
+def wipe_spent_invite_proofs(session: Session, *, batch_size: int, dry_run: bool = False) -> int:
+    """Wipe up to `batch_size` spent proofs (`spent_invite_proof_predicate`); return how many.
+
+    The transitions wipe a proof themselves; this is the backstop for an accepted invite whose
+    sign-up request was purged without a result, or whose activation and result crossed. A dry
+    run counts before the sign-up purge has deleted anything, so it can report fewer.
+    """
+    predicate = spent_invite_proof_predicate()
+    candidates = (
+        select(PatientPortalInvite.id)
+        .where(predicate)
+        .order_by(PatientPortalInvite.id)
+        .limit(normalize_prune_batch_size(batch_size))
+    )
+    if not dry_run:
+        # An invite a request is working on is left for the next run, as the purges do.
+        candidates = candidates.with_for_update(skip_locked=True)
+    invite_ids = list(session.scalars(candidates))
+    if dry_run or not invite_ids:
+        return len(invite_ids)
+    result = session.execute(
+        update(PatientPortalInvite)
+        .where(PatientPortalInvite.id.in_(invite_ids), predicate)
+        .values(
+            proof_email_hash=None,
+            proof_date_of_birth_hash=None,
+            proof_health_card_hash=None,
+            proof_salt=None,
+            proof_hash_version=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount or 0)
 
 
 def _clear_booking_choice_times(

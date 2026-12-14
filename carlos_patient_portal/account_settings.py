@@ -12,13 +12,26 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""A signed-in patient's own account settings, and the staff review of contact changes.
+
+Owns the password change, the email and phone changes and their confirmations, the MFA method, and
+the queue of verified contact changes that CARLOS staff review before syncing the chart. A change
+of password, MFA method or contact details needs the current password first (step-up). A changed
+email or phone moves only after its new destination proves ownership, a one-time link to the new
+address or a code to the new phone, and the current address gets the notice. Email and phone are
+recovery and MFA destinations, so a completed change revokes the account's sessions and pending
+reset links, and a locked or disabled account cannot have them moved. Tokens are looked up within
+the owning clinic's runtime only. The staff review records CARLOS's chart-sync decision against
+the exact revision it was shown, and never undoes the contact the patient verified.
+"""
+
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import ceil
 from secrets import compare_digest, token_urlsafe
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from carlos_patient_portal.audit import record_audit_event
@@ -35,9 +48,10 @@ from carlos_patient_portal.auth import (
     is_past,
     lock_account,
     normalize_mfa_delivery_method,
-    normalize_phone_number,
+    normalize_submitted_phone_number,
     password_matches,
     revoke_account_sessions,
+    revoke_pending_contact_change,
     revoke_pending_password_reset_tokens,
 )
 from carlos_patient_portal.credentials import hash_password, validate_password
@@ -192,6 +206,7 @@ def change_account_password(
         now=now,
     )
     cancel_pending_mfa_challenges(session, account.id, now=now)
+    revoke_pending_contact_change(session, account.id)
     # A reset link issued before this change must not be able to override the new password;
     # lock_account, staff disable, and contact update all revoke here too.
     revoke_pending_password_reset_tokens(session, account.id)
@@ -218,8 +233,13 @@ def update_account_contact(
     phone_change_code_ttl: timedelta,
 ) -> ContactUpdateResult:
     normalized_email = normalize_email(email)
-    normalized_phone_number = normalize_phone_number(phone_number)
     account = lock_account_for_settings(session, account.id)
+    # The form resubmits the existing phone even when the patient changes only their email.
+    normalized_phone_number = (
+        account.phone_number
+        if phone_number == account.phone_number
+        else normalize_submitted_phone_number(phone_number)
+    )
     verify_current_password(
         session,
         account,
@@ -349,9 +369,7 @@ def request_email_change(
         confirmation_token=confirmation_token if email_changed else None,
         confirmation_recipient=new_email if email_changed else None,
         phone_confirmation_code=phone_confirmation_code,
-        phone_confirmation_recipient=(
-            new_phone_number if phone_confirmation_required else None
-        ),
+        phone_confirmation_recipient=(new_phone_number if phone_confirmation_required else None),
         # Only the current address is notified. The proposed address gets the confirmation link
         # instead, and telling it "your contact details changed" would be untrue until it is used.
         notice_recipients=(account.email,),
@@ -429,9 +447,9 @@ def confirm_email_change(
         or account.status != ACCOUNT_STATUS_ACTIVE
         or account.locked_at is not None
         or account.force_password_reset
+        or is_past(email_change_request.created_at, account.password_updated_at)
     ):
-        # A locked or disabled account must not be able to have its recovery address moved by a
-        # link minted before the lock.
+        # Older deployments could leave a proposal pending across a password rotation.
         email_change_request.status = EMAIL_CHANGE_STATUS_REVOKED
         raise EmailChangeTokenInvalidError()
     if (
@@ -452,6 +470,17 @@ def confirm_email_change(
     return apply_confirmed_contact_change(session, account, email_change_request, now=now)
 
 
+def current_contact_proposal(
+    account: PatientPortalAccount,
+) -> Select[tuple[PatientPortalEmailChangeRequest]]:
+    """Select the pending proposal issued after the account's latest password change."""
+    return select(PatientPortalEmailChangeRequest).where(
+        PatientPortalEmailChangeRequest.account_id == account.id,
+        PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
+        PatientPortalEmailChangeRequest.created_at > account.password_updated_at,
+    )
+
+
 def confirm_phone_change(
     session: Session,
     account: PatientPortalAccount,
@@ -463,14 +492,7 @@ def confirm_phone_change(
 ) -> EmailChangeConfirmation:
     now = utc_now()
     account = lock_account_for_settings(session, account.id)
-    request = session.scalar(
-        select(PatientPortalEmailChangeRequest)
-        .where(
-            PatientPortalEmailChangeRequest.account_id == account.id,
-            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
-        )
-        .with_for_update()
-    )
+    request = session.scalar(current_contact_proposal(account).with_for_update())
     if (
         request is None
         or request.phone_code_hash is None
@@ -499,14 +521,7 @@ def resend_phone_change_code(
 ) -> tuple[str, str]:
     now = utc_now()
     account = lock_account_for_settings(session, account.id)
-    request = session.scalar(
-        select(PatientPortalEmailChangeRequest)
-        .where(
-            PatientPortalEmailChangeRequest.account_id == account.id,
-            PatientPortalEmailChangeRequest.status == EMAIL_CHANGE_STATUS_PENDING,
-        )
-        .with_for_update()
-    )
+    request = session.scalar(current_contact_proposal(account).with_for_update())
     if (
         request is None
         or request.new_phone_number is None

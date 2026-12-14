@@ -87,6 +87,10 @@ class MailboxDevice(MailboxBase):
             "waiting_bytes>=0 and waiting_count>=0 and delivery_sequence>=0 and anchor_sequence>=0",
             name="ck_pp_mailbox_device_counters",
         ),
+        CheckConstraint(
+            "max_hold_seconds between 86400 and 7776000",
+            name="ck_pp_mailbox_device_max_hold",
+        ),
     )
     device_id: Mapped[int] = mapped_column(
         ForeignKey(PatientPortalMyCarlosDevice.__table__.c.id, ondelete="RESTRICT"),
@@ -97,6 +101,12 @@ class MailboxDevice(MailboxBase):
     delivery_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     anchor_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     removal_event_recorded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The longest copy this device takes, from its own last listing: `hold=Nd` gives N days (at
+    # most 90), no `hold` gives 7 days (every build before the hold). Set by every listing, up or
+    # down: a phone can go back to an older build.
+    max_hold_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=604800, server_default="604800"
+    )
 
 
 class MailboxCopy(MailboxBase):
@@ -110,7 +120,7 @@ class MailboxCopy(MailboxBase):
             (
                 "status in ('waiting','picked_up','expired','removed') and sequence>0 and "
                 "size between 49 and 20971520 and expires_at>created_at and "
-                "expires_at-created_at<=604800"
+                "expires_at-created_at<=7776000"
             ),
             name="ck_pp_mailbox_copy_state",
         ),

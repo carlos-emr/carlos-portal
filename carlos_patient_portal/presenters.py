@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from carlos_patient_portal.account_settings import current_contact_proposal
 from carlos_patient_portal.booking_choices import latest_choice
 from carlos_patient_portal.booking_offers import as_utc, current_offered_slots
 from carlos_patient_portal.booking_prompts import list_active_prompts_for_account
@@ -35,6 +36,8 @@ from carlos_patient_portal.config import DEFAULT_BOOKING_CHOICE_WAIT_MINUTES
 from carlos_patient_portal.i18n import (
     DEFAULT_LOCALE,
     format_booking_time,
+    format_cad,
+    format_portal_date,
     format_portal_datetime,
     plural_text,
     portal_text,
@@ -49,22 +52,26 @@ from carlos_patient_portal.models import (
     BOOKING_PROMPT_STATUS_READ,
     BOOKING_PROMPT_STATUS_SENT,
     MYCARLOS_DEVICE_STATUS_ACTIVE,
+    PAYMENT_REQUEST_STATUS_PAID,
+    PAYMENT_REQUEST_STATUS_SENT,
     UNLOCK_SECRET_STATUS_ACTIVE,
     UNLOCK_SECRET_TYPE_EMAIL,
     PatientPortalAccount,
     PatientPortalBookingChoice,
     PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
+    PatientPortalPaymentRequest,
     PatientPortalUnlockSecret,
     utc_now,
 )
 from carlos_patient_portal.mycarlos_devices import devices_for_account
+from carlos_patient_portal.payment_requests import list_visible_requests_for_account
+from carlos_patient_portal.runtime import MAX_DATABASE_ID
 from carlos_patient_portal.unlock_secrets import (
     DEFAULT_UNLOCK_SECRET_LIST_LIMIT,
     MAX_UNLOCK_SECRET_SEARCH_LENGTH,
-    count_unlock_secrets,
     list_unlock_secret_provider_options,
-    list_unlock_secrets,
+    page_unlock_secrets,
 )
 from carlos_patient_portal.view_models import (
     BOOKING_VIEW_BOOKED,
@@ -80,6 +87,8 @@ from carlos_patient_portal.view_models import (
     MessagesViewModel,
     MyCarlosDeviceRowViewModel,
     MyCarlosViewModel,
+    PaymentRequestViewModel,
+    PhoneConfirmationViewModel,
     ProviderFilterOptionViewModel,
 )
 
@@ -215,33 +224,13 @@ def assemble_email_password_dashboard(
     has_filters = any((normalized_search, normalized_provider, date_from, date_to))
     created_from = _dashboard_created_from(date_from, timezone_name=timezone_name)
     created_before = dashboard_created_before(date_to, timezone_name=timezone_name)
+    # An oversized page still clamps to the last page. Keep its SQL parameter in range.
+    requested_offset = min((max(page, 1) - 1) * EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE, MAX_DATABASE_ID)
     # A rejected filter must not run a query whose bounds were never valid.
-    total_records = (
-        0
+    total_records, records = (
+        (0, [])
         if has_filter_error
-        else count_unlock_secrets(
-            session,
-            clinic_id=account.clinic_id,
-            account_id=account.id,
-            demographic_no=account.demographic_no,
-            secret_type=UNLOCK_SECRET_TYPE_EMAIL,
-            search=normalized_search,
-            provider=normalized_provider,
-            created_from=created_from,
-            created_before=created_before,
-        )
-    )
-    total_pages = max(
-        1,
-        (total_records + EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE - 1)
-        // EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
-    )
-    normalized_page = min(max(page, 1), total_pages)
-    offset = (normalized_page - 1) * EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE
-    records = (
-        []
-        if has_filter_error
-        else list_unlock_secrets(
+        else page_unlock_secrets(
             session,
             clinic_id=account.clinic_id,
             account_id=account.id,
@@ -252,9 +241,15 @@ def assemble_email_password_dashboard(
             created_from=created_from,
             created_before=created_before,
             limit=EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
-            offset=offset,
+            requested_offset=requested_offset,
         )
     )
+    total_pages = max(
+        1,
+        (total_records + EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE - 1)
+        // EMAIL_PASSWORD_DASHBOARD_PAGE_SIZE,
+    )
+    normalized_page = min(max(page, 1), total_pages)
     provider_options = list_unlock_secret_provider_options(
         session,
         clinic_id=account.clinic_id,
@@ -356,8 +351,13 @@ def assemble_booking_offer(
     timezone_name: str,
     locale: str,
     booking_phone: str | None = None,
+    self_booking_on: bool = True,
 ) -> BookingOfferViewModel:
-    """The booking part of one opened prompt: the times to pick, the wait, or the booked time."""
+    """The booking part of one opened prompt: the times to pick, the wait, or the booked time.
+
+    With the clinic's self-booking off, the choice and decline routes are switched off with it, so
+    an open prompt offers no times: it says to contact the clinic, as one that never offered any.
+    A booked time or a pick already waiting for CARLOS is still shown; neither posts anything."""
 
     def slot_text(
         slot: PatientPortalBookingOfferedSlot | PatientPortalBookingChoice,
@@ -427,6 +427,10 @@ def assemble_booking_offer(
     }.get(closed_unanswered, (None, None))
     taken_notice = text[pick_again_key] if pick_again_key else None
     slots = current_offered_slots(session, prompt.id, now=now) if open_for_choice else []
+    # Self-booking off changes only a prompt with times left to pick: the choice and decline routes
+    # are off, so it says to contact the clinic. One with nothing left keeps its closed state below.
+    if slots and not self_booking_on:
+        return BookingOfferViewModel(state=BOOKING_VIEW_CONTACT)
     if slots:
         slot_views = []
         for slot in slots:
@@ -484,6 +488,51 @@ def _booking_prompt_view(
     )
 
 
+def _payment_request_view(
+    request: PatientPortalPaymentRequest,
+    *,
+    text: dict[str, str],
+    href: str,
+    clinic_name: str,
+    payment_instructions: str | None,
+    timezone_name: str,
+    locale: str,
+    opened: bool,
+) -> PaymentRequestViewModel:
+    """A payment request as the patient reads it: every sentence from the catalog.
+
+    The amount and dates are formatted from integers and a date, never from text. The clinic's own
+    instructions come only with the opened request; without any, the patient is told to contact the
+    clinic.
+    """
+    paid = request.status == PAYMENT_REQUEST_STATUS_PAID
+    return PaymentRequestViewModel(
+        id=request.id,
+        href=href,
+        title=text[f"payment_request_{request.category}_title"],
+        amount=format_cad(request.amount_cents, locale),
+        tax=(
+            text["payment_request_includes_tax"].format(tax=format_cad(request.tax_cents, locale))
+            if request.tax_cents
+            else None
+        ),
+        due=text["payment_request_due"].format(due=format_portal_date(request.due_on, locale)),
+        status=text["payment_request_status_paid" if paid else "payment_request_status_open"],
+        state="paid" if paid else "open",
+        sent_at=format_portal_datetime(request.created_at, locale, timezone_name),
+        is_new=request.status == PAYMENT_REQUEST_STATUS_SENT,
+        instructions=(
+            None
+            if not opened or paid
+            else (
+                payment_instructions
+                if payment_instructions
+                else text["payment_request_contact"].format(clinic_name=clinic_name)
+            )
+        ),
+    )
+
+
 def assemble_messages(
     session: Session,
     account: PatientPortalAccount,
@@ -492,14 +541,24 @@ def assemble_messages(
     clinic_name: str,
     booking_phone: str | None,
     selected_prompt: PatientPortalBookingPrompt | None = None,
+    selected_payment_request: PatientPortalPaymentRequest | None = None,
+    payment_instructions: str | None = None,
     not_found: bool = False,
     timezone_name: str = "UTC",
     locale: str = DEFAULT_LOCALE,
     booking_locations: Mapping[str, str] | None = None,
     wait_minutes: int = DEFAULT_BOOKING_CHOICE_WAIT_MINUTES,
     error: str | None = None,
+    messages_on: bool = True,
+    payment_requests_on: bool = True,
+    self_booking_on: bool = True,
 ) -> MessagesViewModel:
-    """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's."""
+    """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's.
+
+    The booking prompts (the clinic messages module) and the payment requests (their own module)
+    share this page. Each list is built only while its own module is on, so a billing-only portal
+    never lists a prompt whose link is switched off, and a portal with payments off never lists
+    an amount or the clinic's payment instructions."""
     text = portal_text(locale)
 
     def href(prompt: PatientPortalBookingPrompt) -> str:
@@ -520,8 +579,13 @@ def assemble_messages(
             booking=booking,
         )
 
-    prompts = tuple(view(prompt) for prompt in list_active_prompts_for_account(session, account.id))
-    # Built from the prompt the route opened, not looked up in the capped list above.
+    prompts = (
+        tuple(view(prompt) for prompt in list_active_prompts_for_account(session, account.id))
+        if messages_on
+        else ()
+    )
+    # Built from the prompt the route opened, not looked up in the capped list above. The route
+    # that opens one is gated with its module, so a selected prompt means the messages are on.
     selected = (
         view(
             selected_prompt,
@@ -536,18 +600,56 @@ def assemble_messages(
                 timezone_name=timezone_name,
                 locale=locale,
                 booking_phone=booking_phone,
+                self_booking_on=self_booking_on,
             ),
         )
         if selected_prompt is not None
         else None
     )
+
+    def payment_view(
+        request: PatientPortalPaymentRequest, *, opened: bool
+    ) -> PaymentRequestViewModel:
+        return _payment_request_view(
+            request,
+            text=text,
+            href=f"{base_path.rstrip('/')}/payment/{request.id}",
+            clinic_name=clinic_name,
+            payment_instructions=payment_instructions,
+            timezone_name=timezone_name,
+            locale=locale,
+            opened=opened,
+        )
+
     return MessagesViewModel(
         prompts=prompts,
         selected=selected,
         not_found=not_found,
         no_online_booking=text["booking_prompt_no_online_booking"],
         error=error,
+        payment_requests=(
+            tuple(
+                payment_view(request, opened=False)
+                for request in list_visible_requests_for_account(session, account.id)
+            )
+            if payment_requests_on
+            else ()
+        ),
+        selected_payment=(
+            payment_view(selected_payment_request, opened=True)
+            if selected_payment_request is not None
+            else None
+        ),
     )
+
+
+# A device not seen for this long is shown as "Not seen recently" (a device never seen is judged
+# from when it was linked).
+STALE_DEVICE_DAYS = 30
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 def assemble_mycarlos_devices(
@@ -575,8 +677,57 @@ def assemble_mycarlos_devices(
                 remove_href=(
                     f"{account_path}/mycarlos/devices/{quote(device.device_key_id, safe='')}/remove"
                 ),
+                linked_iso=_utc(device.linked_at).isoformat(),
+                last_seen_iso=(
+                    _utc(device.last_seen_at).isoformat() if device.last_seen_at is not None else ""
+                ),
+                stale=(
+                    datetime.now(UTC) - _utc(device.last_seen_at or device.linked_at)
+                    > timedelta(days=STALE_DEVICE_DAYS)
+                ),
             )
             for device in devices_for_account(session, account.id)
             if device.status == MYCARLOS_DEVICE_STATUS_ACTIVE
         ),
     )
+
+
+def mask_phone_number(phone_number: str) -> str:
+    """A phone number as "••• ••• 1234": only its last four digits, or no digit at all when the
+    number has fewer than four (a masked number can never be longer than what it hides)."""
+    digits = "".join(character for character in phone_number if character.isdigit())
+    return f"••• ••• {digits[-4:]}" if len(digits) >= 4 else "••• •••"
+
+
+def assemble_phone_confirmation(
+    session: Session,
+    account: PatientPortalAccount,
+    *,
+    code_ttl: timedelta,
+    now: datetime | None = None,
+) -> PhoneConfirmationViewModel:
+    """What the Account tab shows of a phone number waiting for its confirmation code (#150).
+
+    Shown only for the account's open contact change that carries a new phone number whose code
+    was sent and not yet confirmed: the code field, Confirm phone and Resend while the code is
+    valid (``code_pending``), only a notice and Resend once the code ran out while the change
+    itself is still open (``code_expired``). Anything else (no phone added, nothing pending, the
+    number already confirmed, the whole change expired or cancelled) is the default model and the
+    block is hidden. The rules are the ones the confirm and resend routes enforce, which keep
+    refusing with nothing pending whatever the page shows: a hidden form is not the boundary.
+    """
+    moment = _utc(now or utc_now())
+    request = session.scalar(current_contact_proposal(account))
+    if (
+        request is None
+        or request.new_phone_number is None
+        or request.phone_code_hash is None
+        or request.phone_confirmed_at is not None
+        or request.phone_code_sent_at is None
+        or _utc(request.expires_at) <= moment
+    ):
+        return PhoneConfirmationViewModel()
+    masked = mask_phone_number(request.new_phone_number)
+    if _utc(request.phone_code_sent_at) + code_ttl <= moment:
+        return PhoneConfirmationViewModel(code_expired=True, masked_phone=masked)
+    return PhoneConfirmationViewModel(code_pending=True, masked_phone=masked)

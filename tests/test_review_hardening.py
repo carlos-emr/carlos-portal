@@ -49,6 +49,8 @@ def session_token_secret_for(session_secret: str) -> str:
     app derives, not the raw configured secret.
     """
     return PortalTokenKeys.derive(session_secret).session
+
+
 TEST_PASSWORD = "Stronger1!word"
 
 
@@ -172,7 +174,7 @@ def test_fhir_validation_errors_are_operation_outcomes_and_offsets_are_bounded()
         session.commit()
     headers = {"Authorization": f"Bearer {token}"}
 
-    invalid_count = client.get("/fhir/Patient?_count=0", headers=headers)
+    invalid_count = client.get("/fhir/Patient?_count=-1", headers=headers)
     huge_offset = client.get(
         "/fhir/DocumentReference?_offset=100001",
         headers=headers,
@@ -265,6 +267,7 @@ def test_session_enforces_idle_and_absolute_expiry(
     with session_factory() as session:
         auth.authenticate_session_token(
             session,
+            clinic_id="default",
             session_token=active_token,
             session_token_secret="session-secret",
             idle_timeout=policy.session_idle_timeout,
@@ -276,6 +279,7 @@ def test_session_enforces_idle_and_absolute_expiry(
         with pytest.raises(auth.PortalSessionInvalidError):
             auth.authenticate_session_token(
                 session,
+                clinic_id="default",
                 session_token=idle_token,
                 session_token_secret="session-secret",
                 idle_timeout=policy.session_idle_timeout,
@@ -286,6 +290,7 @@ def test_session_enforces_idle_and_absolute_expiry(
         with pytest.raises(auth.PortalSessionInvalidError):
             auth.authenticate_session_token(
                 session,
+                clinic_id="default",
                 session_token=active_token,
                 session_token_secret="session-secret",
                 idle_timeout=policy.session_idle_timeout,
@@ -544,8 +549,7 @@ def test_populated_v2_downgrade_fails_before_schema_changes(tmp_path) -> None:
             for row in connection.execute(text("pragma table_info(patient_portal_audit_events)"))
         }
         invite_columns = {
-            row[1]
-            for row in connection.execute(text("pragma table_info(patient_portal_invites)"))
+            row[1] for row in connection.execute(text("pragma table_info(patient_portal_invites)"))
         }
     assert {"actor_id", "resource_type", "resource_id"} <= columns
     assert {"created_by_id", "last_sent_by_id"} <= invite_columns

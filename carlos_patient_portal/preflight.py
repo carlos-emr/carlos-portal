@@ -45,6 +45,7 @@ EXPECTED_TABLE_PRIVILEGES = {
     "patient_portal_email_change_requests": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_invites": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mfa_challenges": ORDINARY_TABLE_PRIVILEGES,
+    "patient_portal_payment_requests": frozenset({"select", "insert", "update"}),
     "patient_portal_mycarlos_approval_clinics": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_approval_codes": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_approval_requests": ORDINARY_TABLE_PRIVILEGES,
@@ -63,10 +64,12 @@ EXPECTED_TABLE_PRIVILEGES = {
     "patient_portal_mycarlos_link_codes": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_link_failures": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_recipients": ORDINARY_TABLE_PRIVILEGES,
+    "patient_portal_mycarlos_push_handles": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_waiting_keys": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_outbound_deliveries": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_password_reset_tokens": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_sessions": ORDINARY_TABLE_PRIVILEGES,
+    "patient_portal_signup_card_attempts": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_signup_requests": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_staff_assertion_uses": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_unlock_secrets": ORDINARY_TABLE_PRIVILEGES,
@@ -272,9 +275,7 @@ def evaluate_runtime_database_allowlist(
             violations.append(f"missing_sequence:{sequence_name}")
             continue
         granted = frozenset(
-            privilege
-            for privilege in ("usage", "select")
-            if values.get(f"can_{privilege}") is True
+            privilege for privilege in ("usage", "select") if values.get(f"can_{privilege}") is True
         )
         if granted != expected:
             violations.append(f"sequence:{sequence_name}")
@@ -382,9 +383,10 @@ def query_declared_database_roles(
     maintenance_role: str,
 ) -> PreflightCheck:
     """Inspect declared non-runtime roles through PostgreSQL's public system catalogs."""
-    values = session.execute(
-        text(
-            """
+    values = (
+        session.execute(
+            text(
+                """
             WITH maintenance_role_record AS (
               SELECT oid
               FROM pg_roles
@@ -673,12 +675,15 @@ def query_declared_database_roles(
                   )
               ) AS maintenance_function_execute
             """
-        ),
-        {
-            "schema_owner_role": schema_owner_role,
-            "maintenance_role": maintenance_role,
-        },
-    ).mappings().one()
+            ),
+            {
+                "schema_owner_role": schema_owner_role,
+                "maintenance_role": maintenance_role,
+            },
+        )
+        .mappings()
+        .one()
+    )
     return evaluate_declared_database_roles(values)
 
 
@@ -688,9 +693,10 @@ def query_runtime_role_policy(
     schema_owner_role: str = "portal_schema_owner",
     maintenance_role: str = "portal_audit_maintenance",
 ) -> PreflightCheck:
-    values = session.execute(
-        text(
-            """
+    values = (
+        session.execute(
+            text(
+                """
             WITH trusted_role_oids AS (
               SELECT oid
               FROM pg_roles
@@ -975,12 +981,15 @@ def query_runtime_role_policy(
                   AND t.typowner NOT IN (SELECT oid FROM declared_owner_oids)
               ) AS unexpected_object_owner
             """
-        ),
-        {
-            "schema_owner_role": schema_owner_role,
-            "maintenance_role": maintenance_role,
-        },
-    ).mappings().one()
+            ),
+            {
+                "schema_owner_role": schema_owner_role,
+                "maintenance_role": maintenance_role,
+            },
+        )
+        .mappings()
+        .one()
+    )
     return evaluate_runtime_role_policy(values)
 
 
@@ -1112,7 +1121,10 @@ def collect_production_preflight(settings: Settings) -> list[PreflightCheck]:
             lock_timeout_ms=settings.database_lock_timeout_ms,
             sqlite_busy_timeout_ms=settings.sqlite_busy_timeout_ms,
         )
-    except (SQLAlchemyError, ValueError) as exc:
+    # ImportError: SQLAlchemy imports the driver (psycopg) while building the engine. A missing or
+    # broken driver must give the same fail-closed JSON as any other configuration failure, not a
+    # traceback that a deploy script cannot read.
+    except (SQLAlchemyError, ValueError, ImportError) as exc:
         checks.append(
             PreflightCheck(
                 "database_configuration",

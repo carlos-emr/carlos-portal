@@ -12,6 +12,19 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The FHIR R4 and HL7 v2.5.1 shapes of the patient identity this portal holds.
+
+Builds and validates the FHIR R4 resources served under `/fhir` (Patient, Organization,
+Practitioner, DocumentReference, OperationOutcome, the search Bundle and the CapabilityStatement)
+with `fhir.resources`. It also builds the HL7 v2.5.1 ADT A04 patient registration, checked against
+the packaged CARLOS conformance profile in `interop_profiles/`. The scope is deliberately narrow:
+the identity data this slice owns, not a general exchange server. Names, display text and
+identifiers are refused if they hold control characters. Profile errors describe a field's shape,
+never its value, so a validation message cannot carry a patient's details. Authentication and the
+patient scope of each read belong to the routes that call this module (`fhir`, `web_support`);
+the portal's FHIR access is a portal session, not SMART on FHIR.
+"""
+
 import json
 import re
 from collections.abc import Callable
@@ -29,7 +42,7 @@ from fhir.resources.patient import Patient
 from fhir.resources.practitioner import Practitioner
 from hl7apy.consts import VALIDATION_LEVEL
 from hl7apy.core import Field, Message
-from hl7apy.exceptions import HL7apyException
+from hl7apy.exceptions import HL7apyException, ValidationError
 from hl7apy.parser import parse_message
 
 from carlos_patient_portal.identity import (
@@ -289,7 +302,11 @@ def build_fhir_r4_capability_statement(
 def fhir_search_parameters(resource_type: str) -> list[dict[str, str]]:
     common = [
         {"name": "_id", "type": "token", "documentation": "FHIR logical resource id."},
-        {"name": "_count", "type": "number", "documentation": "Page size, from 1 to 100."},
+        {
+            "name": "_count",
+            "type": "number",
+            "documentation": "Page size up to 100. Zero returns only the total matching resources.",
+        },
         {
             "name": "_offset",
             "type": "number",
@@ -677,6 +694,13 @@ HL7_PROFILE_RULES: tuple[Callable[[Message, dict[str, object]], list[str]], ...]
 )
 
 
+# The two ValidationErrors HL7apy words with element names only: "Missing required child
+# ADT_A01.PV1", "Child limit exceeded ADT_A01.PID".
+STRUCTURAL_VALIDATION_ERROR = re.compile(
+    r"(?:Missing required child|Child limit exceeded) [A-Z0-9_]+\.[A-Z0-9_]+"
+)
+
+
 def validate_hl7_v251_patient_registration_profile(
     encoded_message: str,
     *,
@@ -693,8 +717,19 @@ def validate_hl7_v251_patient_registration_profile(
             validation_level=VALIDATION_LEVEL.STRICT,
             find_groups=True,
         )
-    except HL7apyException as exc:
-        raise Hl7ConformanceProfileError(f"HL7 v2.5.1 validation failed: {exc}") from exc
+    except (HL7apyException, ValueError) as exc:
+        # HL7apy words most errors with the offending value ("<value> is not an HL7 valid date
+        # value"), and some are plain ValueErrors. The value is a patient's name, birth date or
+        # health card number, so only the failure's kind is said, with one exception: a missing
+        # or surplus segment or field is named by its place in the message (PV1), never a value.
+        # The original is dropped (a chained exception prints its message in any traceback).
+        text = str(exc)
+        detail = (
+            text
+            if isinstance(exc, ValidationError) and STRUCTURAL_VALIDATION_ERROR.fullmatch(text)
+            else type(exc).__name__
+        )
+        raise Hl7ConformanceProfileError(f"HL7 v2.5.1 validation failed ({detail})") from None
 
     profile_payload = load_hl7_v251_patient_registration_profile() if profile is None else profile
     errors = check_hl7_profile_metadata(profile_payload)

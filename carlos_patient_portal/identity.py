@@ -12,6 +12,18 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The patient identity proof (email, date of birth, health card number) and text hygiene.
+
+Owns how proof values are normalized and checked: email shape, the accepted date-of-birth range,
+and the health card number with or without its trailing version code. The proof is stored only as
+HMAC-SHA256 hashes under the identity proof secret, with a per-invite salt and a purpose label.
+`verify_identity_proof` compares every value and every card candidate in constant time, with no
+early exit, so timing does not show which part matched. The text rules are shared by callers
+across the portal: control characters (C0 and C1), line separators and hidden formatting
+characters are refused, so stored text always reads back as typed. The joiners that real scripts
+and emoji need are allowed. Invites keep the hashes; this module never stores anything.
+"""
+
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -234,8 +246,6 @@ def verify_identity_proof(
     for candidate in health_card_number_candidates(
         normalize_health_card_number(proof.health_card_number)
     ):
-        candidate_hash = hash_identity_value(
-            secret, salt.strip(), "health_card_number", candidate
-        )
+        candidate_hash = hash_identity_value(secret, salt.strip(), "health_card_number", candidate)
         health_card_matches |= compare_digest(candidate_hash, health_card_hash or "")
     return email_matches and date_of_birth_matches and health_card_matches

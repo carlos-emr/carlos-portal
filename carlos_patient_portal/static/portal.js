@@ -1,3 +1,18 @@
+// What a button's changed words alone do not announce (Copied, Copy failed, Revealing..., Password
+// could not be revealed) is written to the page's polite live region (_live_status.jinja). It is
+// in the HTML from the start, empty, so the first message is announced; the text is cleared and
+// set again so that the same words twice in a row are announced twice.
+const announce = (message) => {
+  const liveStatus = document.getElementById("portal-live-status");
+  if (!liveStatus) {
+    return;
+  }
+  liveStatus.textContent = "";
+  window.setTimeout(() => {
+    liveStatus.textContent = message;
+  }, 60);
+};
+
 // A revealed password must not outlive the page's session, nor stay on a page left hidden
 // (carlos-emr/mycarlos#194). It is cleared at once when the session ends (signing out here or in
 // another tab of this browser) and when the page itself goes (it is left, or put in the
@@ -116,6 +131,7 @@ document.addEventListener("click", (event) => {
   const generation = revealGeneration;
   revealButton.disabled = true;
   revealButton.textContent = revealButton.dataset.revealingLabel || "Revealing...";
+  announce(revealButton.textContent);
   const requestBody = new URLSearchParams({
     csrf_token: csrfToken,
     current_password: passwordInput.value,
@@ -171,6 +187,7 @@ document.addEventListener("click", (event) => {
       revealButton.textContent = (
         revealButton.dataset.revealFailedLabel || "Password could not be revealed."
       );
+      announce(revealButton.textContent);
       window.setTimeout(() => {
         revealButton.textContent = revealButton.dataset.revealLabel || "Reveal";
         revealButton.disabled = false;
@@ -266,11 +283,13 @@ document.addEventListener("click", (event) => {
   void copyPromise
     .then(() => {
       copyButton.textContent = copyButton.dataset.copiedLabel || "Copied";
+      announce(copyButton.textContent);
     })
     .catch(() => {
       copyButton.textContent = (
         copyButton.dataset.copyFailedLabel || "Select and copy manually"
       );
+      announce(copyButton.textContent);
       target.focus();
       const selection = window.getSelection();
       if (!(target instanceof HTMLInputElement) && selection) {
@@ -496,3 +515,142 @@ if (bookingStatus instanceof HTMLElement) {
     }, remainingMs);
   }
 }
+
+// Linked devices (issue 100): each moment is first the written date (what a page without script, and a
+// screen reader, get). Where the browser can say it as a relative time ("3 days ago", in the
+// page's language), that is what is shown; the written date stays as the title (hover) and is
+// read after it by a screen reader.
+const relativeUnits = [
+  ["year", 365 * 24 * 60 * 60 * 1000],
+  ["month", 30 * 24 * 60 * 60 * 1000],
+  ["day", 24 * 60 * 60 * 1000],
+  ["hour", 60 * 60 * 1000],
+  ["minute", 60 * 1000],
+];
+// "3 days ago", "last month", "now": whole units, rounded down, so 45 days is "last month", never "2
+// months ago"; a moment in the future (a device clock ahead of the portal's) or under a minute ago
+// is "now", never "in 3 minutes".
+const relativeText = (formatter, elapsed) => {
+  if (elapsed > -60 * 1000) {
+    return formatter.format(0, "second");
+  }
+  const age = -elapsed;
+  const [unit, size] = relativeUnits.find(([, ms]) => age >= ms);
+  return formatter.format(-Math.floor(age / size), unit);
+};
+const showRelativeTimes = () => {
+  if (typeof Intl === "undefined" || typeof Intl.RelativeTimeFormat !== "function") {
+    return;
+  }
+  // Nothing to do where there is no page to read (the client tests run this file against a
+  // reduced document).
+  if (!document.documentElement || typeof document.querySelectorAll !== "function") {
+    return;
+  }
+  const formatter = new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, {
+    numeric: "auto",
+  });
+  for (const element of document.querySelectorAll("time[data-relative]")) {
+    const moment = Date.parse(element.getAttribute("datetime") || "");
+    if (Number.isNaN(moment) || element.dataset.relativeDone === "1") {
+      continue;
+    }
+    const written = element.textContent;
+    element.textContent = relativeText(formatter, moment - Date.now());
+    element.dataset.relativeDone = "1";
+    const full = document.createElement("span");
+    full.className = "mycarlos-time-full";
+    full.textContent = ` (${written})`;
+    element.append(full);
+  }
+};
+showRelativeTimes();
+
+// Preferences > Appearance: a choice applies the moment it is made, with no Save click. The page's
+// data-theme changes at once (the same attribute the server puts on <html> for the first paint, so
+// the two never disagree) and the choice is posted in the background with the form's own CSRF
+// token. If it is not saved, the page goes back to the stored choice and says so, so it never
+// shows a look that will not be there next time. Without script the form's own Save button (inside
+// <noscript>) posts it as before.
+const APPEARANCE_CHOSEN_THEMES = ["light", "dark", "high-contrast"];
+const APPEARANCE_COLOR_SCHEMES = { light: "light", dark: "dark", "high-contrast": "dark" };
+const applyAppearance = (theme) => {
+  const root = document.documentElement;
+  if (!root) {
+    return;
+  }
+  if (APPEARANCE_CHOSEN_THEMES.includes(theme)) {
+    root.setAttribute("data-theme", theme);
+  } else {
+    root.removeAttribute("data-theme");
+  }
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) {
+    meta.setAttribute("content", APPEARANCE_COLOR_SCHEMES[theme] || "light dark");
+  }
+};
+const setupAppearanceForm = () => {
+  if (typeof document.querySelector !== "function") {
+    return;
+  }
+  const form = document.querySelector("form[data-appearance-form]");
+  if (!(form instanceof HTMLFormElement) || typeof fetch !== "function") {
+    return;
+  }
+  const checkedTheme = () => {
+    const checked = form.querySelector('input[name="theme"]:checked');
+    return checked instanceof HTMLInputElement ? checked.value : "system";
+  };
+  // What the server holds. Saves go one after another, so quick clicks end on the last choice.
+  let storedTheme = checkedTheme();
+  let saving = Promise.resolve();
+  let latest = 0;
+  form.addEventListener("change", (event) => {
+    const radio = event.target;
+    if (!(radio instanceof HTMLInputElement) || radio.name !== "theme") {
+      return;
+    }
+    const theme = radio.value;
+    const mine = ++latest;
+    applyAppearance(theme);
+    const tokenField = form.querySelector('input[name="csrf_token"]');
+    const body = new URLSearchParams({
+      theme,
+      csrf_token: tokenField instanceof HTMLInputElement ? tokenField.value : "",
+    });
+    saving = saving.then(() =>
+      fetch(form.action, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body,
+      })
+        .then((response) => {
+          // A redirect (the session ended: sign-in page) or a page that is not JSON is no save.
+          const type = response.headers ? response.headers.get("Content-Type") || "" : "";
+          if (!response.ok || response.redirected || !type.includes("json")) {
+            throw new Error("not saved");
+          }
+          storedTheme = theme;
+          announce(form.dataset.savedText || "");
+        })
+        .catch(() => {
+          if (mine !== latest) {
+            // A later click is still to be saved; it sets the look, so a failed earlier save
+            // must not put the old one back over it.
+            return;
+          }
+          applyAppearance(storedTheme);
+          const previous = form.querySelector(`input[name="theme"][value="${storedTheme}"]`);
+          if (previous instanceof HTMLInputElement) {
+            previous.checked = true;
+          }
+          announce(form.dataset.failedText || "");
+        }),
+    );
+  });
+};
+setupAppearanceForm();

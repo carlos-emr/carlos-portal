@@ -56,15 +56,9 @@ def auth_policy_from_settings(settings: Settings) -> AuthPolicy:
         session_ttl=timedelta(seconds=settings.session_ttl_seconds),
         session_idle_timeout=timedelta(seconds=settings.session_idle_timeout_seconds),
         mfa_code_ttl=timedelta(seconds=settings.mfa_code_ttl_seconds),
-        mfa_email_resend_cooldown=timedelta(
-            seconds=settings.mfa_email_resend_cooldown_seconds
-        ),
-        mfa_sms_resend_cooldown=timedelta(
-            seconds=settings.mfa_sms_resend_cooldown_seconds
-        ),
-        password_reset_token_ttl=timedelta(
-            seconds=settings.password_reset_token_ttl_seconds
-        ),
+        mfa_email_resend_cooldown=timedelta(seconds=settings.mfa_email_resend_cooldown_seconds),
+        mfa_sms_resend_cooldown=timedelta(seconds=settings.mfa_sms_resend_cooldown_seconds),
+        password_reset_token_ttl=timedelta(seconds=settings.password_reset_token_ttl_seconds),
         password_reset_request_cooldown=timedelta(
             seconds=settings.password_reset_request_cooldown_seconds
         ),
@@ -76,7 +70,6 @@ def auth_policy_from_settings(settings: Settings) -> AuthPolicy:
             else None
         ),
     )
-
 
 
 @dataclass

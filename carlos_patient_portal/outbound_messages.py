@@ -12,6 +12,17 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""The words of every email and SMS the portal sends, in the patient's language.
+
+Owns the subject and body for each outbound kind: sign-in codes, password reset, contact-change
+notices, booking-prompt notices, email-change confirmation and alarm, and the SMS code. Text comes
+from the translated catalog with a per-key English fallback, and an unknown locale is refused. A
+queued message keeps its language (`stored_outbound_locale`). The messages are deliberately thin:
+a booking notice says only that a message is waiting or has an update, never what it says, and no
+message carries clinical detail. The email-change alarm goes to the current address as the
+out-of-band warning of an unwanted change. Sending is `email_delivery` and `sms_delivery`.
+"""
+
 from dataclasses import dataclass
 
 from carlos_patient_portal.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, plural_text, portal_text

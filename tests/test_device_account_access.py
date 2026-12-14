@@ -187,7 +187,6 @@ def test_waiting_access_resumes_only_for_its_own_gateway(gateways):
             device_key_id=a[2].keys.device_key_id,
             removed_by="staff",
             now=datetime.fromtimestamp(NOW, tz=UTC),
-            mailbox_enabled=True,
         )
     access(a, True)
     assert ask(a[1], a[3]).status_code == 404

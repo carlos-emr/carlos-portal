@@ -29,11 +29,14 @@ from secrets import compare_digest
 from time import time
 from typing import TypeVar
 
-from sqlalchemy import Select, delete, func, select, text
+from sqlalchemy import Select, and_, case, delete, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from carlos_patient_portal.mailbox_codec import (
+    DAY_SECONDS,
+    FALLBACK_HOLD_SECONDS,
     LONG_MAX,
+    MAX_HOLD_SECONDS,
     MailboxRefusal,
     Upload,
     json_bytes,
@@ -74,6 +77,7 @@ class MailboxLimits:
     device_downloads_per_minute: int = 60
     device_receipts_per_minute: int = 120
     clinic_sync_pages_per_minute: int = 120
+    hold_days: int = 30
 
 
 DEFAULT_MAILBOX_LIMITS = MailboxLimits()
@@ -150,6 +154,31 @@ def mailbox_lock(
         session.add(device_quota)
         session.flush()
     return LockedMailbox(account, device, recipient, clinic, account_quota, device_quota)
+
+
+def device_max_hold(hold_days: int | None) -> int:
+    """The longest copy a device takes, from the `hold` of its listing (in days, None if absent).
+
+    Without `hold` it is a build from before the hold: 7 days. A value over 90 days is cut to 90
+    (the longest any copy may be); a shorter one is taken as said, never rounded up."""
+    if hold_days is None:
+        return FALLBACK_HOLD_SECONDS
+    return min(hold_days * DAY_SECONDS, MAX_HOLD_SECONDS)
+
+
+def record_device_hold(m: LockedMailbox, hold_days: int | None) -> None:
+    """Record what this device's own signed listing says it takes, raising or lowering it.
+
+    Keyed by the authenticated device (its row is locked by `mailbox_lock`), never by a device named
+    in a parameter: a new phone saying 90 days must not widen what an old phone is sent."""
+    max_hold = device_max_hold(hold_days)
+    if m.device_quota.max_hold_seconds != max_hold:
+        m.device_quota.max_hold_seconds = max_hold
+
+
+def hold_limit(m: LockedMailbox, limits: MailboxLimits) -> int:
+    """The longest copy this device may be sent: the clinic's hold, cut to what the device takes."""
+    return min(limits.hold_days * DAY_SECONDS, m.device_quota.max_hold_seconds)
 
 
 def next_sequence(row: MailboxClinic | MailboxDevice, name: str) -> int:
@@ -395,6 +424,14 @@ def admit_upload(
         }, 200
     if value["created_at"] > now + 30 or value["expires_at"] <= now:
         raise MailboxRefusal("invalid_delivery")
+    # A copy that would outlive what this device takes is refused, not stored: the device would
+    # refuse it at pickup, and the clinic's hold caps every device. A repeat of a stored copy is
+    # answered above, whatever the device has said since.
+    if value["expires_at"] - value["created_at"] > hold_limit(m, limits):
+        # Its own code, so CARLOS can tell "longer than this clinic or device holds" from a
+        # malformed copy. A CARLOS from before the hold reads an unknown code as portal_failure,
+        # still terminal.
+        raise MailboxRefusal("hold_exceeded")
     for row, max_bytes, max_copies in (
         (m.device_quota, limits.device_bytes, limits.device_copies),
         (m.account_quota, limits.account_bytes, limits.account_copies),
@@ -543,14 +580,22 @@ def accept_receipt(
     return {"status": "picked_up"}
 
 
-def remove_waiting(session: Session, m: LockedMailbox, *, now: int) -> None:
+def _record_device_removal(session: Session, m: LockedMailbox, *, now: int) -> None:
     if not m.device_quota.removal_event_recorded:
         append_event(session, m, kind="device_removed", payload={}, now=now, budget="control")
         m.device_quota.removal_event_recorded = True
+
+
+def remove_waiting(session: Session, m: LockedMailbox, *, now: int) -> None:
+    _record_device_removal(session, m, now=now)
     copies = list(
         session.scalars(
             select(MailboxCopy)
-            .where(MailboxCopy.device_id == m.device.id, MailboxCopy.status == "waiting")
+            .where(
+                MailboxCopy.clinic_id == m.clinic.clinic_id,
+                MailboxCopy.device_id == m.device.id,
+                MailboxCopy.status == "waiting",
+            )
             .order_by(MailboxCopy.delivery_id)
             .with_for_update()
         )
@@ -642,29 +687,78 @@ def prune_collected_events(session: Session, clinic: MailboxClinic, *, limit: in
 def expire_batch(
     session_factory: sessionmaker[Session],
     *,
+    clinic_id: str,
     limit: int = 100,
     clock: Callable[[], int | float] = time,
 ) -> int:
+    """Web worker sweep, including whole-device repair for legacy removed devices."""
+    return _sweep_due_copies(
+        session_factory,
+        limit=limit,
+        clock=clock,
+        clinic_id=clinic_id,
+        dry_run=False,
+        reconcile_removed_devices=True,
+    )
+
+
+def expire_due_clinic_copies(
+    session_factory: sessionmaker[Session], *, clinic_id: str, limit: int, dry_run: bool
+) -> int:
+    """Scheduled retention expires only the selected clinic's due copies."""
+    return _sweep_due_copies(
+        session_factory,
+        limit=limit,
+        clock=time,
+        clinic_id=clinic_id,
+        dry_run=dry_run,
+        reconcile_removed_devices=False,
+    )
+
+
+def _sweep_due_copies(
+    session_factory: sessionmaker[Session],
+    *,
+    limit: int,
+    clock: Callable[[], int | float],
+    clinic_id: str,
+    dry_run: bool,
+    reconcile_removed_devices: bool,
+) -> int:
     # Candidate SELECT takes NO delivery lock. Each owned transition gets full normal order.
-    with session_factory() as session:
-        candidates = list(
-            session.execute(
-                select(MailboxCopy.account_id, MailboxCopy.device_key_id, MailboxCopy.delivery_id)
-                .where(MailboxCopy.status == "waiting", MailboxCopy.expires_at <= int(clock()))
-                .order_by(MailboxCopy.expires_at, MailboxCopy.id)
-                .limit(limit)
-            )
+    statement = (
+        select(MailboxCopy.account_id, MailboxCopy.device_key_id, MailboxCopy.delivery_id)
+        .where(
+            MailboxCopy.clinic_id == clinic_id,
+            MailboxCopy.status == "waiting",
+            MailboxCopy.expires_at <= int(clock()),
         )
+        .order_by(MailboxCopy.expires_at, MailboxCopy.id)
+        .limit(limit)
+    )
+    with session_factory() as session:
+        candidates = list(session.execute(statement))
+    if dry_run:
+        return len(candidates)
     expired = 0
     for account_id, kid, delivery_id in candidates:
         with session_factory() as session, session.begin():
-            m = mailbox_lock(session, account_id=account_id, device_key_id=kid, allow_removed=True)
+            m = mailbox_lock(
+                session,
+                account_id=account_id,
+                device_key_id=kid,
+                clinic_id=clinic_id,
+                allow_removed=True,
+            )
             copy = copy_lock(session, m, delivery_id)
             now = int(clock())
             if copy is not None and copy.status == "waiting":
-                if m.device.status != "active":
+                if reconcile_removed_devices and m.device.status != "active":
                     remove_waiting(session, m, now=now)
                 elif copy.expires_at <= now:
+                    if m.device.status != "active":
+                        # Expiry may consume the last waiting row the repair worker could find.
+                        _record_device_removal(session, m, now=now)
                     terminate(session, m, copy, status="expired", now=now)
                     expired += 1
     return expired
@@ -794,3 +888,89 @@ def prune_terminal_copies(
             session.flush()
         deleted += 1
     return deleted
+
+
+@dataclass(frozen=True)
+class MailboxBacklog:
+    """What sending to myCarlos looks like from the portal, as counts and epoch times only.
+
+    For the operator's alerts (a document nobody picked up, CARLOS no longer collecting events):
+    never a recipient, device, delivery or clinic id, so it is safe for whoever reads the probe.
+    """
+
+    waiting: int
+    oldest_waiting_created_at: int | None
+    expiring_within_24h: int
+    overdue_unswept: int
+    expired_unpicked_24h: int
+    unacked_events: int
+    oldest_unacked_event_at: int | None
+
+    def as_readiness(self, now: int) -> dict[str, int | None]:
+        """The readiness block: ages in seconds from `now` (never negative), `None` when empty."""
+
+        def age(at: int | None) -> int | None:
+            return None if at is None else max(0, now - at)
+
+        return {
+            "waiting": self.waiting,
+            "oldest_waiting_age_seconds": age(self.oldest_waiting_created_at),
+            "expiring_within_24h": self.expiring_within_24h,
+            "overdue_unswept": self.overdue_unswept,
+            "expired_unpicked_24h": self.expired_unpicked_24h,
+            "unacked_events": self.unacked_events,
+            "oldest_unacked_event_age_seconds": age(self.oldest_unacked_event_at),
+        }
+
+
+def summarize_mailbox_backlog(session: Session, *, now: int) -> MailboxBacklog:
+    """Read-only totals over every clinic on this portal; it takes no lock and writes nothing.
+
+    - waiting: copies not yet picked up, expired or removed, and the oldest one's creation time;
+    - expiring_within_24h: waiting copies whose hold ends within the next day, not yet past
+      it (the patient's last chance);
+    - overdue_unswept: waiting copies already past their expiry that the expiry sweep has not
+      ended yet (any for long means the sweep is not running);
+    - expired_unpicked_24h: copies that expired unpicked in the last day (a document that never
+      reached the patient);
+    - unacked_events: events CARLOS has not collected yet (above each clinic's `acked_through`),
+      and the oldest one's time.
+    Three aggregate queries over indexed columns (`status`, and the unique
+    `(clinic_id, sequence)`). The waiting copies are bounded by their life (90 days at most) and
+    the expired ones by the terminal-copy retention, so neither count grows without limit; measured
+    at about 60 ms in all on SQLite with 100,000 copies and 100,000 events (see PR #171).
+    """
+    # One pass over the waiting copies (the status index), not one query per figure: a range on
+    # `expires_at` alone would also walk every terminal copy still kept as a tombstone.
+    overdue_case = case((MailboxCopy.expires_at <= now, 1), else_=0)
+    expiring_case = case(
+        (and_(MailboxCopy.expires_at > now, MailboxCopy.expires_at <= now + DAY_SECONDS), 1),
+        else_=0,
+    )
+    waiting, oldest_waiting, expiring, overdue = session.execute(
+        select(
+            func.count(MailboxCopy.id),
+            func.min(MailboxCopy.created_at),
+            func.sum(expiring_case),
+            func.sum(overdue_case),
+        ).where(MailboxCopy.status == "waiting")
+    ).one()
+    expired = session.scalar(
+        select(func.count(MailboxCopy.id)).where(
+            MailboxCopy.status == "expired", MailboxCopy.terminal_at > now - DAY_SECONDS
+        )
+    )
+    unacked, oldest_unacked = session.execute(
+        select(func.count(MailboxEvent.id), func.min(MailboxEvent.occurred_at))
+        .join(MailboxClinic, MailboxClinic.clinic_id == MailboxEvent.clinic_id)
+        .where(MailboxEvent.sequence > MailboxClinic.acked_through)
+    ).one()
+    return MailboxBacklog(
+        waiting=int(waiting or 0),
+        oldest_waiting_created_at=None if oldest_waiting is None else int(oldest_waiting),
+        expiring_within_24h=int(expiring or 0),
+        overdue_unswept=int(overdue or 0),
+        expired_unpicked_24h=int(expired or 0),
+        unacked_events=int(unacked or 0),
+        oldest_unacked_event_at=None if oldest_unacked is None else int(oldest_unacked),
+    )

@@ -12,6 +12,17 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Writing audit events, and the activation-failure counts read back from them.
+
+Owns `record_audit_event`, the one way a row reaches `patient_portal_audit_events`, and the keyed
+hash (`hash_sensitive_reference`, HMAC-SHA256 under the audit hash secret) that callers apply to
+anything an attacker supplies, such as a client address or a token, before it is stored. A row
+holds identifiers, hashes, a resource type and id, and a short reason code, never a raw token, a
+password, an identity proof or message text. Activation's rate limit reads its counts from these
+rows (`summarize_recent_activation_failures`), so the audit trail and the throttle cannot
+disagree. Retention, pruning and export of the rows belong to `maintenance`.
+"""
+
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256

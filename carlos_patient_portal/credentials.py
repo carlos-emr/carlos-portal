@@ -12,6 +12,18 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
+"""Password hashing and the username and password rules.
+
+Owns the process-wide Argon2 hasher and the semaphore that bounds how many hashes run at once.
+Peak memory is the concurrency times the memory cost, so a deployment tunes both together through
+`configure_password_hashing`. It also owns `validate_username` and `validate_password`. Password
+rules follow NIST guidance: a length range, a strength score, and an in-process blocklist of
+common bases that also catches predictable suffixes and the account's own details. There are no
+composition rules, and a candidate password is never sent to an outside breach service, so
+validation never discloses one and never fails open when the network is down. Callers decide when
+to check; sign-in and lockout are `auth`.
+"""
+
 import re
 from threading import BoundedSemaphore
 from unicodedata import normalize

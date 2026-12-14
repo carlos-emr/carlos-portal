@@ -185,9 +185,7 @@ def downgrade() -> None:
         )
     ).scalar_one()
     account_staff_identity_count = connection.execute(
-        sa.text(
-            "select count(*) from patient_portal_accounts where locked_by_id is not null"
-        )
+        sa.text("select count(*) from patient_portal_accounts where locked_by_id is not null")
     ).scalar_one()
     contact_review_metadata_count = connection.execute(
         sa.text(

@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from carlos_patient_portal.audit import record_audit_event
 from carlos_patient_portal.config import Settings
 from carlos_patient_portal.device_identity import (
     DEVICE_ASSERTION_HEADER,
@@ -35,7 +36,12 @@ from carlos_patient_portal.device_identity import (
     lock_active_device_account,
     verify_device_assertion,
 )
-from carlos_patient_portal.internal_routes import InternalRouteDependencies, InternalRuntime
+from carlos_patient_portal.internal_routes import (
+    INTERNAL_ACCOUNT_NOT_FOUND_DETAIL,
+    InternalRouteDependencies,
+    InternalRuntime,
+    device_max_holds,
+)
 from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.mailbox import (
     LockedMailbox,
@@ -49,6 +55,7 @@ from carlos_patient_portal.mailbox import (
     mailbox_lock,
     outer_record,
     rate,
+    record_device_hold,
     record_request_anchor,
 )
 from carlos_patient_portal.mailbox_codec import (
@@ -66,7 +73,14 @@ from carlos_patient_portal.mailbox_models import (
     MailboxCopy,
     MailboxProof,
 )
-from carlos_patient_portal.models import PatientPortalAccount
+from carlos_patient_portal.models import (
+    AUDIT_ACTOR_TYPE_SYSTEM,
+    AUDIT_EVENT_MYCARLOS_DEVICE_LIST,
+    AUDIT_OUTCOME_SUCCESS,
+    MYCARLOS_DEVICE_STATUS_ACTIVE,
+    PatientPortalAccount,
+    PatientPortalMyCarlosDevice,
+)
 from carlos_patient_portal.routes.mycarlos import signed_path
 from carlos_patient_portal.runtime import PortalRuntime
 from carlos_patient_portal.staff_identity import staff_request_hash
@@ -74,6 +88,7 @@ from carlos_patient_portal.system_jobs import (
     JOB_DELIVERY_SYNC,
     PERMISSION_DELIVERY_EVENTS_ACK,
     PERMISSION_DELIVERY_EVENTS_READ,
+    PERMISSION_DELIVERY_HOLDS_READ,
     PERMISSION_DELIVERY_UPLOAD,
 )
 
@@ -133,6 +148,27 @@ def listing_accept(value: str) -> frozenset[str]:
     ):
         raise MailboxRefusal("invalid_cursor")
     return ACCEPTED_LISTING_KINDS.intersection(kinds)
+
+
+# The longest hold a myCarlos says it takes, in the listing's `hold` (the hold-length design):
+# `90d` from a build that accepts a copy living up to 90 days. A device without it is a 7-day
+# reader. Every listing records it on the device (stage 2, `record_device_hold`), and an upload
+# longer than the device takes, or than the clinic's hold, is refused.
+#
+# Only a malformed value is refused. A well-formed one this portal does not know (a later
+# build's `120d`, a shorter `30d`) is accepted, like an unknown kind in `accept`: a refused
+# listing makes myCarlos ask again without its other options, `accept` included, so refusing a
+# value the phone learned before the portal did would cut it off from kinded copies (and, past
+# the cursor, for good). When the value is recorded it is taken as the device's own maximum:
+# never rounded up, so a device saying `30d` never gets a longer copy.
+LISTING_HOLD = re.compile(r"[1-9][0-9]{0,2}d")
+
+
+def listing_hold(value: str) -> int:
+    """The longest hold the device takes, in days; refuses a malformed value."""
+    if not LISTING_HOLD.fullmatch(value):
+        raise MailboxRefusal("invalid_cursor")
+    return int(value[:-1])
 
 
 def query_values(
@@ -235,10 +271,11 @@ def register_device_mailbox_routes(app: FastAPI, runtime: PortalRuntime) -> None
             _body: bytes,
         ) -> Response:
             after, limit, values = query_values(
-                request, {"after", "through", "limit", "accept"}, maximum=100, default=50
+                request, {"after", "through", "limit", "accept", "hold"}, maximum=100, default=50
             )
             if "accept" in values:
                 listing_accept(values["accept"])
+            hold_days = listing_hold(values["hold"]) if "hold" in values else None
             through = (
                 cursor(values["through"])
                 if "through" in values
@@ -262,6 +299,9 @@ def register_device_mailbox_routes(app: FastAPI, runtime: PortalRuntime) -> None
                 now=now,
                 limits=limits,
             )
+            # Every listing says what this device takes (the query string is signed with the
+            # rest of the request), so the next copy CARLOS seals for it fits.
+            record_device_hold(m, hold_days)
             rows = list(
                 session.scalars(
                     select(MailboxCopy)
@@ -491,6 +531,83 @@ def register_internal_mailbox_routes(
                 return refusal_response(exc)
 
         return await run_in_threadpool(operation)
+
+    @app.get(
+        "/internal/carlos/patients/{demographic_no}/mycarlos/device-holds",
+        dependencies=[Depends(body_guard(0))],
+    )
+    def device_holds(
+        demographic_no: int,
+        principal: Annotated[
+            JobPrincipal,
+            Depends(
+                deps.job_principal_requiring(JOB_DELIVERY_SYNC, PERMISSION_DELIVERY_HOLDS_READ)
+            ),
+        ],
+    ) -> Response:
+        """How long CARLOS may seal a copy for each of a patient's devices (hold design, stage 3).
+
+        The clinic's hold and, per active device, the longest copy its own last listing said it
+        takes (7 days before it has said one). CARLOS seals for min(the two) and reads this once
+        per new copy. It is advice, never authority: the upload's `hold_exceeded` check still
+        refuses any copy longer than the device takes. A CARLOS from before stage 3 never calls
+        it, and one that meets a portal without it (any 404) seals 7 days, which is why every 404
+        here must also be a 404 on the upload: an unknown account (as the upload's own lookup),
+        a refused job (the same delivery job key) or delivery switched off (neither registered).
+        Only key ids and holds: no names, keys or dates.
+        """
+        # The shared account-lookup 404, as the staff device list answers. CARLOS reads no 404 body.
+        not_found = response({"detail": INTERNAL_ACCOUNT_NOT_FOUND_DETAIL}, 404)
+        if not 1 <= demographic_no <= 2147483647:
+            return not_found
+        with runtime.session_factory() as session, session.begin():
+            account_id = session.scalar(
+                select(PatientPortalAccount.id).where(
+                    PatientPortalAccount.clinic_id == principal.clinic_id,
+                    PatientPortalAccount.demographic_no == demographic_no,
+                )
+            )
+            if account_id is None:
+                return not_found
+            devices = list(
+                session.scalars(
+                    select(PatientPortalMyCarlosDevice)
+                    .where(
+                        PatientPortalMyCarlosDevice.account_id == account_id,
+                        PatientPortalMyCarlosDevice.status == MYCARLOS_DEVICE_STATUS_ACTIVE,
+                    )
+                    .order_by(PatientPortalMyCarlosDevice.id)
+                )
+            )
+            holds = device_max_holds(session, devices)
+            # One row per read, as the staff device list writes, under its event type (no new
+            # type, so no migration): the delivery job as a system actor.
+            record_audit_event(
+                session,
+                event_type=AUDIT_EVENT_MYCARLOS_DEVICE_LIST,
+                outcome=AUDIT_OUTCOME_SUCCESS,
+                actor_type=AUDIT_ACTOR_TYPE_SYSTEM,
+                actor=principal.display_name,
+                actor_id=principal.actor_id,
+                clinic_id=principal.clinic_id,
+                demographic_no=demographic_no,
+                account_id=account_id,
+                resource_type="mycarlos_device_holds",
+                resource_id=str(account_id),
+                assertion_key_id=principal.key_id,
+                assertion_id=principal.assertion_id,
+            )
+            content = {
+                "hold_days": limits.hold_days,
+                "devices": [
+                    {
+                        "device_key_id": device.device_key_id,
+                        "max_hold_seconds": holds[device.id],
+                    }
+                    for device in devices
+                ],
+            }
+        return response(content)
 
     @app.get("/internal/carlos/mycarlos/delivery-events", dependencies=[Depends(body_guard(0))])
     def events(

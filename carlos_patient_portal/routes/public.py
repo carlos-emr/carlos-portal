@@ -31,7 +31,8 @@ from carlos_patient_portal.database import (
     check_database,
     check_database_schema_current,
 )
-from carlos_patient_portal.i18n import normalize_locale
+from carlos_patient_portal.i18n import normalize_locale, portal_text
+from carlos_patient_portal.mailbox import summarize_mailbox_backlog
 from carlos_patient_portal.models import utc_now
 from carlos_patient_portal.runtime import (
     PortalRuntime,
@@ -42,6 +43,7 @@ from carlos_patient_portal.self_signup import summarize_signup_backlog
 from carlos_patient_portal.web_support import (
     NOT_FOUND_DETAIL,
     is_safe_local_redirect,
+    request_locale,
     set_locale_cookie,
 )
 
@@ -58,7 +60,15 @@ def register_public_routes(
 
     @app.get("/")
     def index(request: Request) -> Response:
-        return render_index_response(request)
+        # `?signed_out=idle` is where the signed-in page sends a patient whose session ended for
+        # inactivity (#149). A fixed whitelist: the notice is chosen here by the one known reason,
+        # and nothing from the query string is ever echoed into the page.
+        notice = (
+            portal_text(request_locale(request))["signed_out_idle_notice"]
+            if request.query_params.get("signed_out") == "idle"
+            else None
+        )
+        return render_index_response(request, notice_message=notice)
 
     @app.get(
         "/locale/{locale_code}",
@@ -127,6 +137,25 @@ def register_public_routes(
             }
         }
 
+    def mycarlos_mailbox_backlog(session: Session) -> dict[str, object]:
+        """Copies waiting for patients and events waiting for CARLOS, for the sending alerts.
+
+        Counts and ages only, never PHI or an identifier. Informational like `self_signup`:
+        a backlog never makes the service unready, because taking the portal out of rotation
+        would not bring a patient or CARLOS's collector back. Absent when the mailbox is off.
+        """
+        if not settings.mycarlos_mailbox_enabled:
+            return {}
+        now = int(utc_now().timestamp())
+        try:
+            backlog = summarize_mailbox_backlog(session, now=now)
+        except SQLAlchemyError:
+            # Still informational: the probe stays up and says the numbers could not be read
+            # (null), which an alert script must treat as "unknown", never as "all clear".
+            session.rollback()
+            return {"mycarlos_mailbox": None}
+        return {"mycarlos_mailbox": backlog.as_readiness(now)}
+
     @app.get("/internal/readiness", include_in_schema=False)
     def readiness(
         _: Annotated[None, Depends(require_internal_health_token)],
@@ -159,7 +188,7 @@ def register_public_routes(
                 },
             )
 
-        backlog = self_signup_backlog(session)
+        backlog = self_signup_backlog(session) | mycarlos_mailbox_backlog(session)
         if settings.maintenance_mode:
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

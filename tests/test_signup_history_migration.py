@@ -95,10 +95,28 @@ def lineage_engine(request, tmp_path):
 
 
 def migrate(engine, target_revision, direction="upgrade"):
-    with engine.begin() as connection:
+    # SQLite rebuilds the referenced devices table (0037) only with foreign keys off, which env.py
+    # can arrange only on a connection that is not already in a transaction.
+    opened = engine.connect() if engine.dialect.name == "sqlite" else engine.begin()
+    with opened as connection:
         config = alembic_config_for_tests()
         config.attributes["connection"] = connection
         getattr(command, direction)(config, target_revision)
+
+
+MAILBOX_DEVICES = "patient_portal_mycarlos_mailbox_devices"
+HOLD = "max_hold_seconds"
+
+
+def lend_hold_length(engine):
+    """Add the hold column to a schema older than it; true when it was added."""
+    if HOLD in {column["name"] for column in sa.inspect(engine).get_columns(MAILBOX_DEVICES)}:
+        return False
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"ALTER TABLE {MAILBOX_DEVICES} ADD COLUMN {HOLD} INTEGER NOT NULL DEFAULT 604800"
+        )
+    return True
 
 
 def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mailbox=False):
@@ -203,6 +221,9 @@ def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mail
                 )
             )
     if mailbox:
+        # Today's mailbox code writes these rows, and it reads the hold length (0037). On an older
+        # revision the column is lent for the seeding only, so the history stays that revision's.
+        lent = lend_hold_length(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
         with factory() as session, session.begin():
             admit_upload(session, target(session), VALUE, now=NOW, limits=LIMITS)
@@ -222,6 +243,9 @@ def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mail
         upload = parse_upload(ref.frame(ref.canonical_json(outer), VALUE.sealed))
         with factory() as session, session.begin():
             admit_upload(session, target(session), upload, now=NOW, limits=LIMITS)
+        if lent:
+            with engine.begin() as connection:
+                connection.exec_driver_sql(f"ALTER TABLE {MAILBOX_DEVICES} DROP COLUMN {HOLD}")
 
 
 def snapshot(engine, *, versions=False):
@@ -245,6 +269,15 @@ def assert_preserved(engine, before):
                 tuple(row) for row in connection.execute(sa.select(*(table.c[n] for n in columns)))
             ]
             assert sorted(actual, key=repr) == rows
+
+
+def audit_event_types(inspector: sa.Inspector) -> frozenset[str]:
+    check = next(
+        c
+        for c in inspector.get_check_constraints("patient_portal_audit_events")
+        if c["name"] == "ck_patient_portal_audit_events_event_type"
+    )
+    return frozenset(re.findall(r"'([a-z][a-z_.]*)'", check["sqltext"]))
 
 
 def assert_schema_and_sequences(engine):
@@ -308,12 +341,7 @@ def assert_schema_and_sequences(engine):
             (i.name, tuple(column.name for column in i.columns), bool(i.unique))
             for i in table.indexes
         }
-    check = next(
-        c
-        for c in inspector.get_check_constraints("patient_portal_audit_events")
-        if c["name"] == "ck_patient_portal_audit_events_event_type"
-    )
-    assert frozenset(re.findall(r"'([a-z][a-z_.]*)'", check["sqltext"])) == EVENTS
+    assert audit_event_types(inspector) == EVENTS
     if engine.dialect.name == "postgresql":
         with engine.connect() as connection:
             schema = connection.scalar(sa.text("SELECT current_schema()"))
@@ -395,8 +423,9 @@ def test_should_roundtrip_empty_database_through_base_and_head(lineage_engine):
 
 def test_should_preserve_unrelated_retained_data_when_empty_signup_is_rolled_back(lineage_engine):
     engine = lineage_engine
-    # Start at sign-up, not the head: from the head a later revision's own downgrade (#81's
-    # 0022) runs first, and this checks only what sign-up's downgrade keeps and refuses.
+    # Capture the preceding revision's vocabulary, then isolate the sign-up upgrade and rollback.
+    migrate(engine, CODES)
+    previous_events = audit_event_types(sa.inspect(engine))
     migrate(engine, SIGNUP)
     seed(engine, job=True, link=True, mailbox=True)
     before = snapshot(engine)
@@ -404,14 +433,7 @@ def test_should_preserve_unrelated_retained_data_when_empty_signup_is_rolled_bac
     migrate(engine, CODES, "downgrade")
     assert "patient_portal_signup_requests" not in sa.inspect(engine).get_table_names()
     assert_preserved(engine, before)
-    check = next(
-        c
-        for c in sa.inspect(engine).get_check_constraints("patient_portal_audit_events")
-        if c["name"] == "ck_patient_portal_audit_events_event_type"
-    )
-    assert frozenset(re.findall(r"'([a-z][a-z_.]*)'", check["sqltext"])) == EVENTS - {
-        "signup.request"
-    }
+    assert audit_event_types(sa.inspect(engine)) == previous_events
     with engine.connect() as connection:
         assert MigrationContext.configure(connection).get_current_heads() == (CODES,)
     migrate(engine, "head")

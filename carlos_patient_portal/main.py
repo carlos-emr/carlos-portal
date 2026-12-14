@@ -24,7 +24,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from secrets import token_urlsafe
 from time import monotonic
 from typing import Annotated
@@ -51,6 +51,7 @@ from carlos_patient_portal.auth import (
     PortalSessionInvalidError,
     authenticate_session_token,
 )
+from carlos_patient_portal.body_limit import BodyLimitMiddleware
 from carlos_patient_portal.booking_prompts import count_unread_prompts_for_account
 from carlos_patient_portal.config import (
     DEFAULT_AUDIT_RETENTION_DAYS,
@@ -75,11 +76,17 @@ from carlos_patient_portal.models import (
     AUDIT_OUTCOME_FAILURE,
     AUDIT_OUTCOME_SUCCESS,
     PatientPortalBookingPrompt,
+    PatientPortalPaymentRequest,
 )
+from carlos_patient_portal.modules import PortalModule, effective_switches, install_module_gate
+from carlos_patient_portal.mycarlos_apns_wiring import HttpClient, availability_dispatch_for
+from carlos_patient_portal.mycarlos_waiting import count_waiting_for_account, has_active_device
+from carlos_patient_portal.payment_requests import count_unread_requests_for_account
 from carlos_patient_portal.presenters import (
     assemble_email_password_dashboard,
     assemble_messages,
     assemble_mycarlos_devices,
+    assemble_phone_confirmation,
 )
 from carlos_patient_portal.routes.activation import register_activation_routes
 from carlos_patient_portal.routes.auth import register_auth_routes, register_logout_route
@@ -96,6 +103,7 @@ from carlos_patient_portal.routes.signup import register_signup_routes
 from carlos_patient_portal.runtime import (
     FhirApiError,
     InMemoryRateLimiter,
+    PortalOperationalMetrics,
     PortalRuntime,
     RouteDependencies,
     auth_policy_from_settings,
@@ -105,6 +113,7 @@ from carlos_patient_portal.sms_delivery import PortalSmsSender, build_portal_sms
 from carlos_patient_portal.token_keys import PortalTokenKeys
 from carlos_patient_portal.unlock_secrets import load_unlock_secret_words
 from carlos_patient_portal.view_models import (
+    DocumentsTileViewModel,
     EmailPasswordDashboardViewModel,
     MessagesViewModel,
     MyCarlosViewModel,
@@ -152,6 +161,20 @@ from carlos_patient_portal.web_support import (
 
 logger = logging.getLogger(__name__)
 
+_REPORTED_HTTP_ERROR = "_carlos_portal_reported_http_error"
+
+
+def _redact_reported_http_error(record: logging.LogRecord) -> bool:
+    """Keep Uvicorn's error signal when it sees a fault the portal already reported."""
+    if record.msg == "Exception in ASGI application\n" and record.exc_info:
+        error = record.exc_info[1]
+        if isinstance(error, Exception) and vars(error).get(_REPORTED_HTTP_ERROR) is True:
+            record.msg = "Exception in portal HTTP request (%s)"
+            record.args = (type(error).__name__,)
+            record.exc_info = None
+            record.exc_text = None
+    return True
+
 
 _STATIC_MOUNT_PATH = "/static"
 _AUTH_POST_RATE_LIMIT_FLOWS = {
@@ -179,6 +202,7 @@ def build_portal_runtime(
     *,
     email_sender: PortalEmailSender | None = None,
     sms_sender: PortalSmsSender | None = None,
+    apns_http_client: HttpClient | None = None,
 ) -> PortalRuntime:
     # Development without a configured secret gets an ephemeral one, so tokens minted by this
     # process stay valid for its lifetime and nothing survives a restart.
@@ -239,6 +263,7 @@ def build_portal_runtime(
         max_requests=settings.auth_rate_limit_max_requests,
         max_buckets=settings.rate_limit_max_buckets,
     )
+    metrics = PortalOperationalMetrics()
     return PortalRuntime(
         settings=settings,
         database_engine=database_engine,
@@ -260,6 +285,12 @@ def build_portal_runtime(
             email_sender if email_sender is not None else build_portal_email_sender(settings)
         ),
         sms_sender=(sms_sender if sms_sender is not None else build_portal_sms_sender(settings)),
+        # iPhone push: None while it is off; a bad key file or a missing HTTP client stops the
+        # portal here, at start-up.
+        availability_dispatch=availability_dispatch_for(
+            settings, session_factory, apns_http_client, record_failure=metrics.record_failure
+        ),
+        operational_metrics=metrics,
     )
 
 
@@ -533,6 +564,9 @@ def register_exception_handlers(app: FastAPI, runtime: PortalRuntime) -> None:
         # its answer gets them here. An error answer is never cached.
         apply_standard_response_headers(request, response, runtime.settings)
         response.headers.setdefault("Cache-Control", "no-store")
+        # Starlette re-raises an unexpected fault after serving this response. Mark the
+        # original exception so the server log can omit its private detail and cause.
+        vars(exc)[_REPORTED_HTTP_ERROR] = True
         return response
 
     @app.exception_handler(OperationalError)
@@ -736,6 +770,9 @@ def register_security_middleware(app: FastAPI, runtime: PortalRuntime) -> None:
     # got counted: a credential-stuffing burst tripping auth_rate_limiter produced 429s that
     # were absent from operational_metrics, emitted no http_request log line and carried no
     # X-Request-ID, so /internal/metrics showed a quiet service for the duration of the attack.
+    # The body limit goes first, so it is innermost: its 413 still passes through the security
+    # headers and the request log.
+    app.add_middleware(BodyLimitMiddleware)
     app.middleware("http")(add_security_headers)
     app.middleware("http")(record_operational_signal)
 
@@ -792,6 +829,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         *,
         status_code: int = status.HTTP_200_OK,
         error_message: str | None = None,
+        notice_message: str | None = None,
     ) -> Response:
         csrf_token = create_csrf_token(runtime.token_keys.csrf)
         response = templates.TemplateResponse(
@@ -802,6 +840,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 settings=settings,
                 csrf_token=csrf_token,
                 error_message=error_message,
+                notice_message=notice_message,
             ),
             status_code=status_code,
         )
@@ -843,6 +882,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         try:
             return authenticate_session_token(
                 session,
+                clinic_id=settings.clinic_id,
                 session_token=supplied_token.strip(),
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -884,6 +924,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         try:
             return authenticate_session_token(
                 session,
+                clinic_id=settings.clinic_id,
                 session_token=supplied_token.strip(),
                 session_token_secret=runtime.token_keys.session,
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -918,6 +959,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             raise PortalSessionInvalidError()
         return authenticate_session_token(
             session,
+            clinic_id=settings.clinic_id,
             session_token=session_token,
             session_token_secret=runtime.token_keys.session,
             idle_timeout=runtime.auth_policy.session_idle_timeout,
@@ -938,6 +980,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         email_password_page: int = 1,
         email_password_filter_error: str | None = None,
         selected_message: PatientPortalBookingPrompt | None = None,
+        selected_payment_request: PatientPortalPaymentRequest | None = None,
         message_not_found: bool = False,
         message_error: str | None = None,
         authenticated_session: AuthenticatedPortalSession | None = None,
@@ -982,6 +1025,11 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 base_path=request.url_for("portal_email_passwords").path,
                 locale=request_locale(request),
             )
+        # The same answer the router's gate saw for this request (kept on the scope), so the page
+        # never lists what a link on it would 404.
+        switches = effective_switches(request.app, request.scope)
+        messages_on = switches[PortalModule.CLINIC_MESSAGES]
+        payment_requests_on = switches[PortalModule.PAYMENT_REQUESTS]
         messages: MessagesViewModel | None = None
         if active_module == "messages":
             messages = assemble_messages(
@@ -991,17 +1039,59 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 clinic_name=settings.clinic_name,
                 booking_phone=settings.clinic_booking_phone,
                 selected_prompt=selected_message,
+                selected_payment_request=selected_payment_request,
+                payment_instructions=settings.payment_instructions,
                 not_found=message_not_found,
                 timezone_name=settings.clinic_timezone,
                 locale=request_locale(request),
                 booking_locations=settings.resolved_booking_locations,
                 wait_minutes=settings.booking_choice_wait_minutes,
                 error=message_error,
+                messages_on=messages_on,
+                payment_requests_on=payment_requests_on,
+                # The choice and decline routes are this module's: off, no times are offered.
+                self_booking_on=switches[PortalModule.SELF_BOOKING],
             )
-        new_message_count = (
-            count_unread_prompts_for_account(session, authenticated_session.account.id)
-            if active_module == "dashboard"
-            else 0
+        new_message_count = 0
+        if active_module == "dashboard":
+            # Each counted by its own module, as the page lists them.
+            account_id = authenticated_session.account.id
+            if messages_on:
+                new_message_count += count_unread_prompts_for_account(session, account_id)
+            if payment_requests_on:
+                new_message_count += count_unread_requests_for_account(session, account_id)
+        documents_tile: DocumentsTileViewModel | None = None
+        # The clinic's Documents tile switch: off shows no tile at all and reads no count. The live
+        # tile links to the myCarlos page, which is off with linking and pickup, so that switch
+        # hides it too (and the greyed "Future" one, which would promise what is off).
+        documents_tile_on = (
+            switches[PortalModule.DOCUMENTS_TILE] and switches[PortalModule.MYCARLOS_LINK_PICKUP]
+        )
+        if (
+            active_module == "dashboard"
+            and documents_tile_on
+            and settings.mycarlos_delivery_enabled
+            and settings.mycarlos_mailbox_enabled
+        ):
+            account_id = authenticated_session.account.id
+            has_device = has_active_device(session, account_id)
+            documents_tile = DocumentsTileViewModel(
+                has_device=has_device,
+                waiting_count=(
+                    count_waiting_for_account(session, account_id, now=datetime.now(UTC))
+                    if has_device
+                    else 0
+                ),
+            )
+        # The Account tab shows the phone code field only for a number waiting for its code (#150).
+        phone_confirmation = (
+            assemble_phone_confirmation(
+                session,
+                authenticated_session.account,
+                code_ttl=timedelta(seconds=settings.phone_change_code_ttl_seconds),
+            )
+            if active_module == "account"
+            else None
         )
         csrf_token = create_csrf_token(runtime.token_keys.csrf)
         response = templates.TemplateResponse(
@@ -1019,7 +1109,12 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 email_passwords=email_passwords,
                 messages=messages,
                 new_message_count=new_message_count,
+                # The messages page lists both (modules.SHARED_ROUTE_MODULES): off only with both.
+                messages_tile_on=messages_on or payment_requests_on,
+                documents_tile=documents_tile,
+                documents_tile_on=documents_tile_on,
                 mycarlos=mycarlos,
+                phone_confirmation=phone_confirmation,
             ),
             status_code=status_code,
         )
@@ -1095,6 +1190,7 @@ def create_app(
     *,
     email_sender: PortalEmailSender | None = None,
     sms_sender: PortalSmsSender | None = None,
+    apns_http_client: HttpClient | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     # Before anything can serve a request, so no hash is ever produced with the module defaults
@@ -1109,6 +1205,7 @@ def create_app(
         settings,
         email_sender=email_sender,
         sms_sender=sms_sender,
+        apns_http_client=apns_http_client,
     )
 
     app = FastAPI(
@@ -1129,6 +1226,7 @@ def create_app(
     app.state.operational_metrics = runtime.operational_metrics
     app.state.unlock_secret_encryption_secret = runtime.unlock_secret_encryption_secret
     logging.getLogger("uvicorn.access").disabled = not settings.is_development
+    logging.getLogger("uvicorn.error").addFilter(_redact_reported_http_error)
     app.mount(
         _STATIC_MOUNT_PATH,
         _PortalStaticFiles(directory=str(PACKAGE_DIR / "static")),
@@ -1137,6 +1235,9 @@ def create_app(
     register_exception_handlers(app, runtime)
     register_security_middleware(app, runtime)
     register_app_routes(app, runtime)
+    # After the last route is registered, so every module route in app.router.routes is the one
+    # gated (see modules.install_module_gate). Every module is on until the clinic's switches exist.
+    install_module_gate(app)
     # Added last so it ends up outermost: Starlette prepends each middleware, so registering the
     # host check first would let request logging, metrics, maintenance responses, and rate-limit
     # bucket consumption all run for a request whose Host header is rejected a layer later.

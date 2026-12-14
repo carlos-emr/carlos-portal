@@ -60,8 +60,7 @@ _OUTBOX_LEASE_CHECK = (
 )
 
 _EMAIL_CHANGE_PROOF_CHECK = (
-    "status != 'confirmed' or "
-    "(email_confirmed_at is not null and phone_confirmed_at is not null)"
+    "status != 'confirmed' or (email_confirmed_at is not null and phone_confirmed_at is not null)"
 )
 
 

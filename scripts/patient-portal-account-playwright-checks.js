@@ -42,7 +42,6 @@
  *   export PYTHONPATH=.
  *   export PORTAL_BASE_URL=http://127.0.0.1:8491
  *   export PORTAL_ACCOUNT_FIXTURE_FILE="$PORTAL_ACCOUNT_CHECK_DIR/account-fixtures.json"
- *   export PORTAL_USE_DEVELOPMENT_MFA_CODE=true
  *   export PORTAL_SCREENSHOT_DIR="$PORTAL_ACCOUNT_CHECK_DIR/screenshots"
  *   python -m alembic -c alembic.ini upgrade head
  *   python tests/seed_browser_account.py
@@ -65,8 +64,8 @@
  * (the devcontainer's Postfix) it completes the step-up instead.
  *
  * Optional environment:
- *   PORTAL_USE_DEVELOPMENT_MFA_CODE=true to read codes rendered by a development server, otherwise
- *     they are read through PORTAL_MAIL_COMMAND (default /scripts/mail), as the main check does
+ *   PORTAL_MAIL_COMMAND (default /scripts/mail): the codes are read from the test inbox the
+ *     portal's SMTP settings point at, as the main check does (a portal prints no code, #135)
  *   PORTAL_CHROME_PATH=/path/to/chrome-or-chromium
  */
 
@@ -77,12 +76,12 @@ const { isIP } = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const { readCapturedMfaCode } = require('./patient-portal-mail-capture');
+const { assertNoSeriousAxeIssues } = require('./patient-portal-axe');
+const { mailRunner, readCapturedMfaCode } = require('./patient-portal-mail-capture');
 
 const baseUrl = validateBaseUrl(process.env.PORTAL_BASE_URL || 'http://127.0.0.1:8491');
 const fixturePath = process.env.PORTAL_ACCOUNT_FIXTURE_FILE
   || path.join(os.tmpdir(), 'patient-portal-account-fixtures.json');
-const useDevelopmentMfaCode = process.env.PORTAL_USE_DEVELOPMENT_MFA_CODE === 'true';
 const mailCommand = process.env.PORTAL_MAIL_COMMAND || '/scripts/mail';
 const screenshotDir = path.resolve(process.env.PORTAL_SCREENSHOT_DIR || os.tmpdir());
 const chromePath = process.env.PORTAL_CHROME_PATH || process.env.CHROME_PATH || '';
@@ -218,24 +217,11 @@ function sleep(milliseconds) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
-function runMailCommand(...args) {
-  return execFileSync(mailCommand, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 10000,
-  });
-}
+// The mail command when there is one, else the development mail outbox file (#135).
+const runMailCommand = mailRunner({ mailCommand, execFileSync });
 
 // readBrowserMfaCode: copied from scripts/patient-portal-playwright-checks.js.
 async function readBrowserMfaCode(page, expectedRecipient) {
-  if (useDevelopmentMfaCode) {
-    const code = await page.locator('[data-development-mfa-code]').getAttribute(
-      'data-development-mfa-code'
-    );
-    assert(code, 'development MFA code was not available');
-    return code;
-  }
-
   return readCapturedMfaCode({
     expectedRecipient,
     readLatest: () => runMailCommand('read', 'latest'),
@@ -286,6 +272,7 @@ async function assertAccessiblePage(page, surface) {
   assert(problems.imagesWithoutAlt === 0, `${surface} has an image without alt text`);
   assert(problems.unnamedControls.length === 0,
     `${surface} has unnamed controls: ${problems.unnamedControls.join(', ')}`);
+  await assertNoSeriousAxeIssues(page, surface);
 }
 
 function screenshotPath(name) {
@@ -428,9 +415,7 @@ async function signIn(page, account, { recipient = account.email, destination } 
   await waitForMfaCooldown(account);
   await open(page, '/');
   await fillSignIn(page, account.username, account.password);
-  if (!useDevelopmentMfaCode) {
-    runMailCommand('clear');
-  }
+  runMailCommand('clear');
   const loginResponse = await submit(page, signInButton(page), {
     pathname: portalPathname('/auth/login'),
   });
@@ -789,7 +774,8 @@ async function checkEmailChangeApplied(page, context) {
 
 // ---- Step 3: linked devices, removal confirmation, Keep and Remove ----
 async function checkLinkedDevices(page) {
-  await openModule(page, 'account', '/portal/account');
+  // The linked devices are on the Link myCarlos page (#100), not in the Account body.
+  await openModule(page, 'mycarlos_link', '/portal/mycarlos');
   const markupDevice = linkAccount.devices.find((device) => device.name.includes('<'));
   const keptDevice = linkAccount.devices.find((device) => device !== markupDevice);
   const unseenDevice = linkAccount.devices.find((device) => !device.seen);
@@ -851,7 +837,7 @@ async function checkLinkedDevices(page) {
   await assertAccessiblePage(page, 'device removal confirmation');
   // Keep leaves the device linked.
   await page.getByRole('link', { name: t('mycarlos_keep'), exact: true }).click();
-  await page.waitForURL((url) => url.pathname === portalPathname('/portal/account'));
+  await page.waitForURL((url) => url.pathname === portalPathname('/portal/mycarlos'));
   assert((await listedNames()).length === 2, 'Keep device removed a device');
   assert(await page.getByRole('status').filter({ hasText: t('mycarlos_removed') }).count() === 0,
     'Keep device reported a removal');
@@ -865,10 +851,20 @@ async function checkLinkedDevices(page) {
   );
   assert(removed.status() === 303, `removing a device returned ${removed.status()}`);
   await page.waitForURL((url) => (
-    url.pathname === portalPathname('/portal/account')
+    url.pathname === portalPathname('/portal/mycarlos')
     && url.searchParams.get('status') === 'mycarlos-device-removed'
   ));
+  // The focus is on the list's heading, and the result is read out by the status region.
+  assert(await page.evaluate(() => document.activeElement?.id) === 'mycarlos-devices-heading',
+    'after a removal the focus should be on the Linked devices heading');
   await page.getByRole('status').filter({ hasText: t('mycarlos_removed') }).waitFor();
+  // A status region already in the page is not announced, so the focused heading carries it.
+  assert(await page.evaluate(() => {
+    const heading = document.getElementById('mycarlos-devices-heading');
+    const notice = document.getElementById(heading?.getAttribute('aria-describedby') || '');
+    return notice?.getAttribute('role') === 'status'
+      && heading.closest('section') === notice.closest('section');
+  }), 'the focused Linked devices heading should be described by the removal notice');
   assert(JSON.stringify(await listedNames()) === JSON.stringify([keptDevice.name]),
     `only the other device should remain, got ${JSON.stringify(await listedNames())}`);
   assert(await removeLink(markupDevice).count() === 0, 'the removed device still has a link');
@@ -1055,9 +1051,7 @@ async function checkMfaProofGate(page, context) {
 
   // A mail server is configured: complete the step-up, then the gate opens again.
   await waitForMfaCooldown(linkAccount);
-  if (!useDevelopmentMfaCode) {
-    runMailCommand('clear');
-  }
+  runMailCommand('clear');
   const stepUp = await submit(page, verifyButton, {
     pathname: portalPathname('/portal/mycarlos/mfa'),
   });
@@ -1581,9 +1575,7 @@ async function checkRevealThroughTabSwitch(page, context) {
   }
 
   try {
-    if (!useDevelopmentMfaCode) {
-      runMailCommand('clear');
-    }
+    runMailCommand('clear');
     const lock = await newPage('lock');
     await checkWrongPasswordsAndLockout(lock.page, lock.context);
 

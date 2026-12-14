@@ -15,7 +15,7 @@
 """M3 durable opaque proofs, isolated from primary document ciphertext.
 
 Migration 0018 creates these tables, and deploy/postgresql-audit-roles.sql grants them to the
-runtime role (see "Rolling out 0018" in the README).
+runtime role (see "Rolling out 0018" in docs/setup.md).
 """
 
 from sqlalchemy import (

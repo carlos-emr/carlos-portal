@@ -27,6 +27,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from carlos_patient_portal import internal_routes
+from carlos_patient_portal.device_identity import record_device_seen
+from carlos_patient_portal.mailbox_models import MailboxDevice
 from carlos_patient_portal.models import (
     AUDIT_EVENT_JOB_AUTH_REFUSED,
     AUDIT_EVENT_MYCARLOS_CLINIC_KEYS_PUBLISH,
@@ -474,6 +476,51 @@ def test_staff_read_the_recipient_id_and_every_device_with_its_public_keys() -> 
     assert (row.actor_type, row.demographic_no, row.account_id) == ("staff", 1234, account_id)
 
 
+def test_staff_read_when_a_device_was_last_seen_and_its_vault_head_anchor() -> None:
+    app = mycarlos_app()
+    seed_patient(app, 1234, [("phone", "active")])
+    path = "/internal/carlos/patients/1234/mycarlos/devices"
+    client = TestClient(app)
+    unseen = client.get(path, headers=staff(MANAGE)).json()["devices"][0]
+    assert (unseen["last_seen_at"], unseen["vault_head_link"], unseen["vault_head_link_at"]) == (
+        None,
+        None,
+        None,
+    )
+    with app.state.session_factory() as session:
+        device_id = session.scalars(select(PatientPortalMyCarlosDevice)).one().id
+    record_device_seen(app.state.session_factory, device_id, anchor="ab" * 32)
+    seen = client.get(path, headers=staff(MANAGE)).json()["devices"][0]
+    assert seen["last_seen_at"] is not None and seen["vault_head_link_at"] is not None
+    assert seen["vault_head_link"] == "ab" * 32
+    # Only the moment and the device's own anchor: no address, agent or request detail.
+    assert set(seen) == set(unseen)
+
+
+def test_staff_read_the_clinic_hold_and_what_each_device_takes() -> None:
+    """Hold design stage 2: what CARLOS needs to seal each copy for min(clinic hold, device)."""
+    app = mycarlos_app(mycarlos_mailbox_hold_days=45)
+    seed_patient(app, 1234, [("phone", "active"), ("laptop", "active")])
+    with app.state.session_factory() as session, session.begin():
+        phone = session.scalars(
+            select(PatientPortalMyCarlosDevice).where(
+                PatientPortalMyCarlosDevice.device_key_id == device_key_id("phone")
+            )
+        ).one()
+        session.add(MailboxDevice(device_id=phone.id, max_hold_seconds=7776000))
+    body = (
+        TestClient(app)
+        .get("/internal/carlos/patients/1234/mycarlos/devices", headers=staff(MANAGE))
+        .json()
+    )
+    assert body["hold_days"] == 45
+    # The laptop has never listed since the portal records it: a 7-day reader.
+    assert {d["device_key_id"]: d["max_hold_seconds"] for d in body["devices"]} == {
+        device_key_id("phone"): 7776000,
+        device_key_id("laptop"): 604800,
+    }
+
+
 def test_an_account_with_no_device_yet_has_no_recipient_id() -> None:
     app = mycarlos_app()
     seed_patient(app, 1234, [])
@@ -483,7 +530,7 @@ def test_an_account_with_no_device_yet_has_no_recipient_id() -> None:
     response = TestClient(app).get(
         "/internal/carlos/patients/1234/mycarlos/devices", headers=staff(MANAGE)
     )
-    assert response.json() == {"recipient_id": None, "devices": []}
+    assert response.json() == {"recipient_id": None, "hold_days": 30, "devices": []}
 
 
 def test_a_patient_without_a_portal_account_is_not_found() -> None:

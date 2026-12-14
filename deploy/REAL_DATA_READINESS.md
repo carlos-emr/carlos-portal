@@ -1,5 +1,11 @@
 # Real-data readiness record
 
+- **Covers:** the checks a clinic deployment must pass, with evidence, before it holds real patient
+  information.
+- **For:** operators and the clinic's approvers.
+- **Source of truth:** this record; `carlos-patient-portal-preflight` automates part of it.
+- **Last verified:** against main `062a65d93c3`, 8 Dec 2026.
+
 Complete this record for each clinic deployment before any real patient information is created,
 imported, or transmitted. Attach evidence to the clinic's change record; a checked box without a
 test result, ticket, or named approver is not evidence.
@@ -47,6 +53,10 @@ test result, ticket, or named approver is not evidence.
       pruning.
 - [ ] If self sign-up is turned on, confirm CARLOS collects the requests end to end and alert on
       the sign-up backlog and its oldest request age in readiness.
+- [ ] If myCarlos sending is turned on, alert on readiness's `mycarlos_mailbox` block (oldest
+      waiting copy, unpicked expiries, overdue copies the sweep has not ended, uncollected
+      events; a `null` block is "unknown") and run
+      the drill once: stop CARLOS's collector and watch `oldest_unacked_event_age_seconds` grow.
 - [ ] Exercise session, internal API, outbox, and unlock-key rotation procedures.
 
 ## Patient safety, privacy, and access

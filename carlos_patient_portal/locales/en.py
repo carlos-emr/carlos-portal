@@ -90,6 +90,21 @@ TEXT: dict[str, str] = {
     "booking_prompt_suggested_by_clinic": "Your clinic suggested this appointment.",
     "booking_prompt_title_annual_exam": "Book your annual exam",
     "booking_prompt_title_follow_up": "Book a follow-up appointment",
+    "payment_request_amount": "Amount due",
+    "payment_request_contact": "Please contact {clinic_name} to arrange payment.",
+    "payment_request_due": "Due {due}",
+    "payment_request_how_to_pay": "How to pay",
+    "payment_request_includes_tax": "Includes {tax} in tax",
+    "payment_request_no_online": (
+        "You cannot pay on this site. The clinic marks this request paid once it has recorded "
+        "your payment."
+    ),
+    "payment_request_status_open": "Payment requested",
+    "payment_request_status_paid": "Payment received. Thank you.",
+    "payment_request_form_or_note_title": "A payment is requested for a form or note",
+    "payment_request_missed_appointment_title": ("A payment is requested for a missed appointment"),
+    "payment_request_other_title": "A payment is requested by your clinic",
+    "payment_request_uninsured_service_title": "A payment is requested for an uninsured service",
     "booking_prompt_title_lab_review": "Book an appointment to review your lab results",
     "booking_prompt_urgency_as_soon_as_possible": "Please book as soon as possible.",
     "booking_prompt_urgency_routine": "Please book at a time that suits you.",
@@ -182,7 +197,11 @@ TEXT: dict[str, str] = {
         "CARLOS chart details."
     ),
     "contact_change_success_heading": "Contact information updated",
+    "contact_email": "Email",
+    "contact_hours": "Hours",
+    "contact_phone": "Phone",
     "contact_the_clinic": "Contact the clinic",
+    "contact_website": "Website",
     "copy": "Copy",
     "copy_failed": "Select and copy manually",
     "copied": "Copied",
@@ -221,14 +240,13 @@ TEXT: dict[str, str] = {
     "date_of_birth_month_choose": "Choose a month",
     "date_of_birth_year": "Year",
     "date_to": "To date",
-    "development_mfa_code": (
-        "Development sign-in code (same code as sent by email, to make testing quicker, "
-        "will be removed later):"
-    ),
-    "development_reset_link": (
-        "Development password reset link (also sent by email when email is configured):"
-    ),
     "documents": "Documents",
+    "documents_link_mycarlos": "Link myCarlos to receive your documents on your device.",
+    "documents_nothing_waiting": "Nothing is waiting.",
+    "documents_waiting_one": "{count} document is waiting for you. Open myCarlos to receive it.",
+    "documents_waiting_other": (
+        "{count} documents are waiting for you. Open myCarlos to receive them."
+    ),
     "email": "Email",
     "email_codes_rate": "Email codes can be resent once per minute.",
     "email_password": "Document password",
@@ -246,6 +264,7 @@ TEXT: dict[str, str] = {
     "incorrect_username_or_password": "Incorrect Username or Password",
     "invite_code": "Invitation code",
     "language_aria_label": "Language",
+    "skip_to_content": "Skip to main content",
     "logo_alt": "CARLOS",
     "logout": "Logout",
     "message_back": "Back to messages",
@@ -268,6 +287,9 @@ TEXT: dict[str, str] = {
     "mfa_help_message": ("Contact {clinic_name} if you cannot receive or use your sign-in code."),
     "mfa_new_code_sent_email": "A new code was sent by email.",
     "mfa_new_code_sent_sms": "A new code was sent by SMS.",
+    "mfa_resumed_notice": (
+        "The sign-in code sent at {time} UTC is still valid. Enter it below. No new code was sent."
+    ),
     "mfa_rate_limited_one": "A code was sent recently. Try again in {seconds} second.",
     "mfa_rate_limited_other": "A code was sent recently. Try again in {seconds} seconds.",
     "mfa_resend": "Resend code",
@@ -279,14 +301,22 @@ TEXT: dict[str, str] = {
     "mfa_verify": "Verify",
     "mfa_verification_failed": "Two-step verification could not be completed.",
     "modal_close": "OK",
+    "idle_warning_title": "Your session is about to end",
+    "idle_warning_body": (
+        "For your privacy you will be signed out in {seconds} seconds unless you stay signed in."
+    ),
+    "idle_stay_signed_in": "Stay signed in",
+    "signed_out_idle_notice": "You were signed out because the page was idle.",
     "module_navigation": "Portal modules",
     "mfa_method": "Method",
     "new_password": "New password",
     "new_password_confirmation": "Confirm new password",
     "next": "Next",
-    "no_email_passwords": "No document passwords",
+    "no_email_passwords": (
+        "No document passwords yet. Passwords for encrypted documents your clinic sends outside "
+        "myCarlos (for example, a PDF by email) appear here when your clinic provides them."
+    ),
     "no_matching_email_passwords": "No matching document passwords",
-    "open_reset_page": "Open reset page",
     "password_label": "Password",
     "password_hidden": "Hidden",  # NOSONAR - translation label, not a credential
     "password_for": "Password for {subject}",
@@ -312,6 +342,20 @@ TEXT: dict[str, str] = {
     "password_reset_success": "Your password has been reset. Sign in with the new password.",
     "password_reset_success_heading": "Password reset",
     "password_reset_update": "Update password",
+    "preferences": "Preferences",
+    "preferences_appearance": "Appearance",
+    "preferences_appearance_legend": "Colour scheme",
+    "appearance_system": "System",
+    "appearance_light": "Light",
+    "appearance_dark": "Dark",
+    "appearance_high_contrast": "High contrast",
+    "appearance_high_contrast_help": "Stronger text and borders, and a thicker focus outline.",
+    "preferences_save": "Save preferences",
+    "preferences_saved": "Preferences saved.",
+    "preferences_save_failed": (
+        "Your choice could not be saved, so the page went back to the one before."
+    ),
+    "preferences_language": "Language",
     "password_updated": "Password updated",
     "patient_dashboard": "Patient dashboard",
     "phone": "Phone",
@@ -319,6 +363,10 @@ TEXT: dict[str, str] = {
     "phone_confirmation_code": "Phone confirmation code",
     "confirm_phone": "Confirm phone number",
     "resend_phone_confirmation": "Send another code",
+    "phone_confirmation_sent_to": "A confirmation code was sent by SMS to {number}.",
+    "phone_confirmation_expired": (
+        "The confirmation code sent to {number} has expired. Send another code."
+    ),
     "previous": "Previous",
     "provider": "Provider",
     "provider_options_truncated": (
@@ -499,7 +547,13 @@ MYCARLOS_TEXT: dict[str, str] = {
     "mycarlos_another": "Create another code",
     "mycarlos_linked": "Linked",
     "mycarlos_last_seen": "Last seen",
-    "mycarlos_empty": "No linked devices. Choose Link myCarlos to add one.",
+    "mycarlos_devices_moved": "Manage your linked devices on the Link myCarlos page.",
+    "mycarlos_status_active": "Active",
+    "mycarlos_status_stale": "Not seen recently",
+    "mycarlos_devices_empty_title": "No linked devices yet",
+    "mycarlos_devices_empty_body": (
+        "Create a code, then enter it in myCarlos to link your device to this account."
+    ),
     "mycarlos_remove_question": "Remove this device?",
     "mycarlos_remove_effect": (
         "This device will stop receiving new documents. To use it again, link it "

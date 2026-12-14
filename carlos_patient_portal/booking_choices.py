@@ -92,6 +92,10 @@ CHOICE_REFUSED_PROMPT_CLOSED = "prompt_closed"
 CHOICE_REFUSED_SLOT_UNAVAILABLE = "slot_unavailable"
 
 
+class BookingAccountInactiveError(BookingPromptNotFoundError):
+    """Staff disabled the account after the booking request authenticated."""
+
+
 class BookingChoiceUnavailableError(Exception):
     """The prompt cannot take a pick now: one is pending, or it is booked or declined."""
 
@@ -175,6 +179,22 @@ def _lock_prompt(
     if account_id is not None:
         statement = statement.where(PatientPortalBookingPrompt.account_id == account_id)
     return session.scalar(statement)
+
+
+def _lock_patient_decision_prompt(
+    session: Session, prompt_id: int, account: PatientPortalAccount
+) -> PatientPortalBookingPrompt | None:
+    prompt = _lock_prompt(session, prompt_id, clinic_id=account.clinic_id, account_id=account.id)
+    # Staff disable locks the account before its open prompts. After the prompt lock, read
+    # current status without taking an account lock in the opposite order.
+    if (
+        session.scalar(
+            select(PatientPortalAccount.status).where(PatientPortalAccount.id == account.id)
+        )
+        != ACCOUNT_STATUS_ACTIVE
+    ):
+        raise BookingAccountInactiveError()
+    return prompt
 
 
 def _pending_choice(session: Session, prompt_id: int) -> PatientPortalBookingChoice | None:
@@ -267,19 +287,7 @@ def choose_offered_slot(
     reaches the browser. Submitting the pick that is already pending again (a double click) returns
     it unchanged rather than refusing it.
     """
-    locked_prompt = _lock_prompt(
-        session, prompt_id, clinic_id=account.clinic_id, account_id=account.id
-    )
-    # Staff turning the account off lock each of its prompts that could take a pick, so either
-    # they wait for this pick and then cancel it, or this waited for them and now sees the
-    # account off. A plain read: locking the account here could deadlock with that path.
-    if (
-        session.scalar(
-            select(PatientPortalAccount.status).where(PatientPortalAccount.id == account.id)
-        )
-        != ACCOUNT_STATUS_ACTIVE
-    ):
-        raise BookingPromptNotFoundError()
+    locked_prompt = _lock_patient_decision_prompt(session, prompt_id, account)
     repeated = _same_pick_pending(session, locked_prompt, offered_slot_id)
     if repeated is not None:
         return repeated
@@ -346,9 +354,7 @@ def decline_offered_slots(
 
     Declining again a prompt already declined (a double click) returns it unchanged.
     """
-    locked_prompt = _lock_prompt(
-        session, prompt_id, clinic_id=account.clinic_id, account_id=account.id
-    )
+    locked_prompt = _lock_patient_decision_prompt(session, prompt_id, account)
     # The prompt or slot may expire while another request holds this lock.
     now = utc_now()
     if (
@@ -555,8 +561,7 @@ def record_choice_result(
             if slot.slot_id != choice.slot_id
         }
         if any(
-            slot.slot_id in remaining_ids or slot.slot_id == choice.slot_id
-            for slot in replacements
+            slot.slot_id in remaining_ids or slot.slot_id == choice.slot_id for slot in replacements
         ):
             raise ValueError("a replacement slot_id is already offered, or was just taken")
         if len(remaining_ids) + len(replacements) > MAX_OFFERED_SLOTS:
@@ -676,8 +681,9 @@ def close_lapsed_choices(
         return len(list(session.scalars(statement)))
     prompts = list(
         session.scalars(
-            statement.with_for_update(of=PatientPortalBookingPrompt, skip_locked=True)
-            .execution_options(populate_existing=True)
+            statement.with_for_update(
+                of=PatientPortalBookingPrompt, skip_locked=True
+            ).execution_options(populate_existing=True)
         )
     )
     closed = 0
