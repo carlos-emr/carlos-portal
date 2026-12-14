@@ -1,7 +1,8 @@
 # Send to the clinic from myCarlos: message format and contract (`mycarlos-send/1`)
 
-**Status:** contract draft, Ben reviews before any code. Nothing is built. Every part would ship
-behind off-by-default switches.
+**Status:** contract approved by Ben on 14 Dec 2026 ("Contract looks good"), so `mycarlos-send/1` is
+frozen (decision 1). The next step is the rollout plan ("Rollout" below). Nothing is built yet. Every
+part would ship behind off-by-default switches.
 **Applies to:** carlos-portal (a blind store-and-forward mailbox), CARLOS (the receiving adapter),
 myCarlos (the sender).
 **Tracking:** [mycarlos#282](https://github.com/carlos-emr/mycarlos/issues/282). Related: the
@@ -32,10 +33,10 @@ notice's wording; the gateway preset; and portal tombstones kept as long as its 
 **Design background:** carlos-emr/mycarlos#282 (send to the clinic) and the maintainers' design notes
 on patient-to-clinic sending (what exists today, and the sketch of the request window).
 
-This document is meant to be the single source for the format once approved: CARLOS and myCarlos
-would link here and carry a byte-identical copy of the fixture. **Until Ben approves it, it is a
-proposal.** On approval `mycarlos-send/1` is **frozen** (decision 1 below): from then on a change to any
-signed or sealed object is a `mycarlos-send/2`, served beside `/1`.
+This document is the single source for the format: CARLOS and myCarlos are to link here and carry a
+byte-identical copy of the fixture. **Ben approved it on 14 Dec 2026**, so `mycarlos-send/1` is
+**frozen** (decision 1 below): from now on a change to any signed or sealed object is a
+`mycarlos-send/2`, served beside `/1`.
 
 ## Ben's decisions of 9 and 10 December
 
