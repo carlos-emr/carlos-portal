@@ -136,8 +136,11 @@ def test_resolved_compose_mounts_same_private_audit_volume_for_senders_and_prefl
     for name in ("web", "outbox", "preflight"):
         service = compose["services"][name]
         assert service["read_only"] is True
-        selected = [volume for volume in service["volumes"]
-                    if volume["target"] == "/var/lib/carlos-portal/email-footer-audit"]
+        selected = [
+            volume
+            for volume in service["volumes"]
+            if volume["target"] == "/var/lib/carlos-portal/email-footer-audit"
+        ]
         assert len(selected) == 1, name
         assert selected[0]["type"] == "bind"
         assert selected[0]["read_only"] is False
