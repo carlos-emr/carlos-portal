@@ -752,6 +752,14 @@ def refusal_closes_the_request(reason, *, authenticated):
     return authenticated and reason in REFUSALS_THAT_CLOSE_THE_REQUEST
 
 
+# A scan_unavailable refusal arrives only when the message's own time runs out (up to 7 days after
+# it was sent), which with the default 7-day request is at or after the request's end. So it gets a
+# re-ask window of its own, counted from the refusal (Ben, 14 Dec 2026), and waits for the scanner.
+SCAN_UNAVAILABLE_RETRY_SECONDS = 7 * 86_400
+# Decisions that leave the retry pending: only these can lead to a later action.
+REASK_WAITING = ("wait_for_delay", "wait_for_scanner", "wait_for_slot")
+
+
 def reask_decision(
     reason,
     *,
@@ -762,30 +770,60 @@ def reask_decision(
     now,
     original_expires_at,
     requested_enabled,
+    scanner_up,
     patient_open,
-    provider_has_open,
+    provider_asked_again,
 ):
-    """Advance one refusal on a switch change or scheduler poll (times in seconds).
-    Start each new qualifying refusal with previous_decision=None. For the same refusal,
-    carry the last decision forward. Only waiting decisions can produce another action.
+    """Advance one refusal on its arrival, a switch change, a new request by the provider or a
+    scheduler poll (times in seconds). Start each new qualifying refusal with
+    previous_decision=None. For the same refusal, carry the last decision forward. Only waiting
+    decisions (REASK_WAITING) can produce another action.
+
+    `original_expires_at`: the first request's end, the deadline for damage on the way.
+    `provider_asked_again`: the requesting provider has made a request of their own for this
+    patient since the refusal (CARLOS's own re-requests do not count). It replaces the pending
+    automatic one, so the patient is not asked twice; it also holds the provider's one open
+    request for this patient, so only the patient's three-request cap can make a retry wait.
     """
-    if previous_decision not in (None, "wait_for_delay", "wait_for_slot"):
+    if previous_decision not in (None, *REASK_WAITING):
         return "no_retry"
     if not refusal_closes_the_request(reason, authenticated=authenticated) or reason not in (
         *REFUSALS_SHOWN_AS_TRANSIT_DAMAGE,
         "scan_unavailable",
     ):
         return "no_retry"
-    if now >= original_expires_at:
+    if provider_asked_again:
+        return "superseded"
+    if reason == "scan_unavailable":
+        deadline = refused_at + SCAN_UNAVAILABLE_RETRY_SECONDS
+    else:
+        deadline = original_expires_at
+    if now >= deadline:
         return "expire_and_notify_provider"
     if not requested_enabled:
         return "cancel"
     delay_hours = (0, 1, 2, 4, 8)[min(retries_issued, 4)]
     if now < refused_at + delay_hours * 3600:
         return "wait_for_delay"
-    if patient_open >= 3 or provider_has_open:
+    if reason == "scan_unavailable" and not scanner_up:
+        return "wait_for_scanner"
+    if patient_open >= 3:
         return "wait_for_slot"
     return "issue_fresh_request"
+
+
+def reask_provider_sees(decision):
+    """What the requesting provider's screen shows for the refused answer after a decision: the
+    retry status while CARLOS is re-asking, the manual "Make a new request" instruction once no
+    retry is coming (never a dead retry status), and their own new request once it replaced the
+    retry."""
+    if decision in (*REASK_WAITING, "issue_fresh_request"):
+        return "retry_status"
+    if decision == "superseded":
+        return "own_new_request"
+    if decision in ("cancel", "expire_and_notify_provider", "no_retry"):
+        return "make_a_new_request"
+    raise ValueError(f"not a re-ask decision: {decision}")
 
 
 # Why a recall was not honoured.

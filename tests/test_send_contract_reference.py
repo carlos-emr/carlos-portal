@@ -331,7 +331,7 @@ def test_the_document_carries_the_limits_and_the_defaults_the_fixture_has():
     assert 10 * manifest_text + 40 * 1024 < limits["envelope_sealed_max"]
     for phase in ("phase1", "phase2_video"):
         assert phase in FIXTURE["phases"] and phase in DOC
-    assert "Ben may change any" in DOC
+    assert "## Defaults (approved with the contract, 14 Dec 2026)" in DOC
     for question in range(1, 15):
         assert f"| Q{question} |" in DOC, question
 
@@ -904,8 +904,9 @@ def reask(reason="scan_unavailable", **changes):
         now=100,
         original_expires_at=100 + 86400,
         requested_enabled=True,
+        scanner_up=True,
         patient_open=0,
-        provider_has_open=False,
+        provider_asked_again=False,
     )
     return reference.reask_decision(reason, **(pending | changes))
 
@@ -926,27 +927,84 @@ def test_repeated_refusals_back_off_from_the_latest_refusal():
         assert reask(retries_issued=retries, now=due) == "issue_fresh_request"
 
 
-def test_retry_obeys_requested_switch_and_both_open_request_caps():
-    for occupied in (dict(patient_open=3), dict(provider_has_open=True)):
-        assert reask(**occupied) == "wait_for_slot"
-        assert reask(now=101, requested_enabled=False, **occupied) == "cancel"
+def test_retry_obeys_requested_switch_and_the_patients_open_request_cap():
+    assert reask(patient_open=3) == "wait_for_slot"
+    assert reask(now=101, requested_enabled=False, patient_open=3) == "cancel"
     assert reask(retries_issued=1, requested_enabled=False) == "cancel"
     assert reask(retries_issued=1, now=3699, patient_open=2) == "wait_for_delay"
-    assert reask(retries_issued=1, now=3700, provider_has_open=True) == "wait_for_slot"
+    assert reask(retries_issued=1, now=3700, patient_open=3) == "wait_for_slot"
     assert reask(retries_issued=1, now=3701, patient_open=2) == "issue_fresh_request"
 
 
-def test_original_deadline_stops_retry_even_while_waiting():
-    for now in (3700, 3701):
-        for occupied in (dict(), dict(patient_open=3), dict(provider_has_open=True)):
-            assert (
-                reask(retries_issued=2, now=now, original_expires_at=3700, **occupied)
-                == "expire_and_notify_provider"
-            )
-        assert (
-            reask(now=now, original_expires_at=3700, patient_open=3) == "expire_and_notify_provider"
-        )
-        assert reask(now=now, original_expires_at=3700) == "expire_and_notify_provider"
+def test_damage_on_the_way_stops_at_the_original_deadline_even_while_waiting():
+    for reason in ("chain_mismatch", "hash_mismatch"):
+        for now in (3700, 3701):
+            for occupied in (dict(), dict(patient_open=3)):
+                assert (
+                    reask(reason, retries_issued=2, now=now, original_expires_at=3700, **occupied)
+                    == "expire_and_notify_provider"
+                )
+            assert reask(reason, now=now, original_expires_at=3700) == "expire_and_notify_provider"
+
+
+def test_a_scanner_outage_is_reasked_after_a_seven_day_message_with_a_default_request():
+    # The default setup: a 7-day request, answered the next day with a message that may live 7
+    # days. The scanner stays down, so the refusal arrives a day after the request ended.
+    sent_at = reference.REQUEST_CREATED_AT + 86_400
+    refused_at = sent_at + 7 * 86_400
+    assert refused_at > reference.REQUEST_EXPIRES_AT
+    late = dict(refused_at=refused_at, original_expires_at=reference.REQUEST_EXPIRES_AT)
+    assert reask(now=refused_at, **late) == "issue_fresh_request"
+    # Damage on the way keeps the original deadline: past it, the provider is told instead.
+    assert reask("hash_mismatch", now=refused_at, **late) == "expire_and_notify_provider"
+
+
+def test_a_scanner_outage_waits_for_the_scanner_inside_its_own_seven_days():
+    week = reference.SCAN_UNAVAILABLE_RETRY_SECONDS
+    assert week == 7 * 86_400
+    expired_request = dict(original_expires_at=50)
+    assert reask(scanner_up=False, **expired_request) == "wait_for_scanner"
+    assert reask(now=100 + week - 1, scanner_up=False) == "wait_for_scanner"
+    assert reask(now=100 + week - 1, **expired_request) == "issue_fresh_request"
+    for scanner_up in (True, False):
+        assert reask(now=100 + week, scanner_up=scanner_up) == "expire_and_notify_provider"
+    # The scanner gate is for scanner outages only.
+    assert reask("chain_mismatch", scanner_up=False) == "issue_fresh_request"
+    waiting = reask(scanner_up=False)
+    assert reask(previous_decision=waiting, now=101) == "issue_fresh_request"
+
+
+def test_a_providers_own_new_request_replaces_the_pending_reask():
+    for reason in ("chain_mismatch", "hash_mismatch", "scan_unavailable"):
+        for waiting in (dict(), dict(patient_open=3), dict(scanner_up=False), dict(now=99999999)):
+            assert reask(reason, provider_asked_again=True, **waiting) == "superseded"
+        assert reask(reason, retries_issued=2, provider_asked_again=True) == "superseded"
+    superseded = reask(provider_asked_again=True)
+    # Later polls never re-ask, even once the provider's own request has closed.
+    assert reask(previous_decision=superseded, now=3700) == "no_retry"
+    assert reask("expired", provider_asked_again=True) == "no_retry"
+
+
+def test_a_refusal_arriving_while_requested_sending_is_off_is_not_reasked():
+    for reason in ("chain_mismatch", "hash_mismatch", "scan_unavailable"):
+        arrived = reask(reason, requested_enabled=False)
+        assert arrived == "cancel"
+        assert reask(reason, previous_decision=arrived, now=3700) == "no_retry"
+
+
+def test_the_provider_sees_make_a_new_request_once_no_retry_is_coming():
+    assert reference.reask_provider_sees(reask(requested_enabled=False)) == "make_a_new_request"
+    assert reference.reask_provider_sees(reask(now=100 + 7 * 86_400)) == "make_a_new_request"
+    assert reference.reask_provider_sees(reask("too_large")) == "make_a_new_request"
+    assert reference.reask_provider_sees(reask(provider_asked_again=True)) == "own_new_request"
+    for pending in (dict(retries_issued=1), dict(scanner_up=False), dict(patient_open=3), dict()):
+        assert reference.reask_provider_sees(reask(**pending)) == "retry_status"
+    try:
+        reference.reask_provider_sees("retrying")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unknown decision must not map to a screen")
 
 
 def test_switching_requested_sending_back_on_does_not_revive_a_cancelled_retry():

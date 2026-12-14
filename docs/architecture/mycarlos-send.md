@@ -16,8 +16,8 @@ keys, no randomness).
 **Written:** 2026-11-23, revised the same day after the design review (nine must-fixes). **Revised
 2026-11-30: the request-only window** (Ben: "yes, update 103 with the request-only window"): a patient
 sends **only in answer to an upload request the clinic made** (see "Upload requests: the clinic asks
-first"); it adds the open decisions Q13 and Q14 and keeps Q5 (the scanner) open, all three marked
-**Proposed, Ben to confirm**. **Revised 2026-12-04: Ben's decisions** on Q5, Q13 and Q14, and the small
+first"); it added the questions Q13 and Q14 and kept Q5 (the scanner) open, all three since
+decided. **Revised 2026-12-04: Ben's decisions** on Q5, Q13 and Q14, and the small
 defaults (Q15). Sending is **two independent clinic switches** (portal modules): answering the clinic's
 upload requests (default on) and sending at any time (default off), replacing `unsolicited_send`. **Virus
 scanning is required**: nothing reaches the clinic's inbox or queue until the scanner passes it, and
@@ -45,7 +45,7 @@ byte-identical copy of the fixture. **Ben approved it on 14 Dec 2026**, so `myca
 | 1 | When the format becomes final | **Frozen at approval** (9 Dec). There is no pilot version name; a later fix to a signed object is `/2` plus support for both ("Versioning") |
 | 2 | Text with an answer | **A typed message may always go with an answer's documents** (9 Dec), up to the 8,192-byte text ceiling; there is no field in the request that allows or forbids it. The message travels **only inside the sealed send**: never by SMS, email or push, which carry no words of it ("What it does") |
 | 3 | File sizes seen by the portal | **Visible in v1, said in the privacy notice** (9 Dec). Padding to size buckets is a possible next version: [carlos-portal#232](https://github.com/carlos-emr/carlos-portal/issues/232) ("The outer record") |
-| 4 | A refusal that is not the patient's fault | **CARLOS re-asks by itself** (9 Dec): for `chain_mismatch`, `hash_mismatch` and `scan_unavailable` it makes a fresh request with the same words and tells the provider; no format change (point 8 of "Upload requests") |
+| 4 | A refusal that is not the patient's fault | **CARLOS re-asks by itself** (9 Dec): for `chain_mismatch`, `hash_mismatch` and `scan_unavailable` it makes a fresh request with the same words and limits and tells the provider. Damage on the way is re-asked until the original request's end; **a `scan_unavailable` refusal has its own deadline, 7 days after the refusal, and its re-request waits for the scanner** (14 Dec). The provider's own new request replaces a pending re-request; with the switch off, or once the deadline passes, the provider sees "Make a new request". No format change (point 8 of "Upload requests") |
 | 5 | Where the scanner runs | **ClamAV on the CARLOS host** (9 Dec), over a local socket; **the clinic's IT keeps its signatures current** (not packaged). A stale scanner still says "clean", so the administrator screen shows the signature date; there is no refusal on age ("Virus scanning") |
 | 6 | Stopping one patient's any-time messages | **A per-patient "may send at any time" switch in CARLOS, and a daily cap** on any-time messages (9 Dec; CARLOS only, no format change; "CARLOS: where it lands") |
 | 7 | Who may ask, and how many open requests | **The right `_portal.upload_request` can be given to any role**, from a checklist of roles in CARLOS Administration, and is **given to doctors and nurses by default** (Ben: "Make it possible to give to any role, just like a checklist of roles or something but default to doctors and nurses"). **Up to 3 open requests per patient, at most one per requesting provider**; requests have no "kind" (10 Dec) |
@@ -55,9 +55,9 @@ byte-identical copy of the fixture. **Ben approved it on 14 Dec 2026**, so `myca
 | 11 | The gateway preset | **Answering requests on, sending at any time off** (10 Dec) |
 | 12 | Retention of tombstones and of the patient's copy | **Portal tombstones are kept as long as the portal keeps its audit rows** (`audit_retention_days`, 9,150 days by default). **The app's sent record is hide-only**, as drafted (10 Dec) |
 
-## Defaults chosen for the draft (Ben may change any)
+## Defaults (approved with the contract, 14 Dec 2026)
 
-| # | Question | Default in this draft |
+| # | Question | Default |
 |---|---|---|
 | Q1 | Which platforms send | **Desktop only in v1.** The Android portal client is switched off by design today; phone sending is a separate piece (an issue to enable and review the Android portal client, with its threat-model change) |
 | Q2 | Who owns the shared clinic queue | CARLOS **refuses to enable** until an owner group is named. The group owns the shared clinic queue and sees answers unreviewed in a provider's inbox after three working days (decision 8). The app contains the fixed notice from decision 10. There is **no response-time promise** |
@@ -293,24 +293,44 @@ crashed app cannot hold a window shut.
    `no_such_request`, `request_closed` and `duplicate_message` name no request of this message's own, or one
    already settled. A reason not on the allow-list, including any added later, leaves the request. The
    requesting provider sees "The patient's answer was refused (*the reason in plain words*). Make a new
-   request if you still need the files." For automatic re-requests, show the retry status in place of
-   the manual instruction. For `chain_mismatch` and `hash_mismatch` the plain words say the
-   answer was damaged on the way, not that the patient did anything wrong.
+   request if you still need the files." While CARLOS is re-asking by itself (below), the retry status
+   takes the place of that manual instruction. Once no automatic retry is coming (the switch cancelled
+   it, its deadline passed, or the reason is not re-asked), the provider sees the manual "Make a new
+   request" instruction, never a retry status that will not happen. For `chain_mismatch` and
+   `hash_mismatch` the plain words say the answer was damaged on the way, not that the patient did
+   anything wrong.
    **A refusal that is not the patient's fault is re-asked by CARLOS itself** (decision 4): when the reason
    is `chain_mismatch`, `hash_mismatch` (damaged on the way) or `scan_unavailable` (the scanner stayed down),
-   CARLOS makes a **fresh request** with a new `request_ref` and the same words, and tells the requesting
-   provider. The patient sees a new request card only when CARLOS issues the request.
+   CARLOS makes a **fresh request** through the ordinary staff route: a new `request_ref`, the same
+   words, the same requesting provider, the same `max_files` and `max_bytes`, and an `expires_at` as far
+   from its making as the first request's was from its own. It tells the requesting provider ("The
+   patient's answer was damaged on the way (or: could not be checked for viruses in time). CARLOS has
+   asked the patient again."). The patient sees a new request card only when CARLOS issues the request.
    The first re-request is due immediately. After a fresh request receives another qualifying refusal,
    wait 1 hour before issuing the next one. After subsequent qualifying refusals wait 2 hours,
    then 4 hours, then 8 hours each time. Measure each delay from that refusal. A scheduler poll or
    a blocked slot does not advance the backoff.
 
-   The original request's `expires_at` is the deadline for the whole sequence. At or after that
-   instant, stop retrying and notify the requesting provider. Turning off the clinic's requested
-   sending switch cancels any pending retry, even during backoff; turning it on again does not
-   revive a cancelled retry. At issuance, enforce both open-request limits from point 9. If the
-   patient has three open requests or the provider already has one for this patient, keep the retry
-   pending until both a slot is available and the delay has elapsed, subject to the original deadline.
+   **Deadlines.** For damage on the way, the original request's `expires_at` is the deadline for the
+   whole sequence. A `scan_unavailable` refusal has **its own deadline: 7 days after the refusal**
+   (Ben, 14 Dec 2026). It arrives only when the message's own `expires_at` passes, up to 7 days after
+   the patient sent it, so with the default 7-day request it comes at or after the request's end and
+   the original deadline would never let CARLOS re-ask. Its re-request also **waits for the scanner**:
+   CARLOS issues it only once the scanner answers again, so the patient is asked again when the clinic
+   can scan what they send. At or after the deadline that applies, stop retrying and notify the
+   requesting provider with the manual instruction.
+
+   **The switch.** Turning off the clinic's requested sending switch cancels any pending retry, even
+   during backoff or while waiting for the scanner; a qualifying refusal that **arrives while the switch
+   is off** is not re-asked at all. Either way the provider sees the manual instruction, and turning the
+   switch on again does not revive the retry.
+
+   **The provider asks again first.** If the requesting provider makes a request of their own for this
+   patient while CARLOS's re-request is still pending, theirs **replaces** the pending one: CARLOS
+   cancels its retry and never issues it, even after the provider's request closes, so the patient is
+   not asked twice. (CARLOS's own re-requests do not count as the provider's.) So only the patient's cap
+   from point 9 can hold a retry: if the patient has three open requests, keep the retry pending until a
+   slot is available and the delay has elapsed, subject to its deadline.
    The daily cap applies only to unsolicited (any-time) messages. These scheduling decisions are
    local to CARLOS. The signed objects and routes stay the same.
    A request the portal keeps
@@ -792,9 +812,11 @@ Transitions: `pending_scan` to `clean`, `rejected` or `scanner_unavailable`; `sc
 - **Waiting.** While the scanner is down the message stays `collected` (signed) and in quarantine. When
   the message's `expires_at` passes with the scanner still down, CARLOS answers a signed `refused` with
   `scan_unavailable` and deletes the quarantine copy. A message that answered a request closes that
-  request as refused on both sides (point 8 of the request window), and CARLOS re-asks the patient by
-  itself under the retry and expiry rules in point 8 (decision 4); while the any-time switch is on, the patient may also send a new message without a
-  request. The adapter shows administrators the count and the oldest age of messages waiting for the
+  request as refused on both sides (point 8 of the request window). CARLOS then re-asks the patient by
+  itself under the rules in point 8 (decision 4): this refusal has its own deadline, **7 days after the
+  refusal** (the request itself has usually ended by then), and the re-request is issued only once the
+  scanner answers again, so the patient is asked when the clinic can scan what they send. While the
+  any-time switch is on, the patient may also send a new message without a request. The adapter shows administrators the count and the oldest age of messages waiting for the
   scanner, and audits each scanner outage.
 - **Who is told** (decision 9). When the scanner has been down for **1 hour**, CARLOS raises its existing
   administrator alert; while the outage lasts it repeats it **once a day**; and **24 hours before the
@@ -1017,9 +1039,9 @@ FAKE keys.
 - **Scanning on the portal**: the portal cannot read what it holds (Q5, Q7).
 - **Size bucketing** of sealed parts (stated residual above; [carlos-portal#232](https://github.com/carlos-emr/carlos-portal/issues/232)).
 - **Anything in CARLOS beyond the adapter's contract**: the chart screens and the queue wording.
-- **Server code, schema and migrations**: after Ben approves this.
+- **Server code, schema and migrations**: built in the rollout below.
 
-## Rollout (proposed, after approval)
+## Rollout
 
 `P0` the two modules `patient_send_requested` and `patient_send_any_time`, already keys in the
 per-clinic module switches (#96, `modules.py`), get this contract's defaults and gates; `P1` portal device routes, tables, quotas (PostgreSQL grants and the
