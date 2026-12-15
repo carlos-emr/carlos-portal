@@ -215,10 +215,15 @@ jobs:
         run: |
           npm run test:patient-portal-mail-capture
           mkdir -p "$PORTAL_SCREENSHOT_DIR"
+          browser_mail_dir=$(mktemp -d "$RUNNER_TEMP/portal-browser-mail.XXXXXX")
+          export PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH="$browser_mail_dir/outbox.jsonl"
+          export PORTAL_DEVELOPMENT_MAIL_OUTBOX="$PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH"
+          export PATIENT_PORTAL_EMAIL_FOOTER_AUDIT_DIRECTORY="$browser_mail_dir/footer-audit"
+          mkdir -m 700 "$PATIENT_PORTAL_EMAIL_FOOTER_AUDIT_DIRECTORY"
           rm -f /tmp/patient-portal-browser.db
           python -m alembic -c alembic.ini upgrade head
           python tests/seed_browser.py
-          python -m uvicorn carlos_patient_portal.main:create_app \
+          python -m uvicorn tests.seed_browser:create_browser_app \
             --factory \
             --host 127.0.0.1 \
             --port 8090 > /tmp/patient-portal-uvicorn.log 2>&1 &

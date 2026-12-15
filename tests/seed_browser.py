@@ -36,6 +36,7 @@ from carlos_patient_portal.models import (
 from carlos_patient_portal.runtime import auth_policy_from_settings
 from carlos_patient_portal.token_keys import PortalTokenKeys
 from carlos_patient_portal.unlock_secrets import create_unlock_secret
+from tests.footer_support import FakeFooterProvider, fake_footer
 
 DEVELOPMENT_PASSWORD = "-".join(("Nectar", "Sparrow", "Quartz", "87!"))
 ACTIVATION_PASSWORD = "-".join(("Cedar", "River", "Comet", "62!"))
@@ -53,6 +54,19 @@ RESET_DATE_OF_BIRTH = date(1968, 2, 29)
 RESET_HEALTH_CARD_NUMBER = "IJKL 2468-1357"
 RESET_USERNAME = "PlaywrightReset"
 OFFER_OPERATION_ID = "ci-booking-offer-1"
+
+
+def create_browser_app():
+    """Use the real development outbox with a synthetic clinic footer for CI."""
+    from carlos_patient_portal.email_delivery import DevelopmentOutboxEmailSender
+    from carlos_patient_portal.main import create_app
+
+    settings = get_settings()
+    sender = DevelopmentOutboxEmailSender(
+        settings,
+        footer_provider=FakeFooterProvider(fake_footer(settings.clinic_id, logo=False)),
+    )
+    return create_app(settings, email_sender=sender)
 
 
 def _clinic_time(settings: Settings, days_ahead: int, hour: int, minute: int) -> datetime:

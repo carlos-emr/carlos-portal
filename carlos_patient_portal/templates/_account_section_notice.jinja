@@ -1,0 +1,14 @@
+{# One Account form's result, shown in the section it belongs to and nowhere else (#251).
+   An error is an alert and looks like one; a success is a status. The redirect's fragment opens
+   the page at the section, and portal.js moves the focus to this message so that it is read. #}
+{% macro account_section_notice_line(notice, section) -%}
+{% if notice and notice.section == section %}
+  <p
+    class="{% if notice.is_error %}form-error{% else %}form-notice{% endif %} section-notice"
+    role="{% if notice.is_error %}alert{% else %}status{% endif %}"
+    id="account-section-notice"
+    tabindex="-1"
+    data-focus-on-load
+  >{{ notice.message }}</p>
+{% endif %}
+{%- endmacro %}

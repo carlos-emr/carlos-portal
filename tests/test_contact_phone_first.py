@@ -52,7 +52,7 @@ def test_phone_first_joint_contact_change_finishes_in_a_separate_public_email_cl
         requested = submit_contact_change(app, patient, email=new_email, phone_number=new_phone)
         assert requested.status_code == 303
         assert requested.headers["location"] == (
-            "/portal/account?status=contact-confirmation-required"
+            "/portal/account?status=contact-confirmation-required#contact"
         )
         confirmation_mail = next(
             message
@@ -80,7 +80,7 @@ def test_phone_first_joint_contact_change_finishes_in_a_separate_public_email_cl
         )
         assert phone_confirmed.status_code == 303
         assert phone_confirmed.headers["location"] == (
-            "/portal/account?status=email-confirmation-required"
+            "/portal/account?status=email-confirmation-required#contact"
         )
         with app.state.session_factory() as session:
             account = session.get(PatientPortalAccount, account_id)

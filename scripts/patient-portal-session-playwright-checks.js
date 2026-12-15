@@ -467,9 +467,20 @@ async function assertNoHorizontalOverflow(page, surface) {
     `${surface} overflows horizontally: ${layout.documentWidth}px > ${layout.viewportWidth}px`);
 }
 
+// Results that say something did not happen are announced as alerts, not statuses (#251;
+// web_support.ACCOUNT_ERROR_STATUSES).
+const ACCOUNT_ERROR_STATUSES = new Set([
+  'contact-updated-notice-failed',
+  'email-confirmation-notice-failed',
+  'phone-confirmation-invalid',
+  'phone-confirmation-notice-failed',
+  'phone-confirmation-rate-limited',
+]);
+
 async function accountStatus(page, key) {
   await page.waitForURL((url) => url.pathname === portalPathname('/portal/account') && url.searchParams.get('status') === key);
-  await page.getByRole('status').filter({ hasText: t(`account_status_${key.replace(/-/g, '_')}`) }).waitFor();
+  const role = ACCOUNT_ERROR_STATUSES.has(key) ? 'alert' : 'status';
+  await page.getByRole(role).filter({ hasText: t(`account_status_${key.replace(/-/g, '_')}`) }).waitFor();
 }
 
 /* The resend form on the code page: declared status (429 inside a cooldown), then the page again. */
@@ -613,13 +624,18 @@ async function checkPhoneChange(page, context) {
 
   // With a confirmed number, SMS can be chosen as the sign-in method.
   const mfaForm = page.locator('form[action$="/portal/account/mfa"]');
-  await mfaForm.locator('select[name="preferred_mfa_method"]').selectOption('sms');
+  // The method is a pair of radio cards (#252); the see-through radio sits under its card.
+  const smsSelector = 'input[type="radio"][name="preferred_mfa_method"][value="sms"]';
+  const smsMethod = mfaForm.locator(smsSelector);
+  // A `has` locator is matched inside each card, so it starts from the page, not the form.
+  await mfaForm.locator('label.choice-card', { has: page.locator(smsSelector) }).click();
+  assert(await smsMethod.isChecked(), 'SMS could not be chosen after confirming the number');
   await mfaForm.locator('input[name="current_password"]').fill(account.password);
   const chosen = await submit(page, mfaForm.getByRole('button', { name: t('update_mfa'), exact: true }),
     { pathname: portalPathname('/portal/account/mfa') });
   assert(chosen.status() === 303, `choosing SMS after confirming the number returned ${chosen.status()}`);
   await accountStatus(page, 'mfa-updated');
-  assert(await page.locator('form[action$="/portal/account/mfa"] select[name="preferred_mfa_method"]').inputValue() === 'sms',
+  assert(await page.locator('form[action$="/portal/account/mfa"] input[name="preferred_mfa_method"]:checked').getAttribute('value') === 'sms',
     'the account page does not show SMS as the chosen method');
   await signOut(page, context);
 
