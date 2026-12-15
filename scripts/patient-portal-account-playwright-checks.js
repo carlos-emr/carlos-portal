@@ -483,8 +483,16 @@ async function checkWrongPasswordsAndLockout(page, context) {
   const passwordForm = page.locator('form', { has: page.locator('input[name="new_password"]') });
   const contactForm = page.locator('form', { has: page.locator('input[name="email"]') });
   const mfaForm = page.locator('form', {
-    has: page.locator('select[name="preferred_mfa_method"]'),
+    has: page.locator('input[name="preferred_mfa_method"]'),
   });
+  // The method is a pair of radio cards (#252); the see-through radio sits under its card.
+  async function chooseMfaMethod(value) {
+    const selector = `input[type="radio"][name="preferred_mfa_method"][value="${value}"]`;
+    const radio = mfaForm.locator(selector);
+    // A `has` locator is matched inside each card, so it starts from the page, not the form.
+    await mfaForm.locator('label.choice-card', { has: page.locator(selector) }).click();
+    assert(await radio.isChecked(), `the ${value} two-step method could not be chosen`);
+  }
 
   // Each refusal re-renders the account page in place (portal.py render_account_change_error):
   // same URL as the form's action, the generic error, nothing typed echoed back, still signed in,
@@ -537,7 +545,7 @@ async function checkWrongPasswordsAndLockout(page, context) {
   assert(!(await page.locator('body').innerText()).includes(attemptedEmail),
     'a refused contact change echoed the attempted address');
 
-  await mfaForm.locator('select[name="preferred_mfa_method"]').selectOption('email');
+  await chooseMfaMethod('email');
   await mfaForm.locator('input[name="current_password"]').fill(fakePassword());
   expectHttpError(403, portalPathname('/portal/account/mfa'));
   await assertStepUpRefused(
@@ -550,7 +558,7 @@ async function checkWrongPasswordsAndLockout(page, context) {
   // The seeded password still passes the same step-up, so the refused password change changed
   // nothing. (That a good step-up clears the failure count the refusals built up is shown by
   // the probe after sign-out.)
-  await mfaForm.locator('select[name="preferred_mfa_method"]').selectOption('email');
+  await chooseMfaMethod('email');
   await mfaForm.locator('input[name="current_password"]').fill(lockAccount.password);
   const goodStepUp = await submit(
     page,
