@@ -327,6 +327,14 @@ def main() -> None:
         raise SystemExit("usage: seed_large.py [username]")
     username = validate_username(sys.argv[1] if len(sys.argv) == 2 else "CarlosPatient")
     settings = get_settings()
+    # Test data only: the settings name the database, so a shell with production (or staging)
+    # settings would otherwise add hundreds of FAKE messages and open payment requests to a real
+    # patient's account. Refused before any connection is made.
+    if not settings.is_development:
+        raise SystemExit(
+            "seed_large.py adds FAKE test data and runs only with "
+            f"PATIENT_PORTAL_ENVIRONMENT=development (this environment is {settings.environment})"
+        )
     keyring = settings.resolved_unlock_secret_keyring
     engine = create_portal_engine(settings.database_url)
     try:
