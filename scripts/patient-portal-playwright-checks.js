@@ -192,9 +192,35 @@ async function assertAccessiblePage(page, surface) {
   await assertNoSeriousAxeIssues(page, surface);
 }
 
+// The way to a section on any screen (#254): its tab where the tab row shows, wider than a phone.
+// A phone has no tab row: back to the Dashboard by the "← Dashboard" bar (unless already there),
+// then the section's card.
+async function openSection(page, path) {
+  const reached = () => page.waitForURL((url) => url.pathname === portalPathname(path));
+  const tab = page.locator(`.module-nav a[href$="${path}"]`);
+  if (await tab.isVisible()) {
+    await Promise.all([reached(), tab.click()]);
+    return;
+  }
+  const back = page.locator('#module-content a.dashboard-return');
+  if (await back.isVisible()) {
+    await Promise.all([
+      page.waitForURL((url) => url.pathname === portalPathname('/portal')),
+      back.click(),
+    ]);
+  }
+  await Promise.all([
+    reached(),
+    page.locator(`#module-content a.module-tile[href$="${path}"]`).first().click(),
+  ]);
+}
+
 async function checkAccessiblePreferences(page) {
   const focused = (control) => control.evaluate((element) => element === document.activeElement);
-  const preferences = page.locator('.module-nav').getByRole('link', { name: 'Preferences', exact: true });
+  // The Preferences tab where the tab row shows; on a phone, the Dashboard's Preferences card.
+  const preferences = page.locator(
+    '.module-nav a[href$="/portal/preferences"], #module-content a.module-tile[href$="/portal/preferences"]',
+  ).filter({ visible: true });
   for (let tab = 0; tab < 20 && !(await focused(preferences)); tab += 1) {
     await page.keyboard.press('Tab');
   }
@@ -300,6 +326,9 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
       const documentPasswords = nav.querySelector('a[href$="/portal/email-passwords"]');
       const navBox = nav.getBoundingClientRect();
       const linkBox = documentPasswords?.getBoundingClientRect();
+      // A phone has no tab row (#254); its way around is the "← Dashboard" bar on every section.
+      const wayBack = document.querySelector('#module-content a.dashboard-return');
+      const wayBackBox = wayBack?.getClientRects().length ? wayBack.getBoundingClientRect() : null;
       const themeLabels = [...document.querySelectorAll('.segmented-control-four .segmented-option')];
       // A label hidden by CSS stays in the DOM with a zero-sized box at one left edge: it would pass
       // the count, column and clipping checks, so each must be counted as rendered first.
@@ -325,6 +354,9 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
         textSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
         viewportWidth: window.innerWidth,
         documentWidth: document.documentElement.scrollWidth,
+        navShown: nav.getClientRects().length > 0,
+        onDashboard: document.querySelector('#module-content a.module-tile') !== null,
+        wayBackBounds: wayBackBox && { left: wayBackBox.left, right: wayBackBox.right },
         navWidth: nav.clientWidth,
         navScrollWidth: nav.scrollWidth,
         navBounds: { left: navBox.left, right: navBox.right },
@@ -339,13 +371,22 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
     assert(layout.textSize === doubledSize, `${surface} did not render at 200% default text`);
     assert(layout.documentWidth <= layout.viewportWidth + 1,
       `${surface} at 320px with 200% text scrolls sideways (${layout.documentWidth}px)`);
-    assert(layout.navScrollWidth <= layout.navWidth + 1,
-      `${surface} navigation at 320px with 200% text scrolls sideways (${layout.navScrollWidth}px)`);
-    assert(layout.linkBounds, `${surface} is missing the document-passwords navigation link`);
-    assert(
-      layout.linkBounds.left >= layout.navBounds.left - 1 && layout.linkBounds.right <= layout.navBounds.right + 1,
-      `${surface} clips the document-passwords navigation link (${layout.linkBounds.left}–${layout.linkBounds.right}px)`,
-    );
+    if (layout.navShown) {
+      assert(layout.navScrollWidth <= layout.navWidth + 1,
+        `${surface} navigation at 320px with 200% text scrolls sideways (${layout.navScrollWidth}px)`);
+      assert(layout.linkBounds, `${surface} is missing the document-passwords navigation link`);
+      assert(
+        layout.linkBounds.left >= layout.navBounds.left - 1 && layout.linkBounds.right <= layout.navBounds.right + 1,
+        `${surface} clips the document-passwords navigation link (${layout.linkBounds.left}–${layout.linkBounds.right}px)`,
+      );
+    } else if (!layout.onDashboard) {
+      // 320px is a phone: no tab row, and the section's way back must show whole.
+      assert(layout.wayBackBounds, `${surface} at 320px with 200% text has no "← Dashboard" bar`);
+      assert(
+        layout.wayBackBounds.left >= -1 && layout.wayBackBounds.right <= layout.viewportWidth + 1,
+        `${surface} clips the "← Dashboard" bar (${layout.wayBackBounds.left}–${layout.wayBackBounds.right}px)`,
+      );
+    }
     assert(layout.themeLabelCount === themeChoices,
       `${surface} shows ${layout.themeLabelCount} theme choices, expected ${themeChoices}`);
     assert(layout.hiddenThemeLabels.length === 0,
@@ -357,42 +398,43 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
   });
 }
 
-// At 390px the module tabs are one row that scrolls sideways, and a later tab (Messages, the
-// fourth) began past its right edge (#266). Every module page, loaded at 390px with the default
-// text and again with 200% text, shows its whole current tab inside the row's visible box,
-// without the page itself having moved; so does the last tab when the screen narrows from 844px
-// to 390px after its page loaded, as a phone turned to portrait does; and a change of height alone
-// leaves the row where the reader scrolled it.
-// Where the module row's current tab is, against the row's visible box, and whether the page moved.
-async function currentModuleTabView(page) {
+// A phone (640px and narrower) has no tab row (#254, replacing #266's scrolled row): every section
+// opens with a full-width "← Dashboard" bar, and the Dashboard's cards reach every section. Every
+// module page, loaded at 390px with the default text and again with 200% text, shows no tab row,
+// and either the Dashboard's cards or the whole bar inside the screen, without the page having
+// moved sideways; and a page loaded at 844px (with its tab row) turned to 390px, as a phone turned
+// to portrait, swaps the tab row for the bar.
+async function phoneSectionView(page) {
   return page.evaluate(() => {
     const nav = document.querySelector('.module-nav');
-    const current = nav.querySelector('[aria-current="page"]');
-    const navBox = nav.getBoundingClientRect();
-    const tabBox = current?.getBoundingClientRect();
-    const left = navBox.left + nav.clientLeft;
+    const bar = document.querySelector('#module-content a.dashboard-return');
+    const barBox = bar?.getClientRects().length ? bar.getBoundingClientRect() : null;
     return {
       textSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
-      current: current?.textContent.trim(),
-      visible: { left, right: left + nav.clientWidth },
-      tab: tabBox && { left: tabBox.left, right: tabBox.right },
-      page: { x: window.scrollX, y: window.scrollY },
+      navShown: nav.getClientRects().length > 0,
+      cards: [...document.querySelectorAll('#module-content a.module-tile')]
+        .filter((card) => card.getClientRects().length > 0).length,
+      bar: barBox && { left: barBox.left, right: barBox.right, top: barBox.top },
+      width: window.innerWidth,
+      page: { x: window.scrollX },
     };
   });
 }
 
-function assertCurrentTabInside(view, label, surface) {
-  assert(view.current === label, `${surface} marks "${view.current}" as the current tab`);
-  assert(
-    view.tab.left >= view.visible.left - 1 && view.tab.right <= view.visible.right + 1,
-    `${surface}: the current tab (${Math.round(view.tab.left)}–${Math.round(view.tab.right)}px) `
-      + `is outside the tab row's visible box (${Math.round(view.visible.left)}–${Math.round(view.visible.right)}px)`,
-  );
-  assert(view.page.x === 0 && view.page.y === 0,
-    `${surface}: showing the current tab moved the page (${view.page.x}, ${view.page.y})`);
+function assertPhoneWayAround(view, surface, dashboard) {
+  assert(!view.navShown, `${surface} shows the tab row on a phone`);
+  if (dashboard) {
+    assert(view.cards >= 5, `${surface} shows ${view.cards} section cards`);
+  } else {
+    assert(view.bar, `${surface} has no "← Dashboard" bar`);
+    assert(view.bar.left >= -1 && view.bar.right <= view.width + 1,
+      `${surface}: the "← Dashboard" bar (${Math.round(view.bar.left)}–${Math.round(view.bar.right)}px) `
+        + `is not inside the screen (${view.width}px)`);
+  }
+  assert(view.page.x === 0, `${surface}: the page moved sideways (${view.page.x})`);
 }
 
-async function assertCurrentModuleTabInView(page) {
+async function assertPhoneWayAroundEverySection(page) {
   const viewport = page.viewportSize();
   const modules = await page.locator('.module-nav a').evaluateAll((links) => links.map((link) => ({
     href: link.getAttribute('href'),
@@ -405,48 +447,30 @@ async function assertCurrentModuleTabInView(page) {
     await page.setViewportSize({ width: 390, height: viewport.height });
     for (const [textName, textSize] of [['default', defaultTextSize], ['200%', defaultTextSize * 2]]) {
       await session.send('Page.setFontSizes', { fontSizes: { standard: textSize } });
-      for (const [index, module] of modules.entries()) {
-        // Each module page is loaded afresh, by its tab, as a reader moves between them.
-        const pathname = new URL(module.href, page.url()).pathname;
-        await Promise.all([
-          page.waitForURL((url) => url.pathname === pathname, { waitUntil: 'load' }),
-          page.locator('.module-nav a').nth(index).click(),
-        ]);
-        const view = await currentModuleTabView(page);
+      for (const module of modules) {
+        // Each module page is loaded afresh by its address: on a phone there is no tab to click.
+        const target = new URL(module.href, page.url());
+        await page.goto(target.href, { waitUntil: 'load' });
+        const view = await phoneSectionView(page);
         const surface = `${module.label} at 390px with ${textName} text`;
         assert(view.textSize === textSize, `${surface} did not render at ${textSize}px text`);
-        assertCurrentTabInside(view, module.label, surface);
+        assertPhoneWayAround(view, surface, target.pathname === portalPathname('/portal'));
         await page.screenshot({
           path: screenshotPath(`patient-portal-current-tab-390-${textName === 'default' ? '100' : '200'}-${module.label}`),
         });
       }
     }
-    // A phone turned from landscape to portrait after the page loaded: the row narrows under a
-    // page already shown, and the last tab (the one furthest along the row) must still show.
+    // A phone turned from landscape to portrait after the page loaded: the tab row it showed at
+    // 844px gives way to the bar.
     await session.send('Page.setFontSizes', { fontSizes: { standard: defaultTextSize } });
-    const last = modules.length - 1;
+    const last = modules[modules.length - 1];
     await page.setViewportSize({ width: 844, height: viewport.height });
-    await Promise.all([
-      page.waitForURL((url) => url.pathname === new URL(modules[last].href, page.url()).pathname, { waitUntil: 'load' }),
-      page.locator('.module-nav a').nth(last).click(),
-    ]);
+    await page.goto(new URL(last.href, page.url()).href, { waitUntil: 'load' });
+    assert((await phoneSectionView(page)).navShown, `${last.label} at 844px does not show the tab row`);
     await page.setViewportSize({ width: 390, height: viewport.height });
-    // The scroll waits for the width to settle (150 ms in portal.js); give it a little more.
     await page.waitForTimeout(400);
-    assertCurrentTabInside(
-      await currentModuleTabView(page),
-      modules[last].label,
-      `${modules[last].label} loaded at 844px, then turned to 390px`,
-    );
+    assertPhoneWayAround(await phoneSectionView(page), `${last.label} loaded at 844px, then turned to 390px`, false);
     await page.screenshot({ path: screenshotPath('patient-portal-current-tab-844-to-390') });
-    // A change of height alone (a phone's address bar showing or hiding) leaves the row where the
-    // reader scrolled it: back to its start here, and it stays there.
-    await page.locator('.module-nav').evaluate((nav) => { nav.scrollLeft = 0; });
-    await page.setViewportSize({ width: 390, height: viewport.height - 120 });
-    await page.waitForTimeout(400);
-    const keptScroll = await page.locator('.module-nav').evaluate((nav) => nav.scrollLeft);
-    assert(keptScroll === 0,
-      `a change of height alone scrolled the tab row the reader had put back (scrollLeft ${keptScroll})`);
   } finally {
     await session.send('Page.setFontSizes', { fontSizes: { standard: defaultTextSize } });
     await session.detach();
@@ -460,8 +484,7 @@ async function assertCurrentModuleTabInView(page) {
 // reads as High contrast; and High contrast really is black and white with a yellow accent, like
 // myCarlos's, not a sharper dark. The seeded appearance (System) is put back at the end.
 async function checkAppearanceModes(page) {
-  await page.locator('.module-nav').getByRole('link', { name: 'Preferences', exact: true }).click();
-  await page.waitForURL((url) => url.pathname === portalPathname('/portal/preferences'));
+  await openSection(page, '/portal/preferences');
   await page.getByRole('heading', { name: 'Preferences', exact: true }).waitFor();
   const group = page.getByRole('group', { name: 'Colour scheme', exact: true });
   const theme = () => page.evaluate(() => document.documentElement.getAttribute('data-theme'));
@@ -1624,8 +1647,7 @@ function screenshotPath(name) {
     await assertLargeWorkspaceFits(page, 'Dashboard');
     await checkAccessiblePreferences(page);
     await checkAppearanceModes(page);
-    await page.locator('.module-nav').getByRole('link', { name: 'Account', exact: true }).click();
-    await page.waitForURL((url) => url.pathname === portalPathname('/portal/account'));
+    await openSection(page, '/portal/account');
     await page.getByRole('heading', { name: 'Account' }).waitFor();
     await assertAccessiblePage(page, 'account page');
     await assertLargeWorkspaceFits(page, 'Account');
@@ -1742,8 +1764,7 @@ function screenshotPath(name) {
       path: screenshotPath('patient-portal-account-mobile'),
       fullPage: true,
     });
-    await page.locator('.module-nav').getByRole('link', { name: 'Messages', exact: true }).click();
-    await page.waitForURL((url) => url.pathname === portalPathname('/portal/messages'));
+    await openSection(page, '/portal/messages');
     await page.getByRole('heading', { name: 'Messages' }).waitFor();
     await assertAccessiblePage(page, 'messages page');
     const seededPrompt = page.locator('.message-row').filter({
@@ -1874,8 +1895,7 @@ function screenshotPath(name) {
       await page.locator('.message-badge').count() === 0,
       'opened booking prompts should no longer be marked new'
     );
-    await page.locator('.module-nav').getByRole('link', { name: 'Help', exact: true }).click();
-    await page.waitForURL((url) => url.pathname === portalPathname('/portal/help'));
+    await openSection(page, '/portal/help');
     await page.getByRole('heading', { name: 'Help' }).waitFor();
     await assertAccessiblePage(page, 'help page');
     await page.screenshot({
@@ -2027,7 +2047,7 @@ function screenshotPath(name) {
       path: screenshotPath('patient-portal-live-mobile'),
       fullPage: true,
     });
-    await assertCurrentModuleTabInView(page);
+    await assertPhoneWayAroundEverySection(page);
 
     // Leave the documented seeded account reusable for the next smoke-test run.
     await restoreSeededPassword();
