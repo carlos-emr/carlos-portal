@@ -1495,9 +1495,9 @@ async function checkRevealThroughTabSwitch(page, context) {
 
   // Coming back past the limit, the page also fetches itself afresh (static/idle-session.js). Returns
   // whether the old page still held the password as it came back, once the new page has loaded.
-  // The two waits are taken together: if the read throws, the load wait is still awaited and never
-  // ends as an unhandled rejection after the check has already failed. The new page is read as well:
-  // a fresh copy must not bring the password back.
+  // The two waits are taken together, so that if the read throws, the load wait's later timeout is
+  // handled rather than surfacing as an unhandled rejection. The new page is read as well: a fresh
+  // copy must not bring the password back.
   async function returnPastLimit() {
     const [, stillShown] = await Promise.all([
       page.waitForEvent('load'),
