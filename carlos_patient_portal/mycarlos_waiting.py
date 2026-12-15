@@ -85,6 +85,15 @@ CHECK_FIELDS = frozenset({"key_id"})
 ANSWER_WAITING = b'{"waiting": true}'
 ANSWER_NOTHING = b'{"waiting":false}'
 
+# Opt-in (mycarlos#726): a caller that sends this header as "1" also learns when the earliest
+# waiting copy expires. It is a header, never a query or a body field: shipped builds refuse any
+# other answer shape, and a Portal without the feature ignores a header but answers 404 to an
+# unexpected query or field, which myCarlos takes to mean its key is gone.
+WAITING_EXPIRY_HEADER = "X-MyCarlos-Waiting-Expiry"
+# The two opted-in answers are the same size too. The time is Unix seconds, ten digits until 2286.
+ANSWER_WAITING_UNTIL = b'{"waiting": true,"expires_at":%d}'
+ANSWER_NOTHING_PADDED = ANSWER_NOTHING.ljust(len(ANSWER_WAITING_UNTIL % 1_000_000_000))
+
 
 class WaitingRefusal(AvailabilityError):
     """A refused waiting-key request; `code` is safe to return."""
@@ -465,8 +474,13 @@ def count_waiting_for_account(session: Session, account_id: int, *, now: datetim
     )
 
 
-def answer(session: Session, principal: WaitingPrincipal, *, now: datetime) -> bytes:
-    """Whether a not-expired mailbox copy waits for the key's device, at most every 120 s."""
+def answer(
+    session: Session, principal: WaitingPrincipal, *, now: datetime, with_expiry: bool = False
+) -> bytes:
+    """Whether a not-expired mailbox copy waits for the key's device, at most every 120 s.
+
+    With `with_expiry`, also when the first of those copies expires: a time and nothing else.
+    """
     if not session.in_transaction():
         raise AvailabilityError("transaction_required")
     row = _locked_key(session, principal)
@@ -475,16 +489,16 @@ def answer(session: Session, principal: WaitingPrincipal, *, now: datetime) -> b
         if elapsed < ANSWER_SPACING_SECONDS:
             raise TooSoon(max(1, ceil(ANSWER_SPACING_SECONDS - elapsed)))
     row.last_answered_at = now
-    waiting = session.scalar(
-        select(
-            exists().where(
-                MailboxCopy.device_id == principal.device_id,
-                *waiting_copy_conditions(now),
-            )
+    earliest = session.scalar(
+        select(func.min(MailboxCopy.expires_at)).where(
+            MailboxCopy.device_id == principal.device_id,
+            *waiting_copy_conditions(now),
         )
     )
     session.flush()
-    return ANSWER_WAITING if waiting else ANSWER_NOTHING
+    if not with_expiry:
+        return ANSWER_NOTHING if earliest is None else ANSWER_WAITING
+    return ANSWER_NOTHING_PADDED if earliest is None else ANSWER_WAITING_UNTIL % earliest
 
 
 def revoke_self(session: Session, principal: WaitingPrincipal, *, now: datetime) -> None:
