@@ -1534,16 +1534,24 @@ a.module-tile:focus-visible {
     display: none;
   }
 
-  /* The way back stays on screen while a long section scrolls under it, as the sidebar does on a
-     wider screen (issue 254). */
+  /* The way back is a bar across the top of the section, with its own background so nothing shows
+     through it, and it stays on screen while a long section scrolls under it, as the sidebar does
+     on a wider screen (issue 254). The negative margins take it to the edges of the workspace,
+     whose padding is 14px 10px here. */
   .dashboard-return {
-    display: inline-flex;
+    display: flex;
     position: sticky;
-    top: 0.5rem;
+    top: 0;
     z-index: 5;
+    width: calc(100% + 20px);
+    margin: -14px -10px 0.75rem;
+    padding: 0 10px;
+    background: var(--surface-subtle);
+    border-width: 0 0 1px;
+    border-radius: 0;
   }
 
-  /* So the link never covers what a link, the skip link or the keyboard moves to. */
+  /* So the bar never covers what a link, the skip link or the keyboard moves to. */
   html {
     scroll-padding-top: 4rem;
   }
@@ -1668,9 +1676,8 @@ a.module-tile:focus-visible {
     overflow-x: visible;
   }
 
-  html {
-    scroll-padding-top: 0;
-  }
+  /* No scroll-padding rule here: on a phone the "← Dashboard" bar stays at the top at every text
+     size, so the phone rule's padding must hold; on a wider screen nothing sticks to the top. */
 
   .module-link {
     max-width: 100%;

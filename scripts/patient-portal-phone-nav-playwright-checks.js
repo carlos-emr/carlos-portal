@@ -17,9 +17,11 @@
  *
  * At 390px, with either text size:
  *   - no page scrolls sideways, and the module tab row is not shown;
- *   - every section page starts with a "← Dashboard" link: shown in the first screenful, at least
- *     44 by 44 px, reached by the keyboard right after the skip link and Logout, with a visible
- *     focus ring, and Enter on it opens the dashboard;
+ *   - every section page starts with a "← Dashboard" link, a bar across the whole width at least
+ *     44px tall: shown in the first screenful, still at the top (with an opaque background) two
+ *     screens down a long section, reached by the keyboard right after the skip link and Logout,
+ *     named "Dashboard" (the arrow is hidden from screen readers), with a visible focus ring, and
+ *     Enter on it opens the dashboard;
  *   - the dashboard has a shown card for every section the tab row lists, Preferences included;
  *     each card is one link over its whole box (its corners and centre are the link), a click near
  *     its corner opens the section, and the keyboard reaches the cards in the order they are shown.
@@ -190,10 +192,30 @@ async function checkSection(page, url, size, failures, label) {
   }
   if (layout.back.href !== '/portal') fail(`the link goes to ${layout.back.href}`);
   if (!layout.back.text.startsWith('←')) fail(`the link reads "${layout.back.text}"`);
-  if (layout.back.width < 44 || layout.back.height < 44) {
-    fail(`the link is ${Math.round(layout.back.width)}x${Math.round(layout.back.height)}px, under 44x44`);
+  if (layout.back.width < layout.windowWidth - 2 || layout.back.height < 44) {
+    fail(`the link is ${Math.round(layout.back.width)}x${Math.round(layout.back.height)}px, `
+      + `not a full-width bar 44px tall`);
   }
   if (layout.back.top + layout.back.height > layout.windowHeight) fail('the link is below the first screenful');
+  // Issue 254: two screens down a long section (or at the end of a shorter one), the bar is still
+  // on screen, at the top, with an opaque background.
+  const scrolled = await page.evaluate(() => {
+    window.scrollTo(0, Math.min(window.innerHeight * 2,
+      document.documentElement.scrollHeight - window.innerHeight));
+    const bar = document.querySelector('a.dashboard-return');
+    const box = bar.getBoundingClientRect();
+    return { by: Math.round(window.scrollY), top: Math.round(box.top), bottom: Math.round(box.bottom),
+      background: getComputedStyle(bar).backgroundColor };
+  });
+  layout.scrolled = scrolled;
+  if (scrolled.by > layout.windowHeight && (scrolled.top < -1 || scrolled.top > 1)) {
+    fail(`scrolled ${scrolled.by}px down, the link is at ${scrolled.top}px, not at the top`);
+  }
+  if (/rgba\(.*, 0\)$|transparent/.test(scrolled.background)) fail('the bar has no background');
+  // Its accessible name is the dashboard's own name, without the arrow.
+  const named = await page.locator('#module-content a.dashboard-return')
+    .and(page.getByRole('link', { name: 'Dashboard', exact: true })).count();
+  if (named !== 1) fail('the link is not named exactly "Dashboard"');
   // From the top of a freshly loaded page: the skip link, Logout, then the link back.
   await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
   const { focused, seen } = await tabTo(page, (element) => element.name === 'dashboard link', 6);
