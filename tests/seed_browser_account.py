@@ -413,6 +413,13 @@ def main() -> None:
             decline_contact_text = english["booking_prompt_contact"].format(
                 clinic_name=settings.clinic_name
             )
+        mail_outbox = (
+            settings.resolved_development_mail_outbox_path
+            if settings.smtp_host is None
+            and settings.is_development
+            and settings.development_mail_outbox
+            else None
+        )
         write_fixture(
             fixture_path,
             {
@@ -423,8 +430,14 @@ def main() -> None:
                     "authRateLimitWindowSeconds": settings.auth_rate_limit_window_seconds,
                     "mfaEmailCooldownSeconds": settings.mfa_email_resend_cooldown_seconds,
                     # The step-up route sends its code by email only when a mail sender exists
-                    # (routes/mycarlos_portal.py start_step_up); without one it answers 409.
-                    "stepUpEmailAvailable": settings.smtp_host is not None,
+                    # (routes/mycarlos_portal.py start_step_up); without one it answers 409. A
+                    # development portal with no SMTP host still has one, the mail outbox file
+                    # (email_delivery.build_portal_email_sender), so the check completes the
+                    # step-up and reads its codes from that file.
+                    "stepUpEmailAvailable": (
+                        settings.smtp_host is not None or mail_outbox is not None
+                    ),
+                    "mailOutboxPath": None if mail_outbox is None else str(mail_outbox),
                     "proofCookieName": PORTAL_MFA_PROOF_COOKIE_NAME,
                     "sessionCookieName": PORTAL_SESSION_COOKIE_NAME,
                     "csrfCookieName": CSRF_COOKIE_NAME,
