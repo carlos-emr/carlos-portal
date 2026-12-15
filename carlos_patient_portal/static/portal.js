@@ -654,3 +654,62 @@ const setupAppearanceForm = () => {
   });
 };
 setupAppearanceForm();
+
+// On a narrow screen the module tabs are one row that scrolls sideways (styles.css), and the
+// current tab can start past its right edge: Messages at 390px (#266). On load, the row alone is
+// scrolled so that the whole current tab shows, clear of the row's padding; the page itself does
+// not move. A row that wraps, or fits, is left as it is.
+const showCurrentModuleTab = () => {
+  const nav = document.querySelector(".module-nav");
+  if (!nav) {
+    return;
+  }
+  const current = nav.querySelector('[aria-current="page"]');
+  if (!(current instanceof HTMLElement) || nav.scrollWidth <= nav.clientWidth + 1) {
+    return;
+  }
+  const style = window.getComputedStyle(nav);
+  const navBox = nav.getBoundingClientRect();
+  const tabBox = current.getBoundingClientRect();
+  const start = navBox.left + nav.clientLeft + (parseFloat(style.paddingLeft) || 0);
+  const end = navBox.left + nav.clientLeft + nav.clientWidth - (parseFloat(style.paddingRight) || 0);
+  // scrollLeft grows rightwards in a left-to-right and a right-to-left row alike.
+  if (tabBox.right > end) {
+    nav.scrollLeft += Math.min(tabBox.right - end, tabBox.left - start);
+  } else if (tabBox.left < start) {
+    nav.scrollLeft -= start - tabBox.left;
+  }
+};
+showCurrentModuleTab();
+// Turning a phone from landscape to portrait narrows the row after load, and the current tab can
+// fall past its edge again: the same scroll runs once the width has settled. A change of height
+// alone (a phone's address bar showing or hiding) leaves the row as the reader scrolled it.
+let moduleNavWidth = window.innerWidth;
+let moduleNavTimer = 0;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === moduleNavWidth) {
+    return;
+  }
+  moduleNavWidth = window.innerWidth;
+  window.clearTimeout(moduleNavTimer);
+  moduleNavTimer = window.setTimeout(showCurrentModuleTab, 150);
+});
+
+// After an Account form, the page opens at the section that shows the result (the redirect's
+// fragment). A message already in the page when it loads is not announced, so the focus moves to
+// it: a screen reader then reads it, and the next Tab continues from that section's form.
+// The browser goes to the fragment's section when the page has loaded, and that takes the focus
+// away from whatever held it. So the focus moves only after the load, one turn later.
+const focusSectionNotice = () => {
+  const notice = document.querySelector("[data-focus-on-load]");
+  if (!(notice instanceof HTMLElement)) {
+    return;
+  }
+  const focusNotice = () => window.setTimeout(() => notice.focus(), 0);
+  if (document.readyState === "complete") {
+    focusNotice();
+  } else {
+    window.addEventListener("load", focusNotice, { once: true });
+  }
+};
+focusSectionNotice();

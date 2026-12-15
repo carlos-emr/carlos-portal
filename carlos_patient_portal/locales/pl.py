@@ -22,6 +22,22 @@ complete in tests/test_i18n_catalog.py so the parity test keeps it complete.
 TEXT: dict[str, str] = {
     "account": "Konto",
     "account_change_error": "Nie udało się wprowadzić zmiany konta.",
+    "account_current_password_wrong": "Sprawdź swoje obecne hasło i spróbuj ponownie.",
+    "account_password_mismatch": (
+        "Nowe hasła nie są takie same. Wpisz to samo nowe hasło w obu polach."
+    ),
+    "account_password_too_short": (
+        "Nowe hasło jest za krótkie. Użyj co najmniej {min_length} znaków."
+    ),
+    "account_password_too_long": "Nowe hasło jest za długie. Użyj najwyżej {max_length} znaków.",
+    "account_password_too_common": (
+        "Nowe hasło jest zbyt popularne lub łatwe do odgadnięcia. Kilka niepowiązanych ze sobą "
+        "słów to dobry wybór."
+    ),
+    "account_password_account_information": (
+        "Nowe hasło zawiera informacje o Twoim koncie lub przychodni, takie jak nazwa użytkownika "
+        "lub adres e-mail. Wybierz hasło bez nich."
+    ),
     "account_help": "Pomoc dotycząca konta",
     "account_status_contact_notice_failed": (
         "Dane kontaktowe portalu zostały zaktualizowane, ale nie udało się wysłać wiadomości "
@@ -325,7 +341,7 @@ TEXT: dict[str, str] = {
     "mfa_new_code_sent_email": "Nowy kod został wysłany e-mailem.",
     "mfa_new_code_sent_sms": "Nowy kod został wysłany SMS-em.",
     "mfa_resumed_notice": (
-        "Kod logowania wysłany o {time} UTC jest nadal ważny. Wpisz go poniżej. "
+        "Kod logowania wysłany o {time} jest nadal ważny. Wpisz go poniżej. "
         "Nie wysłano nowego kodu."
     ),
     "mfa_rate_limited_few": (
@@ -343,6 +359,8 @@ TEXT: dict[str, str] = {
     "mfa_settings": "Ustawienia weryfikacji dwuetapowej",
     "mfa_sms": "SMS",
     "mfa_sms_rate": "Kody SMS można wysłać ponownie raz na pięć minut.",
+    "mfa_sms_unavailable_no_phone": "Proszę najpierw dodać i potwierdzić numer telefonu.",
+    "mfa_sms_unavailable_off": "Kody SMS nie są dostępne.",
     "mfa_verify": "Proszę zweryfikować",
     "mfa_verification_failed": "Nie udało się ukończyć weryfikacji dwuetapowej.",
     "modal_close": "OK",

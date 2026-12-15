@@ -20,6 +20,9 @@
  *   PORTAL_ALLOW_NON_LOCAL_BASE_URL=true only for an intentional non-production test target
  *   PORTAL_EXPECT_SELF_SIGNUP=true when the server runs with PATIENT_PORTAL_SELF_SIGNUP_ENABLED=true;
  *     otherwise the check expects the sign-up page to be off (404, no link)
+ *   PORTAL_EXPECT_EMAIL_FOOTER=false for a server without a clinic footer provider;
+ *     the check otherwise expects email-change confirmations to be delivered
+ *   PORTAL_DEVELOPMENT_MAIL_OUTBOX=/path/to/the/private/test/outbox.jsonl to verify captured mail
  */
 
 const { execFileSync } = require('node:child_process');
@@ -46,6 +49,7 @@ const screenshotDir = path.resolve(process.env.PORTAL_SCREENSHOT_DIR || os.tmpdi
 const chromePath = process.env.PORTAL_CHROME_PATH || process.env.CHROME_PATH || '';
 const pythonCommand = process.env.PORTAL_PYTHON || 'python';
 const expectSelfSignup = process.env.PORTAL_EXPECT_SELF_SIGNUP === 'true';
+const expectEmailFooter = process.env.PORTAL_EXPECT_EMAIL_FOOTER !== 'false';
 const browserSeedScript = path.join(__dirname, '..', 'tests', 'seed_browser.py');
 const fixturePath = process.env.PORTAL_BROWSER_FIXTURE_FILE
   || path.join(os.tmpdir(), 'patient-portal-browser-fixtures.json');
@@ -131,6 +135,16 @@ function assert(condition, message) {
   if (!condition) {
     throw new Error(message);
   }
+}
+
+// Picks a two-step method the way a patient does: by its card. The radio inside is see-through
+// (styles.css .choice-card input), so the card is what takes the click.
+async function chooseMfaMethod(form, value) {
+  const selector = `input[type="radio"][name="preferred_mfa_method"][value="${value}"]`;
+  const radio = form.locator(selector);
+  // A `has` locator is matched inside each card, so it starts from the page, not the form.
+  await form.locator('label.choice-card', { has: form.page().locator(selector) }).click();
+  assert(await radio.isChecked(), `the ${value} two-step method could not be chosen`);
 }
 
 async function assertAccessiblePage(page, surface) {
@@ -343,6 +357,103 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
   });
 }
 
+// At 390px the module tabs are one row that scrolls sideways, and a later tab (Messages, the
+// fourth) began past its right edge (#266). Every module page, loaded at 390px with the default
+// text and again with 200% text, shows its whole current tab inside the row's visible box,
+// without the page itself having moved; so does the last tab when the screen narrows from 844px
+// to 390px after its page loaded, as a phone turned to portrait does; and a change of height alone
+// leaves the row where the reader scrolled it.
+// Where the module row's current tab is, against the row's visible box, and whether the page moved.
+async function currentModuleTabView(page) {
+  return page.evaluate(() => {
+    const nav = document.querySelector('.module-nav');
+    const current = nav.querySelector('[aria-current="page"]');
+    const navBox = nav.getBoundingClientRect();
+    const tabBox = current?.getBoundingClientRect();
+    const left = navBox.left + nav.clientLeft;
+    return {
+      textSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      current: current?.textContent.trim(),
+      visible: { left, right: left + nav.clientWidth },
+      tab: tabBox && { left: tabBox.left, right: tabBox.right },
+      page: { x: window.scrollX, y: window.scrollY },
+    };
+  });
+}
+
+function assertCurrentTabInside(view, label, surface) {
+  assert(view.current === label, `${surface} marks "${view.current}" as the current tab`);
+  assert(
+    view.tab.left >= view.visible.left - 1 && view.tab.right <= view.visible.right + 1,
+    `${surface}: the current tab (${Math.round(view.tab.left)}–${Math.round(view.tab.right)}px) `
+      + `is outside the tab row's visible box (${Math.round(view.visible.left)}–${Math.round(view.visible.right)}px)`,
+  );
+  assert(view.page.x === 0 && view.page.y === 0,
+    `${surface}: showing the current tab moved the page (${view.page.x}, ${view.page.y})`);
+}
+
+async function assertCurrentModuleTabInView(page) {
+  const viewport = page.viewportSize();
+  const modules = await page.locator('.module-nav a').evaluateAll((links) => links.map((link) => ({
+    href: link.getAttribute('href'),
+    label: link.textContent.trim(),
+  })));
+  assert(modules.length >= 5, `the module navigation lists ${modules.length} modules`);
+  const defaultTextSize = await page.locator('html').evaluate((root) => parseFloat(getComputedStyle(root).fontSize));
+  const session = await page.context().newCDPSession(page);
+  try {
+    await page.setViewportSize({ width: 390, height: viewport.height });
+    for (const [textName, textSize] of [['default', defaultTextSize], ['200%', defaultTextSize * 2]]) {
+      await session.send('Page.setFontSizes', { fontSizes: { standard: textSize } });
+      for (const [index, module] of modules.entries()) {
+        // Each module page is loaded afresh, by its tab, as a reader moves between them.
+        const pathname = new URL(module.href, page.url()).pathname;
+        await Promise.all([
+          page.waitForURL((url) => url.pathname === pathname, { waitUntil: 'load' }),
+          page.locator('.module-nav a').nth(index).click(),
+        ]);
+        const view = await currentModuleTabView(page);
+        const surface = `${module.label} at 390px with ${textName} text`;
+        assert(view.textSize === textSize, `${surface} did not render at ${textSize}px text`);
+        assertCurrentTabInside(view, module.label, surface);
+        await page.screenshot({
+          path: screenshotPath(`patient-portal-current-tab-390-${textName === 'default' ? '100' : '200'}-${module.label}`),
+        });
+      }
+    }
+    // A phone turned from landscape to portrait after the page loaded: the row narrows under a
+    // page already shown, and the last tab (the one furthest along the row) must still show.
+    await session.send('Page.setFontSizes', { fontSizes: { standard: defaultTextSize } });
+    const last = modules.length - 1;
+    await page.setViewportSize({ width: 844, height: viewport.height });
+    await Promise.all([
+      page.waitForURL((url) => url.pathname === new URL(modules[last].href, page.url()).pathname, { waitUntil: 'load' }),
+      page.locator('.module-nav a').nth(last).click(),
+    ]);
+    await page.setViewportSize({ width: 390, height: viewport.height });
+    // The scroll waits for the width to settle (150 ms in portal.js); give it a little more.
+    await page.waitForTimeout(400);
+    assertCurrentTabInside(
+      await currentModuleTabView(page),
+      modules[last].label,
+      `${modules[last].label} loaded at 844px, then turned to 390px`,
+    );
+    await page.screenshot({ path: screenshotPath('patient-portal-current-tab-844-to-390') });
+    // A change of height alone (a phone's address bar showing or hiding) leaves the row where the
+    // reader scrolled it: back to its start here, and it stays there.
+    await page.locator('.module-nav').evaluate((nav) => { nav.scrollLeft = 0; });
+    await page.setViewportSize({ width: 390, height: viewport.height - 120 });
+    await page.waitForTimeout(400);
+    const keptScroll = await page.locator('.module-nav').evaluate((nav) => nav.scrollLeft);
+    assert(keptScroll === 0,
+      `a change of height alone scrolled the tab row the reader had put back (scrollLeft ${keptScroll})`);
+  } finally {
+    await session.send('Page.setFontSizes', { fontSizes: { standard: defaultTextSize } });
+    await session.detach();
+    await page.setViewportSize(viewport);
+  }
+}
+
 // Preferences > Appearance: four choices in one radio group (System, Light, Dark, High contrast); a
 // choice applies the moment it is made, with no page load and no Save button; the server then
 // paints the same choice first on the next load; an earlier build's `portal_contrast=more` cookie
@@ -425,7 +536,11 @@ function reportBookingResult(result) {
 
 // The mail command when there is one, else the development mail outbox file (a portal prints no
 // code, #135; with no SMTP host it writes its email there).
-const runMailCommand = mailRunner({ mailCommand, execFileSync });
+const runMailCommand = mailRunner({
+  mailCommand,
+  execFileSync,
+  useCommand: process.env.PORTAL_DEVELOPMENT_MAIL_OUTBOX ? false : undefined,
+});
 
 function sleep(milliseconds) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
@@ -1518,15 +1633,20 @@ function screenshotPath(name) {
       await page.locator('input[name="new_password_confirmation"][required]').count() === 1,
       'account password confirmation is missing'
     );
+    // The method is a pair of radio cards (#252): text message stays visible but disabled, with
+    // its reason named as the radio's description.
+    const smsMethod = page.locator('input[type="radio"][name="preferred_mfa_method"][value="sms"]');
     assert(
-      await page.locator('select[name="preferred_mfa_method"] option[value="sms"]:disabled').count()
-        === 1,
+      await smsMethod.count() === 1
+        && await smsMethod.isDisabled()
+        && await smsMethod.getAttribute('aria-describedby') === 'mfa-sms-unavailable'
+        && await page.locator('#mfa-sms-unavailable').isVisible(),
       'account SMS option must reflect the unavailable test sender'
     );
     const mfaSettingsForm = page.locator('form', {
-      has: page.locator('select[name="preferred_mfa_method"]'),
+      has: page.locator('input[name="preferred_mfa_method"]'),
     });
-    await mfaSettingsForm.locator('select[name="preferred_mfa_method"]').selectOption('email');
+    await chooseMfaMethod(mfaSettingsForm, 'email');
     await mfaSettingsForm.locator('input[name="current_password"]').fill(testPassword);
     await Promise.all([
       page.waitForURL((url) => (
@@ -1537,33 +1657,50 @@ function screenshotPath(name) {
     ]);
     await page.getByRole('status').filter({ hasText: 'Two-step verification settings updated.' }).waitFor();
 
-    // A contact change now has two branches, and the browser check covers both.
-    //
-    // An email change is held until the new mailbox confirms it, so the account keeps its current
-    // address -- and therefore its MFA and password-reset destination -- until then. Confirming is
-    // not driven here: this run has no SMTP host, so there is no confirmation link to follow.
-    // test_portal_pages.py covers redemption; what matters in a browser is that submitting the
-    // form does not move the address.
+    // With a working footer, the account keeps its current address until the new mailbox
+    // confirms. With no footer provider, it must report that delivery failed and keep the current
+    // address. test_portal_pages.py covers link redemption.
     const contactForm = page.locator('form', {
       has: page.locator('input[name="email"]'),
     });
     const originalEmail = await contactForm.locator('input[name="email"]').inputValue();
-    await contactForm.locator('input[name="email"]').fill('playwright.patient@example.com');
+    const newEmail = 'playwright.patient@example.com';
+    await contactForm.locator('input[name="email"]').fill(newEmail);
     await contactForm.locator('input[name="current_password"]').fill(testPassword);
+    const emailChangeStatus = expectEmailFooter
+      ? 'email-confirmation-required'
+      : 'email-confirmation-notice-failed';
+    const emailChangeNotice = expectEmailFooter
+      ? 'Check the new email address for a confirmation link.'
+      : 'Confirmation could not be emailed to the new address.';
     await Promise.all([
       page.waitForURL((url) => (
         url.pathname === portalPathname('/portal/account')
-        && url.searchParams.get('status') === 'email-confirmation-required'
+        && url.searchParams.get('status') === emailChangeStatus
       )),
       contactForm.getByRole('button', { name: 'Update contact' }).click(),
     ]);
     await page.getByRole('status').filter({
-      hasText: 'Check the new email address for a confirmation link.',
+      hasText: emailChangeNotice,
     }).waitFor();
     assert(
       await contactForm.locator('input[name="email"]').inputValue() === originalEmail,
       'an unconfirmed email change must not move the account address'
     );
+    const outboxFile = process.env.PORTAL_DEVELOPMENT_MAIL_OUTBOX;
+    if (outboxFile) {
+      const confirmation = readFileSync(outboxFile, 'utf8').trim().split('\n')
+        .map((line) => JSON.parse(line))
+        .find((record) => record.kind === 'email_change_confirmation' && record.recipient === newEmail);
+      if (expectEmailFooter) {
+        assert(confirmation?.footer?.trim(), 'the captured confirmation must include the clinic footer');
+        const link = new URL(confirmation.confirmation_url);
+        assert(link.pathname === portalPathname('/auth/email-change/confirm') && link.hash.startsWith('#token='),
+          'the captured confirmation must link to email-change confirmation');
+      } else {
+        assert(!confirmation, 'the outbox must not record a confirmation when the footer is unavailable');
+      }
+    }
 
     // A phone-only change also waits for ownership proof. This smoke environment deliberately has
     // no SMS sender, so delivery fails closed and the account keeps the original phone number.
@@ -1577,7 +1714,8 @@ function screenshotPath(name) {
       )),
       contactForm.getByRole('button', { name: 'Update contact' }).click(),
     ]);
-    await page.getByRole('status').filter({
+    // A result that says something did not happen is an alert, not a status (#251).
+    await page.getByRole('alert').filter({
       hasText: 'A confirmation code could not be sent to the new phone number.',
     }).waitFor();
     assert(
@@ -1889,6 +2027,7 @@ function screenshotPath(name) {
       path: screenshotPath('patient-portal-live-mobile'),
       fullPage: true,
     });
+    await assertCurrentModuleTabInView(page);
 
     // Leave the documented seeded account reusable for the next smoke-test run.
     await restoreSeededPassword();

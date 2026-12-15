@@ -636,6 +636,83 @@ h2 {
   font-weight: bold;
 }
 
+/* Two-step verification: the method as two large choice buttons (issue 252). Each is a label around
+   its radio button, side by side, and one above the other on a narrow screen. The card rules
+   also name the form, so that the form's own label rule (a small bold grid) does not win over
+   them. */
+.choice-cards {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.form-stack .choice-card,
+.choice-card {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 56px;
+  text-align: center;
+  padding: 10px 12px;
+  color: var(--brand-text);
+  background: var(--surface);
+  border: 2px solid var(--border-control);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.form-stack .choice-card input,
+.choice-card input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  opacity: 0;
+}
+
+.choice-card-name {
+  font-size: 0.9375rem;
+  font-weight: bold;
+}
+
+.choice-card-reason {
+  color: var(--text-soft);
+  font-size: 0.8125rem;
+  font-weight: normal;
+  line-height: 1.35;
+}
+
+.form-stack .choice-card:has(input:checked),
+.choice-card:has(input:checked) {
+  color: var(--on-accent);
+  background: var(--carlos-blue);
+  border-color: var(--carlos-blue);
+}
+
+.choice-card:has(input:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.form-stack .choice-card.disabled,
+.choice-card.disabled {
+  color: var(--text-soft);
+  background: var(--surface-muted);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+@media (max-width: 390px) {
+  .choice-cards {
+    flex-direction: column;
+  }
+}
+
 .checkbox-row {
   display: flex;
   align-items: center;
@@ -730,6 +807,13 @@ h2 {
   line-height: 1.35;
 }
 
+/* A form's result inside its own Account section (issue 251): the same room under an error as under a
+   success, and clear of the top of the window when the page opens at it. */
+.section-notice {
+  margin: 0 0 12px;
+  scroll-margin-top: 16px;
+}
+
 .dashboard-screen {
   display: flex;
   flex-direction: column;
@@ -777,6 +861,13 @@ h2 {
   grid-template-columns: 220px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  /* The sidebar column's shading and right edge, the full height of the page (see .module-nav). */
+  background-image: linear-gradient(
+    to right,
+    var(--surface-subtle) 0 219px,
+    var(--border-soft) 219px 220px,
+    transparent 220px
+  );
 }
 
 .module-nav {
@@ -786,6 +877,16 @@ h2 {
   padding: 12px 8px;
   background: var(--surface-subtle);
   border-right: 1px solid var(--border-soft);
+  /* On a long page the sidebar stays on screen, so the patient never has to scroll back up to
+     reach another section (issue 254). It is only as tall as its links (a full-height box would slide
+     up off the top at the end of the page), so .dashboard-layout draws the column's shading and
+     edge; it scrolls itself if its links ever outgrow the window. */
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow-y: auto;
 }
 
 .module-link {
@@ -922,10 +1023,18 @@ a.module-tile:focus-visible {
   background: var(--surface);
 }
 
+/* A select is as wide as its longest option unless told otherwise: with long provider names it
+   pushed the whole Document passwords page sideways on a phone (issue 254). */
+.filter-field select {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .filter-field {
   display: grid;
   gap: 4px;
   min-width: 150px;
+  max-width: 100%;
   color: var(--text);
   font-size: 0.8125rem;
   font-weight: bold;
@@ -1039,6 +1148,29 @@ a.module-tile:focus-visible {
   max-width: 920px;
   overflow-x: auto;
   border: 1px solid var(--line);
+}
+
+/* On a wide screen a long list of document passwords scrolls inside its own region, so the search
+   above it and the page links below it stay on screen (issue 254). The region takes keyboard focus
+   (tabindex in the template), so it scrolls with the arrow keys too. On a phone the list stays
+   part of the page: a box that scrolls inside a page that scrolls is hard to use by touch. */
+@media (min-width: 641px) {
+  .table-shell {
+    max-height: max(18rem, calc(100vh - 24rem));
+    max-height: max(18rem, calc(100dvh - 24rem));
+    overflow-y: auto;
+  }
+
+  .table-shell th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+}
+
+.table-shell:focus-visible {
+  outline: 3px solid var(--carlos-blue);
+  outline-offset: 2px;
 }
 
 .table-shell table {
@@ -1356,16 +1488,26 @@ a.module-tile:focus-visible {
   .dashboard-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
+    background-image: none;
   }
 
+  /* The tabs stay along the top of the window while the page scrolls under them (issue 254). */
   .module-nav {
     align-items: center;
     flex-direction: row;
     gap: 4px;
     overflow-x: auto;
+    overflow-y: hidden;
+    max-height: none;
     padding: 8px;
     border-right: 0;
     border-bottom: 1px solid var(--border-soft);
+    z-index: 5;
+  }
+
+  /* So the tabs never cover what a link, the skip link or the keyboard moves to. */
+  html {
+    scroll-padding-top: 4rem;
   }
 
   .module-link {
@@ -1449,6 +1591,10 @@ a.module-tile:focus-visible {
     gap: 8px;
     padding: 5px 0;
     border-bottom: 0;
+    /* A name with no break point (a long hyphenated surname, a pasted reference) wraps inside
+       its card instead of running out of it (issue 254). break-word, not anywhere: it leaves a
+       button's own width alone. */
+    overflow-wrap: break-word;
   }
 
   .email-password-table td::before {
@@ -1478,10 +1624,17 @@ a.module-tile:focus-visible {
 
 /* At narrow widths relative to the reader's default text, let whole labels reflow. */
 @media (max-width: 18em) {
+  /* Wrapped onto several lines, the tabs could fill much of a small window if they stayed at the
+     top, so here they scroll away with the page as before. */
   .module-nav {
+    position: static;
     align-items: stretch;
     flex-wrap: wrap;
     overflow-x: visible;
+  }
+
+  html {
+    scroll-padding-top: 0;
   }
 
   .module-link {
@@ -1775,6 +1928,7 @@ main[tabindex="-1"]:focus,
   }
 
   .segmented-option:has(input:checked),
+  .choice-card:has(input:checked),
   .booking-slot:has(input:checked) {
     border: 3px solid Highlight;
   }

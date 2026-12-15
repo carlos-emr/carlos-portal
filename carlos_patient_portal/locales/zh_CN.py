@@ -34,6 +34,14 @@ Chinese conventions, shared with myCarlos so a patient meets the same words in b
 TEXT: dict[str, str] = {
     "account": "账户",
     "account_change_error": "无法完成账户更改。",
+    "account_current_password_wrong": "请检查您的当前密码，然后重试。",
+    "account_password_mismatch": "两次输入的新密码不一致。请在两个输入框中输入相同的新密码。",
+    "account_password_too_short": "新密码太短。请至少使用 {min_length} 个字符。",
+    "account_password_too_long": "新密码太长。请使用不超过 {max_length} 个字符。",
+    "account_password_too_common": "新密码太常见或容易被猜到。使用几个互不相关的词是不错的选择。",
+    "account_password_account_information": (
+        "新密码包含您的账户或诊所信息，例如用户名或电子邮件地址。请选择不含这些信息的密码。"
+    ),
     "account_help": "账户帮助",
     "account_status_contact_notice_failed": (
         "门户网站联系方式已更新，但无法发送确认邮件。如果您没有预期此更改，请联系诊所。"
@@ -250,7 +258,7 @@ TEXT: dict[str, str] = {
     "mfa_help_message": "如果您无法收到或使用验证码，请联系 {clinic_name}。",
     "mfa_new_code_sent_email": "新的验证码已通过电子邮件发送。",
     "mfa_new_code_sent_sms": "新的验证码已通过短信发送。",
-    "mfa_resumed_notice": "{time} UTC 发送的登录验证码仍然有效。请在下方输入。未发送新的验证码。",
+    "mfa_resumed_notice": "{time} 发送的登录验证码仍然有效。请在下方输入。未发送新的验证码。",
     "mfa_rate_limited_other": "验证码刚刚已发送。请在 {seconds} 秒后重试。",
     "mfa_resend": "重新发送验证码",
     "mfa_sign_in_again": "请重新登录以获取新的验证码。",
@@ -258,6 +266,8 @@ TEXT: dict[str, str] = {
     "mfa_settings": "两步验证设置",
     "mfa_sms": "短信",
     "mfa_sms_rate": "短信验证码每五分钟最多可重新发送一次。",
+    "mfa_sms_unavailable_no_phone": "请先添加并确认电话号码。",
+    "mfa_sms_unavailable_off": "无法使用短信验证码。",
     "mfa_verify": "验证",
     "mfa_verification_failed": "无法完成两步验证。",
     "modal_close": "确定",

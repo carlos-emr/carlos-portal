@@ -22,7 +22,7 @@ and outbound delivery in `notifications.py`.
 
 import json
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from secrets import token_urlsafe
@@ -137,6 +137,8 @@ from carlos_patient_portal.web_support import (
     PORTAL_SESSION_COOKIE_PATH,
     SECURITY_HEADERS,
     SERVICE_UNAVAILABLE_DETAIL,
+    AccountSectionNotice,
+    account_form_error_notice,
     clear_portal_session_cookie,
     constant_time_text_equals,
     create_csrf_token,
@@ -972,6 +974,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         active_module: str,
         status_code: int = status.HTTP_200_OK,
         account_notice: str | None = None,
+        account_section_notice: AccountSectionNotice | None = None,
         account_error: str | None = None,
         email_password_search: str | None = None,
         email_password_provider: str | None = None,
@@ -1105,6 +1108,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 csrf_token=csrf_token,
                 sms_mfa_available=runtime.sms_sender is not None,
                 account_notice=account_notice,
+                account_section_notice=account_section_notice,
                 account_error=account_error,
                 email_passwords=email_passwords,
                 messages=messages,
@@ -1161,13 +1165,24 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         session: Session,
         *,
         status_code: int,
+        message_key: str = "account_change_error",
+        message_values: Mapping[str, object] | None = None,
     ) -> Response:
+        # The error goes in the section of the form that was refused (#251). The line at the top
+        # of the page is kept only for an address that is none of the three forms. `message_key`
+        # picks one of the fixed texts (#262) and `message_values` fills its placeholders from
+        # server constants; nothing from the request is shown.
+        message = portal_text(request_locale(request))[message_key]
+        if message_values:
+            message = message.format(**message_values)
+        notice = account_form_error_notice(message, request.url.path)
         return render_portal_page(
             request,
             session,
             active_module="account",
             status_code=status_code,
-            account_error=portal_text(request_locale(request))["account_change_error"],
+            account_section_notice=notice,
+            account_error=None if notice else message,
         )
 
     return RouteDependencies(

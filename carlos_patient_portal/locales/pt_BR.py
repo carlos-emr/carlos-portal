@@ -22,6 +22,24 @@ complete in tests/test_i18n_catalog.py so the parity test keeps it complete.
 TEXT: dict[str, str] = {
     "account": "Conta",
     "account_change_error": "Não foi possível concluir a alteração da conta.",
+    "account_current_password_wrong": "Verifique sua senha atual e tente novamente.",
+    "account_password_mismatch": (
+        "As novas senhas não coincidem. Digite a mesma nova senha nos dois campos."
+    ),
+    "account_password_too_short": (
+        "A nova senha é curta demais. Use pelo menos {min_length} caracteres."
+    ),
+    "account_password_too_long": (
+        "A nova senha é longa demais. Use {max_length} caracteres ou menos."
+    ),
+    "account_password_too_common": (
+        "A nova senha é comum demais ou fácil de adivinhar. Várias palavras sem relação entre si "
+        "são uma boa escolha."
+    ),
+    "account_password_account_information": (
+        "A nova senha contém informações da sua conta ou da clínica, como seu nome de usuário ou "
+        "e-mail. Escolha uma sem essas informações."
+    ),
     "account_help": "Ajuda com a conta",
     "account_status_contact_notice_failed": (
         "Contato do portal atualizado, mas não foi possível enviar o e-mail de confirmação. Entre "
@@ -315,7 +333,7 @@ TEXT: dict[str, str] = {
     "mfa_new_code_sent_email": "Um novo código foi enviado por e-mail.",
     "mfa_new_code_sent_sms": "Um novo código foi enviado por SMS.",
     "mfa_resumed_notice": (
-        "O código de acesso enviado às {time} UTC ainda é válido. Digite-o abaixo. "
+        "O código de acesso enviado às {time} ainda é válido. Digite-o abaixo. "
         "Nenhum novo código foi enviado."
     ),
     "mfa_rate_limited_one": "Um código foi enviado há pouco. Tente novamente em {seconds} segundo.",
@@ -328,6 +346,8 @@ TEXT: dict[str, str] = {
     "mfa_settings": "Configurações de verificação em duas etapas",
     "mfa_sms": "SMS",
     "mfa_sms_rate": "Os códigos por SMS podem ser reenviados uma vez a cada cinco minutos.",
+    "mfa_sms_unavailable_no_phone": "Primeiro adicione e confirme um número de telefone.",
+    "mfa_sms_unavailable_off": "Os códigos por SMS não estão disponíveis.",
     "mfa_verify": "Verificar",
     "mfa_verification_failed": "Não foi possível concluir a verificação em duas etapas.",
     "modal_close": "OK",

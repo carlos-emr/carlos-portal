@@ -128,7 +128,7 @@ def test_authenticated_phone_confirmation_commits_notice_and_clears_its_session_
         )
         assert requested.status_code == 303
         assert requested.headers["location"] == (
-            "/portal/account?status=phone-confirmation-required"
+            "/portal/account?status=phone-confirmation-required#phone-confirmation"
         )
         assert sms_sender.messages[-1]["recipient"] == new_phone
         assert observations == []

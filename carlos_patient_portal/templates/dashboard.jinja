@@ -1,4 +1,5 @@
 {% from "_password_toggle.jinja" import password_toggle -%}
+{% from "_account_section_notice.jinja" import account_section_notice_line -%}
 <!doctype html>
 <html lang="{{ locale }}"{{ appearance_html_attributes() }}>
 <head>
@@ -133,9 +134,7 @@
             <header class="module-header">
               <h1>{{ text.account }}</h1>
             </header>
-            {% if account_notice %}
-              <p class="form-notice" role="status">{{ account_notice }}</p>
-            {% endif %}
+            {# A form's result is shown in its own section below, not here (#251). #}
             {% if account_error %}
               <p class="form-error" role="alert">{{ account_error }}</p>
             {% endif %}
@@ -158,8 +157,9 @@
               </div>
             </dl>
             <div class="settings-sections">
-              <section class="settings-section">
+              <section class="settings-section" id="password">
                 <h2>{{ text.change_password }}</h2>
+                {{ account_section_notice_line(account_section_notice, "password") }}
                 <form class="form-stack settings-form" method="post" action="{{ url_for('portal_account_password') }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <label>
@@ -179,8 +179,9 @@
                 </form>
               </section>
 
-              <section class="settings-section">
+              <section class="settings-section" id="contact">
                 <h2>{{ text.contact_info }}</h2>
+                {{ account_section_notice_line(account_section_notice, "contact") }}
                 <form class="form-stack settings-form" method="post" action="{{ url_for('portal_account_contact') }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <label>
@@ -204,6 +205,9 @@
                   {{ password_toggle("contact-current-password", text) }}
                   <button class="primary-action" type="submit">{{ text.update_contact }}</button>
                 </form>
+                {# The phone confirmation part of Contact information, with its own results (#251). #}
+                <div id="phone-confirmation">
+                {{ account_section_notice_line(account_section_notice, "phone-confirmation") }}
                 {# The presenter decides (#150): a number waiting for its code shows the code field, Confirm phone and Resend; an expired code only the notice and Resend; otherwise nothing. The routes refuse with nothing pending whatever this shows. #}
                 {% if phone_confirmation and phone_confirmation.code_pending %}
                 <p class="form-notice" role="status" id="phone-confirmation-status">{{ text.phone_confirmation_sent_to.format(number=phone_confirmation.masked_phone) }}</p>
@@ -234,25 +238,37 @@
                   <button class="secondary-action" type="submit">{{ text.resend_phone_confirmation }}</button>
                 </form>
                 {% endif %}
+                </div>
               </section>
 
-              <section class="settings-section">
+              <section class="settings-section" id="mfa">
                 <h2>{{ text.mfa_settings }}</h2>
+                {{ account_section_notice_line(account_section_notice, "mfa") }}
                 <form class="form-stack settings-form" method="post" action="{{ url_for('portal_account_mfa') }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <label>
-                    {{ text.mfa_method }}
-                    <select name="preferred_mfa_method">
+                  {# Two choices shown as two large buttons, not a dropdown (#252). It is a radio
+                     group underneath: the form posts the same preferred_mfa_method value, arrow keys
+                     move between the two, and a screen reader hears the group's name and "n of 2".
+                     Email is offered only where email codes are; a text message that cannot be
+                     chosen stays visible, disabled, with the reason under it. #}
+                  <fieldset class="preference-group">
+                    <legend>{{ text.mfa_method }}</legend>
+                    <div class="choice-cards">
                       {% if email_mfa_available %}
-                        <option value="email"{% if account.preferred_mfa_method == "email" %} selected{% endif %}>{{ text.mfa_email }}</option>
+                        <label class="choice-card">
+                          <input type="radio" name="preferred_mfa_method" value="email"{% if account.preferred_mfa_method == "email" %} checked{% endif %}>
+                          <span class="choice-card-name">{{ text.mfa_email }}</span>
+                        </label>
                       {% endif %}
-                      <option
-                        value="sms"
-                        {% if account.preferred_mfa_method == "sms" %}selected{% endif %}
-                        {% if not sms_mfa_available %}disabled{% endif %}
-                      >{{ text.mfa_sms }}</option>
-                    </select>
-                  </label>
+                      <label class="choice-card{% if not sms_mfa_available %} disabled{% endif %}">
+                        <input type="radio" name="preferred_mfa_method" value="sms"{% if account.preferred_mfa_method == "sms" %} checked{% endif %}{% if not sms_mfa_available %} disabled aria-describedby="mfa-sms-unavailable"{% endif %}>
+                        <span class="choice-card-name">{{ text.mfa_sms }}</span>
+                        {% if not sms_mfa_available %}
+                          <span class="choice-card-reason" id="mfa-sms-unavailable">{% if account.phone_number %}{{ text.mfa_sms_unavailable_off }}{% else %}{{ text.mfa_sms_unavailable_no_phone }}{% endif %}</span>
+                        {% endif %}
+                      </label>
+                    </div>
+                  </fieldset>
                   <label>
                     {{ text.current_password }}
                     <input type="password" spellcheck="false" autocapitalize="none" autocorrect="off" name="current_password" id="mfa-current-password" autocomplete="current-password" required>
@@ -324,7 +340,7 @@
               <small>{{ text.reveal_password_hint }}</small>
             </label>
             {{ password_toggle("email-password-step-up", text) }}
-            <div class="table-shell" role="region" aria-label="{{ text.email_passwords_region }}">
+            <div class="table-shell" role="region" aria-label="{{ text.email_passwords_region }}" tabindex="0">
               <table class="email-password-table">
                 <thead>
                   <tr>

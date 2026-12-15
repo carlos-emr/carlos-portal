@@ -383,7 +383,10 @@ def test_email_only_contact_change_can_keep_an_existing_non_ascii_phone() -> Non
 
     requested = submit_contact_change(app, client, phone_number=legacy_phone)
     assert requested.status_code == 303
-    assert requested.headers["location"] == "/portal/account?status=email-confirmation-required"
+    assert (
+        requested.headers["location"]
+        == "/portal/account?status=email-confirmation-required#contact"
+    )
     assert not sms_sender.messages
     with app.state.session_factory() as session:
         proposal = session.scalars(select(PatientPortalEmailChangeRequest)).one()
@@ -427,12 +430,13 @@ def test_account_contact_update_creates_staff_review_request() -> None:
     notice_response = client.get("/portal/account?status=contact-confirmation-required")
 
     assert failed_response.status_code == 403
-    assert "Account change could not be completed." in failed_response.text
+    # A wrong current password that did not lock the account is named (#262).
+    assert "Check your current password and try again." in failed_response.text
     assert "Wrong1!password" not in failed_response.text
     assert updated_response.status_code == 303
     assert (
         updated_response.headers["location"]
-        == "/portal/account?status=contact-confirmation-required"
+        == "/portal/account?status=contact-confirmation-required#contact"
     )
     assert notice_response.status_code == 200
     assert "Confirm the new email address" in notice_response.text
@@ -884,6 +888,29 @@ def test_non_portal_prefix_does_not_receive_portal_cache_rule() -> None:
     assert "cache-control" not in response.headers
 
 
+def test_long_pages_keep_navigation_in_reach_and_the_password_list_fits_a_phone() -> None:
+    # #254. The layout itself is checked in a browser by
+    # scripts/patient-portal-large-data-playwright-checks.js; these pin the rules it relies on.
+    app = migrated_development_app()
+    client = TestClient(app)
+    browser_sign_in_seeded_patient(app, client)
+    css = client.get("/static/styles.css").text
+    page = client.get("/portal/email-passwords")
+    nav_rule = css[css.index(".module-nav {") : css.index("}", css.index(".module-nav {"))]
+
+    assert "position: sticky;" in nav_rule
+    assert "top: 0;" in nav_rule
+    assert "align-self: start;" in nav_rule
+    assert "scroll-padding-top: 4rem;" in css
+    assert ".filter-field select {\n  min-width: 0;\n  max-width: 100%;" in css
+    assert "overflow-wrap: break-word;" in css
+    assert page.status_code == 200
+    # The list scrolls in its own region on a wide screen: keyboard users must be able to focus it.
+    assert re.search(
+        r'<div class="table-shell" role="region" aria-label="[^"]+" tabindex="0">', page.text
+    )
+
+
 def test_dashboard_styles_include_desktop_and_mobile_navigation_rules() -> None:
     app = main.create_app(development_settings())
     client = TestClient(app)
@@ -1239,7 +1266,10 @@ def test_email_change_confirmation_delivery_failure_revokes_the_pending_request(
     app = app_holder["app"]
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/portal/account?status=email-confirmation-notice-failed"
+    assert (
+        response.headers["location"]
+        == "/portal/account?status=email-confirmation-notice-failed#contact"
+    )
     with app.state.session_factory() as session:
         account = session.scalar(select(PatientPortalAccount))
         email_change_request = session.scalar(select(PatientPortalEmailChangeRequest))
@@ -1586,7 +1616,10 @@ def test_phone_code_resend_inside_the_cooldown_is_rate_limited_not_an_error() ->
         follow_redirects=False,
     )
     assert requested.status_code == 303
-    assert requested.headers["location"] == "/portal/account?status=phone-confirmation-required"
+    assert (
+        requested.headers["location"]
+        == "/portal/account?status=phone-confirmation-required#phone-confirmation"
+    )
     sent_codes = len(sms_sender.messages)
 
     confirmation_page = client.get("/portal/account")
@@ -1597,7 +1630,10 @@ def test_phone_code_resend_inside_the_cooldown_is_rate_limited_not_an_error() ->
     )
 
     assert resent.status_code == 303
-    assert resent.headers["location"] == "/portal/account?status=phone-confirmation-rate-limited"
+    assert (
+        resent.headers["location"]
+        == "/portal/account?status=phone-confirmation-rate-limited#phone-confirmation"
+    )
     assert len(sms_sender.messages) == sent_codes
 
 
@@ -1732,7 +1768,9 @@ def test_phone_confirmation_resend_only_replaces_the_last_delivered_proof(
             follow_redirects=False,
         )
         assert requested.status_code == 303
-        assert requested.headers["location"].endswith("status=phone-confirmation-required")
+        assert requested.headers["location"].endswith(
+            "status=phone-confirmation-required#phone-confirmation"
+        )
         original_code = str(sms_sender.messages[-1]["code"])
         replacement_code = f"{(int(original_code) + 1) % 1_000_000:06d}"
         wrong = client.post(
@@ -1743,7 +1781,9 @@ def test_phone_confirmation_resend_only_replaces_the_last_delivered_proof(
             },
             follow_redirects=False,
         )
-        assert wrong.headers["location"].endswith("status=phone-confirmation-invalid")
+        assert wrong.headers["location"].endswith(
+            "status=phone-confirmation-invalid#phone-confirmation"
+        )
         with app.state.session_factory() as session, session.begin():
             pending = session.scalars(select(PatientPortalEmailChangeRequest)).one()
             pending.phone_code_sent_at -= timedelta(
@@ -1762,9 +1802,9 @@ def test_phone_confirmation_resend_only_replaces_the_last_delivered_proof(
         )
         assert resent.status_code == 303
         assert resent.headers["location"].endswith(
-            "status=phone-confirmation-invalid"
+            "status=phone-confirmation-invalid#phone-confirmation"
             if delivery_fails
-            else "status=phone-confirmation-required"
+            else "status=phone-confirmation-required#phone-confirmation"
         )
         assert len(sms_sender.messages) == 2
         assert sms_sender.messages[-1]["recipient"] == new_phone
@@ -1791,7 +1831,9 @@ def test_phone_confirmation_resend_only_replaces_the_last_delivered_proof(
                 },
                 follow_redirects=False,
             )
-            assert old_code.headers["location"].endswith("status=phone-confirmation-invalid")
+            assert old_code.headers["location"].endswith(
+                "status=phone-confirmation-invalid#phone-confirmation"
+            )
         completed = client.post(
             "/portal/account/contact/confirm-phone",
             data={
@@ -1836,7 +1878,9 @@ def test_legacy_sender_without_confirmation_revokes_unusable_email_change() -> N
             follow_redirects=False,
         )
         assert response.status_code == 303
-        assert response.headers["location"].endswith("status=email-confirmation-notice-failed")
+        assert response.headers["location"].endswith(
+            "status=email-confirmation-notice-failed#contact"
+        )
         assert client.get("/portal/account").status_code == 200
         with app.state.session_factory() as session:
             assert session.get(PatientPortalAccount, account_id).email == SEEDED_INVITE_EMAIL
@@ -1924,7 +1968,7 @@ def test_sms_preference_change_invalidates_a_pending_phone_removal_link() -> Non
             follow_redirects=False,
         )
         assert preference.status_code == 303
-        assert preference.headers["location"] == "/portal/account?status=mfa-updated"
+        assert preference.headers["location"] == "/portal/account?status=mfa-updated#mfa"
         assert sms_sender.messages == []
         sent_before_confirmation = list(email_sender.messages)
         refused = confirm_seeded_email_change(client, token)
@@ -2091,7 +2135,7 @@ def test_sms_mfa_rejects_immediate_phone_removal_without_losing_sign_in() -> Non
             follow_redirects=False,
         )
         assert preference.status_code == 303
-        assert preference.headers["location"] == "/portal/account?status=mfa-updated"
+        assert preference.headers["location"] == "/portal/account?status=mfa-updated#mfa"
         sent_before_removal = list(email_sender.messages)
         assert sms_sender.messages == []
         refused = client.post(
@@ -2172,7 +2216,8 @@ def test_initial_phone_delivery_failure_revokes_proof_then_allows_explicit_retry
         )
         assert failed.status_code == 303
         assert (
-            failed.headers["location"] == "/portal/account?status=phone-confirmation-notice-failed"
+            failed.headers["location"]
+            == "/portal/account?status=phone-confirmation-notice-failed#phone-confirmation"
         )
         assert len(sms_sender.messages) == 1
         assert sms_sender.messages[0]["recipient"] == new_phone
@@ -2206,7 +2251,10 @@ def test_initial_phone_delivery_failure_revokes_proof_then_allows_explicit_retry
             follow_redirects=False,
         )
         assert stale.status_code == 303
-        assert stale.headers["location"] == "/portal/account?status=phone-confirmation-invalid"
+        assert (
+            stale.headers["location"]
+            == "/portal/account?status=phone-confirmation-invalid#phone-confirmation"
+        )
         assert (len(email_sender.messages), len(sms_sender.messages)) == attempts_after_failure
         with app.state.session_factory() as session:
             assert session.get(PatientPortalEmailChangeRequest, failed_proof_id).status == "revoked"
@@ -2226,7 +2274,10 @@ def test_initial_phone_delivery_failure_revokes_proof_then_allows_explicit_retry
             app, client, email=SEEDED_INVITE_EMAIL, phone_number=new_phone
         )
         assert retried.status_code == 303
-        assert retried.headers["location"] == "/portal/account?status=phone-confirmation-required"
+        assert (
+            retried.headers["location"]
+            == "/portal/account?status=phone-confirmation-required#phone-confirmation"
+        )
         assert len(sms_sender.messages) == 2
         assert sms_sender.messages[1]["recipient"] == new_phone
         new_code = sms_sender.messages[1]["code"]
