@@ -400,7 +400,10 @@ def test_the_default_folder_is_one_per_clinic_id(tmp_path, temp_directory):
 def test_a_second_development_clinic_still_gets_its_sign_in_code(tmp_path, temp_directory):
     # The failure in #257, end to end: one development portal has sent mail, then another runs
     # under a different clinic id with the same temp directory. Its sign-in code must arrive.
-    for clinic_id in ("FAKE-clinic-a", "FAKE-clinic-b"):
+    clinic_ids = ("FAKE-clinic-a", "FAKE-clinic-b")
+    # Both codes are sent and read from the outbox before any folder is looked at, so with one
+    # shared folder this fails where the issue did: the second clinic's code is refused.
+    for clinic_id in clinic_ids:
         settings = development_settings(
             development_mail_outbox=True,
             development_mail_outbox_path=tmp_path / f"outbox-{clinic_id}.jsonl",
@@ -412,6 +415,8 @@ def test_a_second_development_clinic_still_gets_its_sign_in_code(tmp_path, temp_
 
         (record,) = lines(settings.resolved_development_mail_outbox_path)
         assert (record["kind"], record["code"]) == ("mfa_code", "FAKE-code")
+
+    for clinic_id in clinic_ids:
         folder = temp_directory / (DEFAULT_AUDIT_PREFIX + clinic_id)
         (attempt,) = attempts(FooterAuditStore(str(folder.resolve()), clinic_id))
         assert (attempt["kind"], attempt["status"]) == ("mfa", "accepted")

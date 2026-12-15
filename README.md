@@ -103,7 +103,8 @@ Open <http://127.0.0.1:8090/> and sign in with:
   Each outbox email also gets a footer audit record in
   `patient-portal-development-footer-audit-<clinic id>` in the system temp directory: one folder
   per `PATIENT_PORTAL_CLINIC_ID`, so a second development portal with another clinic id keeps its
-  own. Remove a folder when its demo data is no longer needed.
+  own. Remove a folder when its demo data is no longer needed; an older portal left one shared
+  `patient-portal-development-footer-audit` folder there, which is no longer used.
 
 The seeded account has twelve sample email-password records. Stop the server with `Ctrl+C`. The
 database is stored under the temporary directory printed by `echo "$PORTAL_DEMO_DIRECTORY"`; remove
