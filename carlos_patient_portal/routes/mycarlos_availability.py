@@ -76,6 +76,7 @@ from carlos_patient_portal.mycarlos_push_handles import (
 )
 from carlos_patient_portal.mycarlos_waiting import (
     WAITING_ASSERTION_HEADER,
+    WAITING_EXPIRY_HEADER,
     WAITING_KEYS_PATH,
     WAITING_PATH,
     TooSoon,
@@ -433,7 +434,12 @@ def register_mycarlos_availability_routes(app: FastAPI, runtime: PortalRuntime) 
     @app.post(WAITING_PATH, include_in_schema=runtime.settings.is_development)
     async def anything_waiting(request: Request) -> Response:
         def operation(session: Session, principal: WaitingPrincipal) -> Response:
-            content = answer(session, principal, now=datetime.fromtimestamp(time(), tz=UTC))
+            content = answer(
+                session,
+                principal,
+                now=datetime.fromtimestamp(time(), tz=UTC),
+                with_expiry=request.headers.get(WAITING_EXPIRY_HEADER) == "1",
+            )
             return Response(content=content, media_type="application/json", headers=NO_STORE)
 
         return await call_waiting(request, operation)

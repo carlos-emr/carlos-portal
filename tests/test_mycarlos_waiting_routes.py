@@ -110,6 +110,7 @@ def ask(  # noqa: ANN201
     method: str = "POST",
     body: bytes | None = None,
     assertion: str | None = None,
+    headers: dict[str, str] | None = None,
     **claims: object,
 ):
     body = json.dumps({"key_id": key.key_id}).encode() if body is None else body
@@ -120,7 +121,8 @@ def ask(  # noqa: ANN201
         method,
         WAITING_PATH,
         content=body,
-        headers={"X-MyCarlos-Waiting-Assertion": assertion, "Content-Type": "application/json"},
+        headers={"X-MyCarlos-Waiting-Assertion": assertion, "Content-Type": "application/json"}
+        | (headers or {}),
     )
 
 
@@ -286,6 +288,39 @@ def test_the_answer_is_17_bytes_either_way_and_says_only_whether_a_copy_waits(po
     assert len(ANSWER_WAITING) == len(ANSWER_NOTHING) == 17
     # Another device's copy is not this device's.
     assert ask(client, other, iat=clock.now, exp=clock.now + 60).content == ANSWER_NOTHING
+
+
+def test_an_opted_in_check_also_says_when_the_earliest_waiting_copy_expires(portal) -> None:
+    app, client, clock = portal
+    key = WaitingKey("expiry")
+    register(client, A, key)
+
+    def answered(**headers: str) -> bytes:
+        clock.now += 120
+        response = ask(client, key, iat=clock.now, exp=clock.now + 60, headers=headers)
+        assert response.status_code == 200
+        return response.content
+
+    opted = {"X-MyCarlos-Waiting-Expiry": "1"}
+    # Nothing waiting (an expired and a picked-up copy): no time, and the same size as a yes.
+    add_copy(app, A, expires_at=NOW - 1)
+    add_copy(app, A, expires_at=NOW + 900, status="picked_up")
+    nothing = answered(**opted)
+    assert json.loads(nothing) == {"waiting": False}
+    # One waiting copy, then several: always the earliest of the ones still waiting.
+    add_copy(app, A, expires_at=NOW + 7200)
+    one = answered(**opted)
+    assert json.loads(one) == {"waiting": True, "expires_at": NOW + 7200}
+    add_copy(app, A, expires_at=NOW + 9000)
+    add_copy(app, A, expires_at=NOW + 3600)
+    # Another device's copy that expires sooner is never the time this device is told.
+    add_copy(app, B, expires_at=NOW + 1800)
+    several = answered(**opted)
+    assert json.loads(several) == {"waiting": True, "expires_at": NOW + 3600}
+    assert len(nothing) == len(one) == len(several) == 41
+    # A caller that does not ask, or asks with another value, gets exactly the old answer.
+    assert answered() == ANSWER_WAITING
+    assert answered(**{"X-MyCarlos-Waiting-Expiry": "true"}) == ANSWER_WAITING
 
 
 def last_seen(app, device: Device):  # noqa: ANN001, ANN201
