@@ -1040,7 +1040,9 @@ def test_account_password_change_requires_step_up_and_revokes_other_sessions() -
     assert "Account change could not be completed." in failed_response.text
     assert "Wrong1!password" not in failed_response.text
     assert changed_response.status_code == 303
-    assert changed_response.headers["location"] == "/portal/account?status=password-updated"
+    assert (
+        changed_response.headers["location"] == "/portal/account?status=password-updated#password"
+    )
     assert notice_response.status_code == 200
     assert "Password updated." in notice_response.text
     assert old_password_login_response.status_code == 401

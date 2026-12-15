@@ -87,7 +87,9 @@ def test_saving_displayed_current_contacts_preserves_the_original_pending_email_
             follow_redirects=False,
         )
         assert saved.status_code == 303
-        assert saved.headers["location"] == "/portal/account?status=no-change"
+        assert saved.headers["location"] == (
+            "/portal/account?status=no-change&section=contact#contact"
+        )
         notice_page = patient.get(saved.headers["location"])
         assert notice_page.status_code == 200
         assert "No account changes." in notice_page.text

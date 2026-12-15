@@ -137,6 +137,16 @@ function assert(condition, message) {
   }
 }
 
+// Picks a two-step method the way a patient does: by its card. The radio inside is see-through
+// (styles.css .choice-card input), so the card is what takes the click.
+async function chooseMfaMethod(form, value) {
+  const selector = `input[type="radio"][name="preferred_mfa_method"][value="${value}"]`;
+  const radio = form.locator(selector);
+  // A `has` locator is matched inside each card, so it starts from the page, not the form.
+  await form.locator('label.choice-card', { has: form.page().locator(selector) }).click();
+  assert(await radio.isChecked(), `the ${value} two-step method could not be chosen`);
+}
+
 async function assertAccessiblePage(page, surface) {
   const problems = await page.evaluate(() => {
     const duplicateIds = [...document.querySelectorAll('[id]')]
@@ -1526,15 +1536,20 @@ function screenshotPath(name) {
       await page.locator('input[name="new_password_confirmation"][required]').count() === 1,
       'account password confirmation is missing'
     );
+    // The method is a pair of radio cards (#252): text message stays visible but disabled, with
+    // its reason named as the radio's description.
+    const smsMethod = page.locator('input[type="radio"][name="preferred_mfa_method"][value="sms"]');
     assert(
-      await page.locator('select[name="preferred_mfa_method"] option[value="sms"]:disabled').count()
-        === 1,
+      await smsMethod.count() === 1
+        && await smsMethod.isDisabled()
+        && await smsMethod.getAttribute('aria-describedby') === 'mfa-sms-unavailable'
+        && await page.locator('#mfa-sms-unavailable').isVisible(),
       'account SMS option must reflect the unavailable test sender'
     );
     const mfaSettingsForm = page.locator('form', {
-      has: page.locator('select[name="preferred_mfa_method"]'),
+      has: page.locator('input[name="preferred_mfa_method"]'),
     });
-    await mfaSettingsForm.locator('select[name="preferred_mfa_method"]').selectOption('email');
+    await chooseMfaMethod(mfaSettingsForm, 'email');
     await mfaSettingsForm.locator('input[name="current_password"]').fill(testPassword);
     await Promise.all([
       page.waitForURL((url) => (
@@ -1602,7 +1617,8 @@ function screenshotPath(name) {
       )),
       contactForm.getByRole('button', { name: 'Update contact' }).click(),
     ]);
-    await page.getByRole('status').filter({
+    // A result that says something did not happen is an alert, not a status (#251).
+    await page.getByRole('alert').filter({
       hasText: 'A confirmation code could not be sent to the new phone number.',
     }).waitFor();
     assert(
