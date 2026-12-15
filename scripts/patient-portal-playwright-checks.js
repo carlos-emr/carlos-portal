@@ -239,6 +239,12 @@ async function checkAccessiblePreferences(page) {
 
   const scheme = page.getByRole('group', { name: 'Colour scheme', exact: true });
   const system = scheme.getByRole('radio', { name: 'System', exact: true });
+  // On a phone the section starts with its "← Dashboard" bar (#254): Tab reaches it first.
+  const wayBack = page.locator('#module-content a.dashboard-return');
+  if (await wayBack.isVisible()) {
+    await page.keyboard.press('Tab');
+    assert(await focused(wayBack), 'Tab from the Preferences workspace did not reach the "← Dashboard" bar');
+  }
   await page.keyboard.press('Tab');
   assert(await focused(system) && await system.isChecked(), 'Tab did not reach the selected System radio');
   // High contrast is the last choice of the same group, so the arrow keys alone reach it.
