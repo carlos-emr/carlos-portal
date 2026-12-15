@@ -270,9 +270,15 @@ async function checkAccessiblePreferences(page) {
   // French gives the same navigation and theme controls longer labels.
   await page.locator('.language-switch a[lang="fr"]').click();
   await page.locator('html[lang="fr"]').waitFor();
-  assert(await page.locator('.module-nav').getByRole('link', {
-    name: 'Mots de passe des documents', exact: true,
-  }).count() === 1, 'French Preferences lacks the long document-passwords link');
+  if (await page.locator('.module-nav').isVisible()) {
+    assert(await page.locator('.module-nav').getByRole('link', {
+      name: 'Mots de passe des documents', exact: true,
+    }).count() === 1, 'French Preferences lacks the long document-passwords link');
+  } else {
+    // A phone has no tab row (#254): its way around is the bar, with the longer French label.
+    assert((await page.locator('#module-content a.dashboard-return').innerText()).includes('Tableau de bord'),
+      'French Preferences lacks the "← Tableau de bord" bar');
+  }
   assert(await page.getByRole('radio', { name: 'Système', exact: true }).count() === 1,
     'French Preferences lacks the System theme control');
   await assertLargeWorkspaceFits(page, 'French Preferences', 4);
