@@ -16,10 +16,10 @@
 
 A paid, withdrawn or expired payment request is kept
 `PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS` (seven by default, and never fewer) calendar
-years from the day it ended, then deleted by the scheduled `cleanup-transient-auth`. The reason for seven is in `config`: CRA requires business
-records for six years after the end of the tax year they relate to, plus a year's margin. CARLOS,
-not the portal, is the clinic's record of the payment; this table only lets the patient see what
-they were asked to pay and what they paid.
+years from the day it ended, then deleted by the scheduled `cleanup-transient-auth`. The reason
+for seven is in `config`: CRA requires business records for six years after the end of the tax
+year they relate to, plus a year's margin. CARLOS, not the portal, is the clinic's record of the
+payment; this table only lets the patient see what they were asked to pay and what they paid.
 
 The day a request ended is the day it was paid (`paid_at`), withdrawn (`withdrawn_at`) or, for a
 request still marked sent or read, expired (`expires_at`). A request that is still open, meaning
