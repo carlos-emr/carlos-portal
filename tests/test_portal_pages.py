@@ -887,6 +887,29 @@ def test_non_portal_prefix_does_not_receive_portal_cache_rule() -> None:
     assert "cache-control" not in response.headers
 
 
+def test_long_pages_keep_navigation_in_reach_and_the_password_list_fits_a_phone() -> None:
+    # #254. The layout itself is checked in a browser by
+    # scripts/patient-portal-large-data-playwright-checks.js; these pin the rules it relies on.
+    app = migrated_development_app()
+    client = TestClient(app)
+    browser_sign_in_seeded_patient(app, client)
+    css = client.get("/static/styles.css").text
+    page = client.get("/portal/email-passwords")
+    nav_rule = css[css.index(".module-nav {") : css.index("}", css.index(".module-nav {"))]
+
+    assert "position: sticky;" in nav_rule
+    assert "top: 0;" in nav_rule
+    assert "align-self: start;" in nav_rule
+    assert "scroll-padding-top: 4rem;" in css
+    assert ".filter-field select {\n  min-width: 0;\n  max-width: 100%;" in css
+    assert "overflow-wrap: break-word;" in css
+    assert page.status_code == 200
+    # The list scrolls in its own region on a wide screen: keyboard users must be able to focus it.
+    assert re.search(
+        r'<div class="table-shell" role="region" aria-label="[^"]+" tabindex="0">', page.text
+    )
+
+
 def test_dashboard_styles_include_desktop_and_mobile_navigation_rules() -> None:
     app = main.create_app(development_settings())
     client = TestClient(app)
