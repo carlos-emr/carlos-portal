@@ -188,6 +188,14 @@ class MessagesViewModel:
     # The filter shown, and whether it narrows the list (an empty narrowed list says so).
     filter: str = "all"
     filtered: bool = False
+    # The search box: the words typed (trimmed and limited), whether they narrow the list, whether
+    # they were too short to, the result total across pages, and what its polite live region says.
+    search: str = ""
+    clear_search_href: str = ""
+    searching: bool = False
+    search_too_short: bool = False
+    total: int = 0
+    search_status: str = ""
     page: int = 1
     total_pages: int = 1
     previous_href: str | None = None

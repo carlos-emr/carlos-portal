@@ -518,6 +518,33 @@
               {# Links, not a form: each filter is a plain address, so it can be bookmarked and the
                  back button returns to it. Clinic messages and payment requests share one list,
                  newest first (#255). #}
+              {# Search is a plain GET form too (#263): the words ride in `q`, beside the filter, so a
+                 search can be bookmarked and the back button returns to it. The count (or why a
+                 too-short search narrowed nothing) is in a polite live region that is in the page
+                 from the start; static/portal.js empties and refills it after load so the reloaded
+                 page's count is read out. #}
+              <form class="module-toolbar message-search" method="get" action="{{ url_for('portal_messages') }}" role="search">
+                {% if messages.filter != "all" %}
+                  <input type="hidden" name="filter" value="{{ messages.filter }}">
+                {% endif %}
+                <label class="search-field" for="message-search">
+                  <span>{{ text.messages_search }}</span>
+                  <input
+                    id="message-search"
+                    name="q"
+                    type="search"
+                    maxlength="64"
+                    value="{{ messages.search }}"
+                    autocomplete="off"
+                    aria-describedby="message-search-status"
+                  >
+                </label>
+                <button class="secondary-action" type="submit">{{ text.search }}</button>
+                {% if messages.search %}
+                  <a class="secondary-action" href="{{ messages.clear_search_href }}">{{ text.messages_search_clear }}</a>
+                {% endif %}
+                <p id="message-search-status" class="message-search-status" role="status" aria-live="polite" aria-atomic="true">{{ messages.search_status }}</p>
+              </form>
               <nav class="message-filters" aria-label="{{ text.messages_filters }}">
                 <ul>
                   {% for choice in messages.filters %}
@@ -556,7 +583,7 @@
                   {% endfor %}
                 </ul>
               {% else %}
-                <p class="empty-state">{{ text.messages_filtered_empty }}</p>
+                <p class="empty-state">{{ text.messages_search_empty if messages.searching else text.messages_filtered_empty }}</p>
               {% endif %}
               {% if messages.total_pages > 1 %}
                 <nav class="pagination-bar" aria-label="{{ text.messages_pages }}">

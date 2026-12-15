@@ -27,7 +27,11 @@
  * On Messages it also checks the list (#255): at most a page of rows, payment requests among the
  * clinic messages newest first (not all first), amounts with thousands separators, five filters with
  * one current and a name, a link to page 2; then, by keyboard only, Tab to "Payments" and Enter lists
- * only payment requests, and page 2 repeats nothing from page 1.
+ * only payment requests, and page 2 repeats nothing from page 1. And the search: by keyboard only,
+ * Tab to the box, type, Enter; every row of every page says the words, the count in the polite
+ * status line equals the rows the pages hold, case/accents/spacing change nothing (the seed's
+ * accented, Polish and Chinese provider names), it combines with a filter, one character narrows
+ * nothing and says why, hostile text finds nothing, and nothing runs past the window.
  * Every page and size is checked before it exits; it exits 1 if any of them has a problem.
  */
 
@@ -252,6 +256,159 @@ async function messageInteractionProblems(page, url) {
   return problems;
 }
 
+const SEARCH_COUNT = /^(\d+) messages? match(?:es)? your search\.$/;
+
+/** What a Messages page shows about its search: the words, the count line, the rows, the way on. */
+async function searchSummary(page) {
+  // static/portal.js empties the count line and fills it again a moment after load (so it is read
+  // out): with a search in the address, wait for the words to be back before reading it.
+  await page.waitForFunction(() => {
+    const line = document.getElementById('message-search-status');
+    return !line || !new URLSearchParams(location.search).get('q') || line.textContent.trim() !== '';
+  }, null, { timeout: 3000 }).catch(() => {});
+  return page.evaluate(() => {
+    const status = document.getElementById('message-search-status');
+    const box = document.getElementById('message-search');
+    const rect = box ? box.getBoundingClientRect() : null;
+    const next = [...document.querySelectorAll('nav.pagination-bar a')].find((link) => link.textContent.trim() === 'Next');
+    return {
+      search: location.search,
+      status: status ? status.textContent.trim() : null,
+      role: status ? status.getAttribute('role') : null,
+      live: status ? status.getAttribute('aria-live') : null,
+      boxValue: box ? box.value : null,
+      boxFits: rect ? rect.left >= 0 && rect.right <= document.documentElement.clientWidth : false,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+      empty: document.querySelector('.empty-state') ? document.querySelector('.empty-state').textContent.trim() : null,
+      next: next ? next.getAttribute('href') : null,
+      rows: [...document.querySelectorAll('.message-list .message-row')].map((row) => ({
+        href: row.getAttribute('href'),
+        title: (row.querySelector('.message-title') || { textContent: '' }).textContent.trim(),
+      })),
+    };
+  });
+}
+
+/** The count a search for `words` reports, read from its count line (null when it says none). */
+async function searchCount(page, base, words, extra = '') {
+  await page.goto(`${base}?q=${encodeURIComponent(words)}${extra}`, { waitUntil: 'load' });
+  const summary = await searchSummary(page);
+  const matched = SEARCH_COUNT.exec(summary.status || '');
+  return { count: matched ? Number(matched[1]) : null, summary };
+}
+
+/**
+ * The Messages search (#263) with the large FAKE seed: found by keyboard alone and by its label,
+ * case-, accent- and spacing-insensitive, paged with its results, combined with a filter, kept
+ * inside the viewport, and its count in a polite live region that is filled again after load.
+ * Controls: the same words with nothing found, and the unfiltered list, which is larger.
+ */
+async function messageSearchProblems(page, url, sizeName) {
+  const problems = [];
+  await page.goto(url, { waitUntil: 'load' });
+  const unfiltered = await searchSummary(page);
+  if (unfiltered.boxValue === null) return ['search: the Messages page has no search box'];
+  if (unfiltered.status !== '') problems.push(`search: the count line says ${JSON.stringify(unfiltered.status)} before any search`);
+
+  // By keyboard alone: Tab to the box, type, Enter.
+  let reached = false;
+  for (let step = 0; step < 80 && !reached; step += 1) {
+    await page.keyboard.press('Tab');
+    reached = await page.evaluate(() => document.activeElement && document.activeElement.id === 'message-search');
+  }
+  if (!reached) return [...problems, 'search: the search box cannot be reached with Tab'];
+  await page.keyboard.type('ANNUAL  Exam');
+  await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.keyboard.press('Enter')]);
+  const first = await searchSummary(page);
+  const counted = SEARCH_COUNT.exec(first.status || '');
+  if (!counted) return [...problems, `search: the count line after a search says ${JSON.stringify(first.status)}`];
+  const expected = Number(counted[1]);
+  if (!(expected > 0)) problems.push('search: "annual exam" found nothing in the large seed');
+  if (first.role !== 'status' || first.live !== 'polite') {
+    problems.push(`search: the count line is role=${first.role} aria-live=${first.live}, not a polite status`);
+  }
+  if (first.boxValue !== 'ANNUAL Exam') problems.push(`search: the box shows ${JSON.stringify(first.boxValue)}`);
+  if (!first.search.includes('q=')) problems.push(`search: the address ${first.search} has no q`);
+  if (!first.boxFits || first.overflow) problems.push('search: the search box or the page runs past the viewport');
+  if (first.rows.length === 0 || first.rows.length > 25) problems.push(`search: ${first.rows.length} rows on page 1`);
+  await page.screenshot({ path: path.join(screenshotDir, `large-messages-search-${sizeName}.png`), fullPage: true });
+  // The count line is emptied and filled again once the page is loaded, so it is read out.
+  await page.waitForFunction(() => document.getElementById('message-search-status').textContent.trim() !== '', null, { timeout: 3000 })
+    .catch(() => problems.push('search: the count line is empty after the page loaded'));
+
+  // Every row of every page says the words; the pages hold the count exactly once each.
+  const seen = new Set();
+  let summary = first;
+  for (let pageNumber = 1; pageNumber <= 40; pageNumber += 1) {
+    for (const row of summary.rows) {
+      if (!row.title.toLowerCase().includes('annual exam')) problems.push(`search: row "${row.title}" does not say "annual exam"`);
+      if (seen.has(row.href)) problems.push(`search: ${row.href} is listed on two pages`);
+      seen.add(row.href);
+    }
+    if (!summary.next) break;
+    await page.goto(new URL(summary.next, page.url()).href, { waitUntil: 'load' });
+    summary = await searchSummary(page);
+    if (summary.status !== first.status) problems.push(`search: the count changed across pages: ${summary.status}`);
+  }
+  if (seen.size !== expected) problems.push(`search: the count says ${expected} but the pages hold ${seen.size}`);
+
+  // Case, accents and spacing change nothing; a different word does.
+  const same = (await searchCount(page, url, 'annual exam')).count;
+  if (same !== expected) problems.push(`search: "annual exam" counts ${same}, "ANNUAL  Exam" counts ${expected}`);
+  const stemmed = (await searchCount(page, url, 'annual exams')).count;
+  if (stemmed !== 0) problems.push(`search: "annual exams" (not a word on any message) counts ${stemmed}`);
+  const plain = await searchSummary(page);
+  if (plain.empty !== 'No messages match your search.' || plain.rows.length !== 0) {
+    problems.push(`search: nothing found shows ${JSON.stringify(plain.empty)} and ${plain.rows.length} rows`);
+  }
+  if (!plain.boxFits || plain.overflow) problems.push('search: the empty result runs past the viewport');
+  // Provider names with accents, and CJK, from the seed's long names.
+  for (const [accented, bare] of [['Éléonore-Françoise', 'eleonore-francoise'], ['Brzęczyszczykiewicz', 'BRZECZYSZCZYKIEWICZ']]) {
+    const withAccents = (await searchCount(page, url, accented)).count;
+    const without = (await searchCount(page, url, bare)).count;
+    if (!(withAccents > 0) || withAccents !== without) {
+      problems.push(`search: "${accented}" counts ${withAccents} but "${bare}" counts ${without}`);
+    }
+  }
+  const cjk = (await searchCount(page, url, '欧阳慕容')).count;
+  if (!(cjk > 0)) problems.push(`search: "欧阳慕容" counts ${cjk}`);
+
+  // With a filter: the filter links keep the words, and Payments finds none of an exam.
+  await page.goto(`${url}?q=${encodeURIComponent('annual exam')}`, { waitUntil: 'load' });
+  const filterLinks = await page.$$eval('a.message-filter', (links) => links.map((link) => link.getAttribute('href')));
+  if (!filterLinks.length || filterLinks.some((href) => !href.includes('q=annual'))) {
+    problems.push(`search: a filter link loses the words: ${JSON.stringify(filterLinks)}`);
+  }
+  const payments = await searchCount(page, url, 'annual exam', '&filter=payments');
+  if (payments.count !== 0 || payments.summary.rows.length) problems.push(`search: payment requests found for an exam: ${payments.count}`);
+  const clear = await page.$eval('a[href*="filter=payments"]:not(.message-filter)', (link) => link.getAttribute('href')).catch(() => null);
+  if (clear !== '/portal/messages?filter=payments') problems.push(`search: "Clear search" goes to ${clear}`);
+  const uninsured = await searchCount(page, url, 'uninsured', '&filter=payments');
+  if (!(uninsured.count > 0) || uninsured.summary.rows.some((row) => !row.href.includes('/payment/'))) {
+    problems.push(`search: "uninsured" among payments counts ${uninsured.count}`);
+  }
+  const everyKind = await searchCount(page, url, 'uninsured');
+  if (everyKind.count !== uninsured.count) problems.push(`search: "uninsured" counts ${everyKind.count} overall, ${uninsured.count} as payments`);
+  if (!(expected < (await searchCount(page, url, 'book')).count)) problems.push('search: "annual exam" is not fewer than "book" (control)');
+
+  // Too short to search with: nothing narrowed, and the line says why.
+  await page.goto(`${url}?q=a`, { waitUntil: 'load' });
+  const tooShort = await searchSummary(page);
+  if (tooShort.status !== 'Type at least 2 characters to search.' || tooShort.rows.length !== 25 || tooShort.boxValue !== 'a') {
+    problems.push(`search: one character gave ${JSON.stringify(tooShort.status)} and ${tooShort.rows.length} rows`);
+  }
+  // Hostile text is only words: no rows, no error page, and the list still there afterwards.
+  for (const hostile of ["' OR 1=1 --", '%%', '<script>window.__searchRan = 1</script>']) {
+    const result = await searchCount(page, url, hostile);
+    if (result.count !== 0 || result.summary.rows.length) problems.push(`search: ${JSON.stringify(hostile)} found ${result.count}`);
+    if (await page.evaluate(() => window.__searchRan)) problems.push('search: typed markup ran as script');
+    if (result.summary.overflow || !result.summary.boxFits) problems.push(`search: ${JSON.stringify(hostile)} pushes the page sideways`);
+  }
+  await page.goto(url, { waitUntil: 'load' });
+  if ((await searchSummary(page)).rows.length !== 25) problems.push('search: the list is not back to 25 rows after the searches');
+  return problems;
+}
+
 async function main() {
   mkdirSync(screenshotDir, { recursive: true });
   const server = spawn(
@@ -284,6 +441,7 @@ async function main() {
         const screenshot = `large-${module}-${size.name}.png`;
         await page.screenshot({ path: path.join(screenshotDir, screenshot), fullPage: true });
         if (module === 'messages') problems.push(...await messageInteractionProblems(page, `${origin}${url}`));
+        if (module === 'messages') problems.push(...await messageSearchProblems(page, `${origin}${url}`, size.name));
         results.push({ module, size: size.label, ...timing, screenshot, problems });
         console.log(`${problems.length ? 'FAIL' : 'ok  '} ${module.padEnd(16)} ${size.label.padEnd(17)} `
           + `load ${String(timing.loadMs).padStart(5)} ms${problems.map((problem) => `\n       - ${problem}`).join('')}`);

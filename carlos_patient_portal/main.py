@@ -988,6 +988,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         message_error: str | None = None,
         message_filter: str | None = None,
         message_page: int = 1,
+        message_search: str | None = None,
         authenticated_session: AuthenticatedPortalSession | None = None,
         mycarlos: MyCarlosViewModel | None = None,
     ) -> Response:
@@ -1058,6 +1059,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 self_booking_on=switches[PortalModule.SELF_BOOKING],
                 message_filter=message_filter,
                 page=message_page,
+                message_search=message_search,
             )
         new_message_count = 0
         if active_module == "dashboard":

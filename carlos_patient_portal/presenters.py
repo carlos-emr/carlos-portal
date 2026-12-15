@@ -48,6 +48,12 @@ from carlos_patient_portal.message_list import (
     list_message_page,
     normalize_message_filter,
 )
+from carlos_patient_portal.message_search import (
+    MessageSearch,
+    parse_search_query,
+    prompt_contact_text,
+    prompt_suggested_by_text,
+)
 from carlos_patient_portal.models import (
     BOOKING_CHOICE_STATE_BOOKED,
     BOOKING_CHOICE_STATE_EXPIRED,
@@ -477,19 +483,9 @@ def _booking_prompt_view(
         href=href,
         title=text[f"booking_prompt_title_{prompt.appointment_type}"],
         urgency=text[f"booking_prompt_urgency_{prompt.urgency}"],
-        suggested_by=(
-            text["booking_prompt_suggested_by"].format(provider=prompt.suggested_by)
-            if prompt.suggested_by
-            else text["booking_prompt_suggested_by_clinic"]
-        ),
-        contact=(
-            text["booking_prompt_contact_phone"].format(
-                clinic_name=clinic_name,
-                phone=booking_phone,
-            )
-            if booking_phone
-            else text["booking_prompt_contact"].format(clinic_name=clinic_name)
-        ),
+        # The same two sentences the Messages search compares with (`message_search`).
+        suggested_by=prompt_suggested_by_text(text, prompt.suggested_by),
+        contact=prompt_contact_text(text, clinic_name, booking_phone),
         sent_at=format_portal_datetime(prompt.created_at, locale, timezone_name),
         is_new=prompt.status == BOOKING_PROMPT_STATUS_SENT,
         booking=booking,
@@ -571,6 +567,7 @@ def assemble_messages(
     self_booking_on: bool = True,
     message_filter: str | None = None,
     page: int = 1,
+    message_search: str | None = None,
 ) -> MessagesViewModel:
     """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's.
 
@@ -582,6 +579,7 @@ def assemble_messages(
     """
     text = portal_text(locale)
     message_filter = normalize_message_filter(message_filter)
+    query = parse_search_query(message_search)
     # One time for the page: the list's filter and each row's badge judge expiry at the same moment.
     now = utc_now()
 
@@ -652,16 +650,19 @@ def assemble_messages(
 
     list_path = base_path.rstrip("/") or "/"
 
-    def list_href(*, filter_key: str, page_number: int = 1) -> str:
-        query = {
+    def list_href(*, filter_key: str, page_number: int = 1, keep_search: bool = True) -> str:
+        # The search travels with every filter and page link, so narrowing by a filter or turning
+        # a page keeps the words the patient searched for (a search too short to apply is dropped).
+        params = {
             key: value
             for key, value in (
                 ("filter", filter_key if filter_key != MESSAGE_FILTER_ALL else None),
+                ("q", query.shown if query.folded and keep_search else None),
                 ("page", str(page_number) if page_number > 1 else None),
             )
             if value
         }
-        return f"{list_path}?{urlencode(query)}" if query else list_path
+        return f"{list_path}?{urlencode(params)}" if params else list_path
 
     # Only the filters for kinds the portal lists: with payments off, no "Payments" button.
     offered = tuple(
@@ -672,7 +673,7 @@ def assemble_messages(
     if message_filter not in offered:
         message_filter = MESSAGE_FILTER_ALL
     items: tuple[MessageListItemViewModel, ...] = ()
-    page_number, total_pages = 1, 1
+    page_number, total_pages, total = 1, 1, 0
     if selected_prompt is None and selected_payment_request is None:
         listed = list_message_page(
             session,
@@ -683,8 +684,13 @@ def assemble_messages(
             prompts_on=messages_on,
             payment_requests_on=payment_requests_on,
             self_booking_on=self_booking_on,
+            search=(
+                MessageSearch(query.folded, text, clinic_name, booking_phone)
+                if query.folded
+                else None
+            ),
         )
-        page_number, total_pages = listed.page, listed.total_pages
+        page_number, total_pages, total = listed.page, listed.total_pages, listed.total
         items = tuple(
             MessageListItemViewModel(
                 prompt=view(listed.prompts[row_id], needs_action=row_id in listed.awaiting)
@@ -719,7 +725,23 @@ def assemble_messages(
             for key in offered
         ),
         filter=message_filter,
-        filtered=message_filter != MESSAGE_FILTER_ALL,
+        # A search narrows the list like a filter does: an empty result says so, and keeps the box.
+        filtered=message_filter != MESSAGE_FILTER_ALL or query.folded is not None,
+        search=query.shown,
+        # Back to the same filter without the words.
+        clear_search_href=list_href(filter_key=message_filter, keep_search=False),
+        searching=query.folded is not None,
+        search_too_short=query.too_short,
+        total=total,
+        # What the search box's polite live region says: the result count while a search is
+        # applied, or why a search too short to apply narrowed nothing.
+        search_status=(
+            plural_text(text, "messages_search_count", total, locale).format(count=total)
+            if query.folded
+            else text["messages_search_too_short"]
+            if query.too_short
+            else ""
+        ),
         page=page_number,
         total_pages=total_pages,
         previous_href=(

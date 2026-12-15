@@ -1342,6 +1342,19 @@ a.module-tile:focus-visible {
   list-style: none;
 }
 
+/* The Messages search is the shared toolbar. Its status line (the result count, or why a short
+   search narrowed nothing) is a polite live region, in the page empty when there is nothing to say. */
+.message-search-status {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.8125rem;
+}
+
+.message-search-status:empty {
+  display: none;
+}
+
 .message-filter {
   display: inline-flex;
   align-items: center;

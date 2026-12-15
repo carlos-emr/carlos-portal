@@ -27,10 +27,15 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import Select, String, func, literal, select, union_all
+from sqlalchemy import ColumnElement, Select, String, func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from carlos_patient_portal.booking_prompts import _active_for_account, awaits_answer_condition
+from carlos_patient_portal.message_search import (
+    MessageSearch,
+    payment_search_condition,
+    prompt_search_condition,
+)
 from carlos_patient_portal.models import (
     BOOKING_PROMPT_STATUS_SENT,
     PAYMENT_REQUEST_STATUS_READ,
@@ -69,7 +74,12 @@ def normalize_message_filter(value: str | None) -> str:
 
 
 def _prompt_rows(
-    account_id: int, now: datetime, message_filter: str, *, self_booking_on: bool
+    account_id: int,
+    now: datetime,
+    message_filter: str,
+    *,
+    self_booking_on: bool,
+    searched: ColumnElement[bool] | None = None,
 ) -> Select:
     status = PatientPortalBookingPrompt.status
     narrowed = {
@@ -81,10 +91,19 @@ def _prompt_rows(
         literal(KIND_PROMPT, String).label("kind"),
         PatientPortalBookingPrompt.id.label("id"),
         PatientPortalBookingPrompt.created_at.label("created_at"),
-    ).where(*_active_for_account(account_id, now), *narrowed)
+    ).where(
+        *_active_for_account(account_id, now),
+        *narrowed,
+        *(() if searched is None else (searched,)),
+    )
 
 
-def _payment_rows(account_id: int, now: datetime, message_filter: str) -> Select:
+def _payment_rows(
+    account_id: int,
+    now: datetime,
+    message_filter: str,
+    searched: ColumnElement[bool] | None = None,
+) -> Select:
     status = PatientPortalPaymentRequest.status
     narrowed = {
         "unread": (status == PAYMENT_REQUEST_STATUS_SENT,),
@@ -94,7 +113,11 @@ def _payment_rows(account_id: int, now: datetime, message_filter: str) -> Select
         literal(KIND_PAYMENT, String).label("kind"),
         PatientPortalPaymentRequest.id.label("id"),
         PatientPortalPaymentRequest.created_at.label("created_at"),
-    ).where(*_visible_to_account(account_id, now), *narrowed)
+    ).where(
+        *_visible_to_account(account_id, now),
+        *narrowed,
+        *(() if searched is None else (searched,)),
+    )
 
 
 def list_message_page(
@@ -108,17 +131,39 @@ def list_message_page(
     payment_requests_on: bool = True,
     self_booking_on: bool = True,
     page_size: int = MESSAGE_PAGE_SIZE,
+    search: MessageSearch | None = None,
 ) -> MessagePage:
     """One page of the patient's messages, newest first. A page past the end is the last page.
 
     Each kind is listed only while its module is on (`prompts_on`, `payment_requests_on`). With the
-    clinic's self-booking off, no prompt can be answered here, so none needs action."""
+    clinic's self-booking off, no prompt can be answered here, so none needs action. A `search`
+    narrows each kind to the rows whose wording says it (`message_search`), on top of the filter,
+    in the same ordered, paged query."""
     message_filter = normalize_message_filter(message_filter)
     parts = []
     if prompts_on and message_filter != "payments":
-        parts.append(_prompt_rows(account_id, now, message_filter, self_booking_on=self_booking_on))
+        parts.append(
+            _prompt_rows(
+                account_id,
+                now,
+                message_filter,
+                self_booking_on=self_booking_on,
+                searched=(
+                    prompt_search_condition(session, account_id, now, search)
+                    if search is not None
+                    else None
+                ),
+            )
+        )
     if payment_requests_on and message_filter != "bookings":
-        parts.append(_payment_rows(account_id, now, message_filter))
+        parts.append(
+            _payment_rows(
+                account_id,
+                now,
+                message_filter,
+                payment_search_condition(search) if search is not None else None,
+            )
+        )
     if not parts:
         return MessagePage({}, {}, (), 1, 1, 0)
     rows = union_all(*parts).subquery() if len(parts) > 1 else parts[0].subquery()
