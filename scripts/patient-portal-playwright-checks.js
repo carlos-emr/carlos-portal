@@ -347,6 +347,66 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
   });
 }
 
+// At 390px the module tabs are one row that scrolls sideways, and a later tab (Messages, the
+// fourth) began past its right edge (#266). Every module page, loaded at 390px with the default
+// text and again with 200% text, shows its whole current tab inside the row's visible box,
+// without the page itself having moved.
+async function assertCurrentModuleTabInView(page) {
+  const viewport = page.viewportSize();
+  const modules = await page.locator('.module-nav a').evaluateAll((links) => links.map((link) => ({
+    href: link.getAttribute('href'),
+    label: link.textContent.trim(),
+  })));
+  assert(modules.length >= 5, `the module navigation lists ${modules.length} modules`);
+  const defaultTextSize = await page.locator('html').evaluate((root) => parseFloat(getComputedStyle(root).fontSize));
+  const session = await page.context().newCDPSession(page);
+  try {
+    await page.setViewportSize({ width: 390, height: viewport.height });
+    for (const [textName, textSize] of [['default', defaultTextSize], ['200%', defaultTextSize * 2]]) {
+      await session.send('Page.setFontSizes', { fontSizes: { standard: textSize } });
+      for (const [index, module] of modules.entries()) {
+        // Each module page is loaded afresh, by its tab, as a reader moves between them.
+        const pathname = new URL(module.href, page.url()).pathname;
+        await Promise.all([
+          page.waitForURL((url) => url.pathname === pathname, { waitUntil: 'load' }),
+          page.locator('.module-nav a').nth(index).click(),
+        ]);
+        const view = await page.evaluate(() => {
+          const nav = document.querySelector('.module-nav');
+          const current = nav.querySelector('[aria-current="page"]');
+          const navBox = nav.getBoundingClientRect();
+          const tabBox = current?.getBoundingClientRect();
+          const left = navBox.left + nav.clientLeft;
+          return {
+            textSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+            current: current?.textContent.trim(),
+            visible: { left, right: left + nav.clientWidth },
+            tab: tabBox && { left: tabBox.left, right: tabBox.right },
+            page: { x: window.scrollX, y: window.scrollY },
+          };
+        });
+        const surface = `${module.label} at 390px with ${textName} text`;
+        assert(view.textSize === textSize, `${surface} did not render at ${textSize}px text`);
+        assert(view.current === module.label, `${surface} marks "${view.current}" as the current tab`);
+        assert(
+          view.tab.left >= view.visible.left - 1 && view.tab.right <= view.visible.right + 1,
+          `${surface}: the current tab (${Math.round(view.tab.left)}–${Math.round(view.tab.right)}px) `
+            + `is outside the tab row's visible box (${Math.round(view.visible.left)}–${Math.round(view.visible.right)}px)`,
+        );
+        assert(view.page.x === 0 && view.page.y === 0,
+          `${surface}: showing the current tab moved the page (${view.page.x}, ${view.page.y})`);
+        await page.screenshot({
+          path: screenshotPath(`patient-portal-current-tab-390-${textName === 'default' ? '100' : '200'}-${module.label}`),
+        });
+      }
+    }
+  } finally {
+    await session.send('Page.setFontSizes', { fontSizes: { standard: defaultTextSize } });
+    await session.detach();
+    await page.setViewportSize(viewport);
+  }
+}
+
 // Preferences > Appearance: four choices in one radio group (System, Light, Dark, High contrast); a
 // choice applies the moment it is made, with no page load and no Save button; the server then
 // paints the same choice first on the next load; an earlier build's `portal_contrast=more` cookie
@@ -1914,6 +1974,7 @@ function screenshotPath(name) {
       path: screenshotPath('patient-portal-live-mobile'),
       fullPage: true,
     });
+    await assertCurrentModuleTabInView(page);
 
     // Leave the documented seeded account reusable for the next smoke-test run.
     await restoreSeededPassword();
