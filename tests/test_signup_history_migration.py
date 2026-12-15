@@ -131,9 +131,11 @@ def seed(engine, **choices):
         return
     with engine.begin() as connection:
         connection.exec_driver_sql(f"ALTER TABLE {ACCOUNTS} ADD COLUMN {LAST_LOCALE} VARCHAR(16)")
-    _seed(engine, **choices)
-    with engine.begin() as connection:
-        connection.exec_driver_sql(f"ALTER TABLE {ACCOUNTS} DROP COLUMN {LAST_LOCALE}")
+    try:
+        _seed(engine, **choices)
+    finally:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f"ALTER TABLE {ACCOUNTS} DROP COLUMN {LAST_LOCALE}")
 
 
 def _seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mailbox=False):

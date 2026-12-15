@@ -643,8 +643,10 @@ def remember_sign_in_locale(account: PatientPortalAccount, locale: str | None) -
     """Keep the display language the patient signed in with, for notices queued while away.
 
     Only at a completed sign-in: the language links are CSRF-free GETs that change only a cookie,
-    so a forged one can never reach what is stored on the account. A missing or unsupported value
-    leaves the language kept before.
+    so a forged one cannot write to the account directly. It can still set the cookie, which the
+    patient's next sign-in then keeps, with the page in that language in front of them. A missing
+    or unsupported value leaves the language kept before. A change of language while signed in
+    reaches notices only at the next sign-in.
     """
     supported = normalize_locale(locale)
     if supported is not None:

@@ -27,10 +27,18 @@ from carlos_patient_portal.delivery_outbox import OUTBOX_STATUS_DELIVERED
 from carlos_patient_portal.models import PatientPortalAccount
 from carlos_patient_portal.web_support import LOCALE_COOKIE_NAME
 from tests.support import (
+    STRONG_PASSWORD,
     RecordingPortalEmailSender,
     activate_seeded_patient_account,
     expire_email_mfa_cooldown,
     sign_in_patient_api_session,
+)
+from tests.test_booking_offered_slots import (
+    deliver_all,
+    only_choice,
+    patient_with_offer,
+    pick,
+    report,
 )
 from tests.test_booking_prompts import PATH, booking_app, deliver_next, headers, prompt_request
 
@@ -63,6 +71,40 @@ def test_a_sign_in_keeps_the_language_and_the_booking_notice_is_written_in_it() 
     assert result is not None
     assert result.status == OUTBOX_STATUS_DELIVERED
     assert sender.messages[-1]["type"] == "booking_prompt_notice"
+    assert sender.messages[-1]["locale"] == "fr"
+
+
+def test_a_sign_in_without_a_second_step_keeps_the_language_too() -> None:
+    # Only outside production can the code step be off; that path keeps the language as well.
+    app = booking_app(require_mfa=False)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    client.cookies.set(LOCALE_COOKIE_NAME, "fr")
+
+    response = client.post(
+        "/auth/login", json={"username": "patient.user", "password": STRONG_PASSWORD}
+    )
+
+    assert response.status_code == 200
+    assert response.json().get("session_token")
+    assert _kept_locale(app) == "fr"
+
+
+def test_the_there_is_an_update_notice_is_written_in_the_kept_language_too() -> None:
+    app, patient, prompt_id = patient_with_offer()
+    sender = RecordingPortalEmailSender()
+    deliver_all(app, sender)
+    assert pick(app, patient, prompt_id).status_code == 303
+    assert report(app, prompt_id, only_choice(app).id, "booked").status_code == 200
+    with app.state.session_factory() as session, session.begin():
+        account = session.scalar(
+            select(PatientPortalAccount).where(PatientPortalAccount.username == "patient.user")
+        )
+        account.last_locale = "fr"
+
+    deliver_all(app, sender)
+
+    assert sender.messages[-1]["type"] == "booking_prompt_update_notice"
     assert sender.messages[-1]["locale"] == "fr"
 
 
@@ -99,7 +141,8 @@ def test_a_patient_who_has_not_signed_in_since_gets_the_default_language() -> No
 
 
 def test_a_language_link_changes_only_the_cookie_not_the_kept_language() -> None:
-    # The language links are CSRF-free GETs: a forged one must not reach the account.
+    # The language links are CSRF-free GETs: a forged one must not write to the account (it can set
+    # the cookie, which only a later sign-in, in that language, keeps).
     app = booking_app()
     client = TestClient(app)
     activate_seeded_patient_account(app, client)
