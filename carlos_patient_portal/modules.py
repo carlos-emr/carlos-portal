@@ -92,8 +92,8 @@ _HELP = PortalModule.HELP_CONTACT
 _PAYMENTS = PortalModule.PAYMENT_REQUESTS
 
 # Every route the portal can register, keyed by `route_key`: "<module under the package>:<handler>".
-# PATIENT_SEND_REQUESTED, PATIENT_SEND_ANY_TIME and DOCUMENTS_TILE own no route yet (the send routes
-# do not exist; the Documents tile is presentation only).
+# PATIENT_SEND_ANY_TIME and DOCUMENTS_TILE own no route yet (no any-time send route exists before
+# slice 2 of carlos-portal#282; the Documents tile is presentation only).
 ROUTE_MODULES: Mapping[str, str] = {
     # Development only (FastAPI's own docs, never registered outside development) and the assets.
     "fastapi.applications:openapi": ALWAYS_ON,
@@ -219,6 +219,14 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.mycarlos_portal:linking_mfa": _MYCARLOS,
     "routes.mycarlos_portal:removal_confirmation": _MYCARLOS,
     "routes.mycarlos_portal:remove_linked_device": _MYCARLOS,
+    # Sending to the clinic (mycarlos-send/1). The capabilities stay with the link: they say what
+    # each send switch allows, both false included. Upload requests belong to the requested
+    # switch; its staff create answers 409 module_disabled from the handler while it is off.
+    "routes.mycarlos_send:send_capabilities": _MYCARLOS,
+    "routes.mycarlos_send:list_device_upload_requests": PortalModule.PATIENT_SEND_REQUESTED,
+    "routes.mycarlos_send:internal_create_upload_request": PortalModule.PATIENT_SEND_REQUESTED,
+    "routes.mycarlos_send:internal_list_upload_requests": PortalModule.PATIENT_SEND_REQUESTED,
+    "routes.mycarlos_send:internal_publish_inbox_key_statement": _MYCARLOS,
     "routes.mycarlos_mailbox:upload": _MYCARLOS,
     "routes.mycarlos_mailbox:events": _MYCARLOS,
     "routes.mycarlos_mailbox:ack": _MYCARLOS,
@@ -262,8 +270,14 @@ ModuleSwitchReader = Callable[[], Mapping[str, bool]]
 
 
 def all_modules_on() -> Mapping[str, bool]:
-    """Today's behaviour: every module on. The reader until the clinic's switches are stored."""
-    return dict.fromkeys(PortalModule, True)
+    """Today's behaviour: every module on. The reader until the clinic's switches are stored.
+
+    Except "patients may send at any time": unlike every other module, its switch with no
+    stored value is off (mycarlos-send.md, "Two clinic switches"), and a clinic turns it on only
+    by choosing to. No route belongs to it yet; the send capabilities report it."""
+    switches = dict.fromkeys(PortalModule, True)
+    switches[PortalModule.PATIENT_SEND_ANY_TIME] = False
+    return switches
 
 
 def route_key(route: BaseRoute) -> str:

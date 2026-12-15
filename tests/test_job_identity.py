@@ -163,7 +163,10 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
     assert SYSTEM_JOBS["signup-poll"].display_name == "Patient self sign-up"
     assert SYSTEM_JOBS["signup-poll"].permissions == {SIGNUP, INVITE}
     assert SYSTEM_JOBS["key-publish"].display_name == "Clinic signing keys"
-    assert SYSTEM_JOBS["key-publish"].permissions == {"portal.mycarlos.clinic_keys.publish"}
+    assert SYSTEM_JOBS["key-publish"].permissions == {
+        "portal.mycarlos.clinic_keys.publish",
+        "portal.mycarlos.send.inbox_key.publish",
+    }
     assert SYSTEM_JOBS["delivery-sync"].display_name == "Clinic document delivery"
     assert SYSTEM_JOBS["delivery-sync"].permissions == {
         "portal.mycarlos.delivery.upload",
@@ -181,6 +184,7 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         SYNC,
         SIGNUP,
         "portal.mycarlos.clinic_keys.publish",
+        "portal.mycarlos.send.inbox_key.publish",
         "portal.mycarlos.delivery.upload",
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",

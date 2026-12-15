@@ -30,6 +30,7 @@ settings (see [Configuration](../configuration.md#every-setting)):
 | myCarlos mailbox routes | delivery and `PATIENT_PORTAL_MYCARLOS_MAILBOX_ENABLED=true` |
 | myCarlos device approval routes | delivery, mailbox and `PATIENT_PORTAL_MYCARLOS_APPROVAL_ENABLED=true` |
 | myCarlos availability (notification) routes | delivery and `PATIENT_PORTAL_MYCARLOS_AVAILABILITY_ENABLED=true` |
+| myCarlos send routes (upload requests, send capabilities, inbox key statement) | delivery and `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED=true` |
 
 A route that is not registered answers as an unknown path (404).
 
@@ -149,6 +150,8 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/api/mycarlos/device/remove` | `mycarlos_link_pickup` | `routes/mycarlos.py` `remove_mycarlos_device` |
 | GET | `/api/mycarlos/link` | `mycarlos_link_pickup` | `routes/mycarlos.py` `recover_mycarlos_link` |
 | POST | `/api/mycarlos/link` | `mycarlos_link_pickup` | `routes/mycarlos.py` `link_mycarlos_device` |
+| GET | `/api/mycarlos/send-capabilities` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `send_capabilities` |
+| GET | `/api/mycarlos/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `list_device_upload_requests` |
 
 ### CARLOS-facing internal API (`/internal/carlos`)
 
@@ -173,6 +176,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | PUT | `/internal/carlos/mycarlos/device-approval-requests/{request_id}/codes/{attempt}/consumed` | `mycarlos_link_pickup` | `routes/mycarlos_approval.py` `consumed` |
 | PUT | `/internal/carlos/mycarlos/device-approval-requests/{request_id}/decision` | `mycarlos_link_pickup` | `routes/mycarlos_approval.py` `decision` |
 | GET | `/internal/carlos/mycarlos/device-approvals` | `mycarlos_link_pickup` | `routes/mycarlos_approval.py` `approvals` |
+| PUT | `/internal/carlos/mycarlos/send/inbox-key-statement` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `internal_publish_inbox_key_statement` |
 | GET | `/internal/carlos/patients/{demographic_no}/booking-eligibility` | `clinic_messages` | `internal_routes.py` `internal_get_booking_eligibility` |
 | GET | `/internal/carlos/patients/{demographic_no}/booking-prompts` | `clinic_messages` | `internal_routes.py` `internal_list_booking_prompts` |
 | POST | `/internal/carlos/patients/{demographic_no}/booking-prompts` | `clinic_messages` | `internal_routes.py` `internal_create_booking_prompt` |
@@ -191,6 +195,8 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/internal/carlos/patients/{demographic_no}/portal-account/access` | always on | `internal_routes.py` `internal_set_account_access` |
 | POST | `/internal/carlos/patients/{demographic_no}/unlock` | always on | `internal_routes.py` `internal_unlock_account` |
 | POST | `/internal/carlos/patients/{demographic_no}/unlock-secrets` | `document_passwords` | `internal_routes.py` `internal_create_unlock_secret` |
+| GET | `/internal/carlos/patients/{demographic_no}/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `internal_list_upload_requests` |
+| POST | `/internal/carlos/patients/{demographic_no}/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `internal_create_upload_request` |
 | POST | `/internal/carlos/payment-requests/{request_id}/confirm` | `payment_requests` | `routes/payment_requests_internal.py` `internal_confirm_payment_request` |
 | POST | `/internal/carlos/payment-requests/{request_id}/paid` | `payment_requests` | `routes/payment_requests_internal.py` `internal_mark_payment_request_paid` |
 | POST | `/internal/carlos/payment-requests/{request_id}/withdraw` | `payment_requests` | `routes/payment_requests_internal.py` `internal_withdraw_payment_request` |

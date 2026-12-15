@@ -2626,9 +2626,7 @@ class PatientPortalMyCarlosInboxKeyStatement(Base):
     )
 
     clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), primary_key=True)
-    statement: Mapped[str] = mapped_column(
-        String(MAX_INBOX_KEY_STATEMENT_LENGTH), nullable=False
-    )
+    statement: Mapped[str] = mapped_column(String(MAX_INBOX_KEY_STATEMENT_LENGTH), nullable=False)
     serial: Mapped[int] = mapped_column(BigInteger, nullable=False)
     not_after: Mapped[int] = mapped_column(BigInteger, nullable=False)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

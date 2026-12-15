@@ -60,6 +60,14 @@ Permissions are deliberately narrow:
   invoice can then be requested again. **Deploy the portal first:** an older portal refuses the
   `confirm_required` field (422 on every create), so upgrade the portal before a CARLOS that sends
   it.
+- `portal.upload_request.manage`: create (idempotently, by `request_ref`) and list a patient's
+  upload requests for sending to the clinic (only while `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED` is
+  on; see [the send contract](architecture/mycarlos-send.md#upload-requests-the-clinic-asks-first)). The portal stores
+  only the opaque fields and one sealed copy per accepted device: never who asks, what is needed or
+  why. 201 new, 200 the same create again, 409 `request_conflict` (the reference with other values)
+  or `module_disabled` (the clinic's `patient_send_requested` switch is off), 404 no active
+  account, 422 with the reason (`recipient_mismatch`, `device_not_accepted`, `expired`,
+  `bad_window`, ...).
 - `portal.booking_prompt.sync`: list patients' pending picks of offered times and report whether
   CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see [CARLOS jobs](#carlos-jobs)), and
   the two sync endpoints take that job and nobody else. The job is refused by every other internal
@@ -70,6 +78,11 @@ Permissions are deliberately narrow:
 - `portal.mycarlos.clinic_keys.publish`: publish the clinic's signing public keys for Send to
   myCarlos. Only the `key-publish` CARLOS job holds it; a staff assertion carrying it is refused
   (`403`) on every route.
+- `portal.mycarlos.send.inbox_key.publish`: publish the clinic's signed inbox key statement, which
+  the portal relays to devices in the send capabilities. Only the `key-publish` CARLOS job holds
+  it; a staff assertion carrying it is refused (`403`) on every route. The portal keeps the latest
+  statement and refuses one whose serial is lower (409 `serial_rollback`) or equal but naming
+  another key (409 `serial_reused`); it does not check the signature, which the app does.
 
 ### CARLOS jobs
 
@@ -82,7 +95,7 @@ one another permission, is a reviewed code change:
 | `payment-settlement` | Clinic payment settlement | `portal.payment.report_paid`, `portal.payment.confirm` | reports a previously recorded payment for an existing request; `POST /internal/carlos/patients/{demographic_no}/payment-confirmations` (CARLOS has saved its own record) |
 | `booking-sync` | Clinic booking | `portal.booking_prompt.sync` | the two booking sync endpoints |
 | `signup-poll` | Patient self sign-up | `portal.signup.manage`, `portal.invite.manage` | the six sign-up request endpoints under `/internal/carlos/signup-requests/`: `claim`, `{id}/result`, and the request's own invite: `invite/prepare`, `invite/commit-delivery`, `invite/resend` and `invite/resend/commit-delivery`; the staff invite routes still take staff only |
-| `key-publish` | Clinic signing keys | `portal.mycarlos.clinic_keys.publish` | `PUT /internal/carlos/mycarlos/clinic-keys`, only while Send to myCarlos is on |
+| `key-publish` | Clinic signing keys | `portal.mycarlos.clinic_keys.publish`, `portal.mycarlos.send.inbox_key.publish` | `PUT /internal/carlos/mycarlos/clinic-keys`, only while Send to myCarlos is on; `PUT /internal/carlos/mycarlos/send/inbox-key-statement`, only while sending to the clinic is also on |
 | `delivery-sync` | Clinic document delivery | `portal.mycarlos.delivery.upload`, `portal.mycarlos.delivery.events.read`, `portal.mycarlos.delivery.events.ack`, `portal.mycarlos.delivery.holds.read` | `POST /internal/carlos/patients/{demographic_no}/mycarlos/deliveries`, `GET /internal/carlos/mycarlos/delivery-events`, `POST /internal/carlos/mycarlos/delivery-events/ack`, `GET /internal/carlos/patients/{demographic_no}/mycarlos/device-holds` (how long CARLOS may seal a copy for each device) |
 | `device-approval-sync` | Clinic device approval | the seven `portal.mycarlos.device_approval.*` permissions | `GET /internal/carlos/mycarlos/device-approval-requests`, `device-approvals` and `device-approval-codes`; `PUT .../device-approval-requests/{request_id}/challenge`, `.../decision` and `.../codes/{attempt}/consumed` |
 

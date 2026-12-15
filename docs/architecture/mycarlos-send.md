@@ -63,7 +63,7 @@ byte-identical copy of the fixture. **Ben approved it on 14 Dec 2026**, so `myca
 | Q2 | Who owns the shared clinic queue | CARLOS **refuses to enable** until an owner group is named. The group owns the shared clinic queue and sees answers unreviewed in a provider's inbox after three working days (decision 8). The app contains the fixed notice from decision 10. There is **no response-time promise** |
 | Q3 | What the sent record keeps | A **descriptor only** (name, type, size, hash, provenance) for files that did not come from the vault; vault files are referenced by record id |
 | Q4 | Video | **Phase 2**, with the caps in the phase table below; the protocol already carries it |
-| Q5 | Scanning | **Decided (Ben, 4 Dec 2026): required.** There is no optional mode and no "not scanned" label: **nothing is released into CARLOS** (no inbox row, no queue item, no document, no Messenger message) until the scanner passes every file, and **while the scanner is down messages wait** (`scanner_unavailable`). The clinic's adapter refuses to start without a configured scanner. First backend: **ClamAV** (`clamd`). **Where it runs (decided, Ben, 9 Dec 2026): on the CARLOS host**, beside the adapter that opens the message (see "Virus scanning"); in a single-host install that is the portal's host as well. The clinic's IT keeps its signatures current. CARLOS has no scanner today, so the hook and its ClamAV backend are work still to do |
+| Q5 | Scanning | **Decided (Ben, 4 Dec 2026): required.** There is no optional mode and no "not scanned" label: **nothing is released into CARLOS** (no inbox row, no queue item, no document, no Messenger message) until the scanner passes every file, and **while the scanner is down messages wait** (`scanner_unavailable`). ~~The clinic's adapter refuses to start without a configured scanner.~~ **Amended (Ben, 15 Dec 2026):** with no scanner configured the adapter still starts and collects; what it collects stays in quarantine as `scanner_unavailable` and is never filed unscanned. The scanner is a pluggable interface; its first backend is **ClamAV** (`clamd`). **Where it runs (decided, Ben, 9 Dec 2026): on the CARLOS host**, beside the adapter that opens the message (see "Virus scanning"); in a single-host install that is the portal's host as well. The clinic's IT keeps its signatures current. CARLOS has no scanner today, so the hook and its ClamAV backend are work still to do |
 | Q6 | Portal storage | **Database blobs in v1** with a documented ceiling (phase 1 limits); video needs an object store |
 | Q7 | Who can open it | A **new X25519 clinic inbox key** (authenticated by a signed statement, below); the portal never re-encrypts or reads |
 | Q8 | Whose messages | **The link's own person only**; dependents and guardians are a separate verified-relationship project |
@@ -103,7 +103,8 @@ anything**.
 - **portal:** `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED=false`. While off, no route below is registered:
   they answer 404, and `send-capabilities` answers 404 so the app says the clinic cannot receive.
 - **CARLOS:** `patient_portal.mycarlos.send.enabled=false`; it also refuses to enable without an
-  owner group (Q2) and without a configured virus scanner (Q5).
+  owner group (Q2). (Until 15 Dec 2026 it also refused without a configured virus scanner; Q5 as
+  amended that day lets it collect and hold everything in quarantine until a scanner passes it.)
 - **myCarlos:** the Send step appears only when the clinic's capabilities say it can receive, and then
   only as the two clinic switches below allow.
 
@@ -824,7 +825,12 @@ Transitions: `pending_scan` to `clean`, `rejected` or `scanner_unavailable`; `sc
 `pending_scan` when the scanner answers again; `clean` and `rejected` are final.
 
 - **Required means fail closed.** No setting releases a file that is not `clean`. There is no optional
-  mode, and no "not scanned" label. CARLOS refuses to enable the adapter without a configured scanner.
+  mode, and no "not scanned" label. **Amended (Ben, 15 Dec 2026):** with no scanner configured
+  the adapter still starts and collects; each message stays in quarantine as
+  `scanner_unavailable`, as for a scanner that is down, and is never filed unscanned. The scanner
+  is a pluggable interface; ClamAV (`clamd`) is its first backend. (Before the amendment, CARLOS
+  refused to enable the adapter without a configured scanner.) No signed object, field or fixture
+  case changes: `scanner_unavailable` is never signed, and the patient sees `collected`.
 - **Waiting.** While the scanner is down the message stays `collected` (signed) and in quarantine. When
   the message's `expires_at` passes with the scanner still down, CARLOS answers a signed `refused` with
   `scan_unavailable` and deletes the quarantine copy. A message that answered a request closes that

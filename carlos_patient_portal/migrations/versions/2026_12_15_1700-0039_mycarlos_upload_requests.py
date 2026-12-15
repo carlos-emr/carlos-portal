@@ -27,9 +27,13 @@ The audit event-type CHECK is rewritten from the list 0031 left, with three type
 tables are empty and unused while PATIENT_PORTAL_MYCARLOS_SEND_ENABLED is off. Downgrade is
 refused while any of the tables holds a row or an audit event of the new types exists.
 
-Revision ID: 0038_mycarlos_upload_requests
+The number is 0039 because 0038 belongs to the payment request change in carlos-portal #256.
+Until that merges this revision follows 0033; once it has, `down_revision` becomes
+`0038_payment_request_replaces` (revision ids are names, the chain is the order).
+
+Revision ID: 0039_mycarlos_upload_requests
 Revises: 0033_blank_signup_card_hashes
-Create Date: 2026-12-15 12:00:00+00:00
+Create Date: 2026-12-15 17:00:00+00:00
 """
 
 from collections.abc import Sequence
@@ -39,7 +43,7 @@ from alembic import context, op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
     # At most 32 characters: alembic_version.version_num is VARCHAR(32) on PostgreSQL.
-    "revision": "0038_mycarlos_upload_requests",
+    "revision": "0039_mycarlos_upload_requests",
     "down_revision": "0033_blank_signup_card_hashes",
     "branch_labels": None,
     "depends_on": None,
@@ -124,9 +128,7 @@ def upgrade() -> None:
             "state in ('open', 'reserved', 'submitted', 'withdrawn', 'expired', 'declined')",
             name="ck_pp_upload_requests_state",
         ),
-        sa.CheckConstraint(
-            "max_files between 1 and 10", name="ck_pp_upload_requests_max_files"
-        ),
+        sa.CheckConstraint("max_files between 1 and 10", name="ck_pp_upload_requests_max_files"),
         sa.CheckConstraint(
             "max_bytes between 1 and 67108864", name="ck_pp_upload_requests_max_bytes"
         ),
@@ -203,7 +205,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     if context.is_offline_mode():
         raise RuntimeError(
-            "migration 0038 downgrade requires an online connection to check retained rows"
+            "migration 0039 downgrade requires an online connection to check retained rows"
         )
     connection = op.get_bind()
     if connection.dialect.name == "postgresql":
@@ -214,11 +216,11 @@ def downgrade() -> None:
         if not connection.connection.driver_connection.in_transaction:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
     else:
-        raise RuntimeError("migration 0038 supports only SQLite and PostgreSQL")
+        raise RuntimeError("migration 0039 supports only SQLite and PostgreSQL")
     for table in (_REQUESTS, _STATEMENTS):
         # `table` is a module constant, not input.
         if connection.scalar(sa.text(f"select count(*) from {table}")):  # noqa: S608
-            raise RuntimeError(f"cannot downgrade migration 0038 while {table} has rows")
+            raise RuntimeError(f"cannot downgrade migration 0039 while {table} has rows")
     if connection.scalar(
         sa.text(
             "select count(*) from patient_portal_audit_events where event_type in "
@@ -226,7 +228,7 @@ def downgrade() -> None:
         ),
         dict(zip(("first", "second", "third"), _NEW_TYPES, strict=True)),
     ):
-        raise RuntimeError("cannot downgrade migration 0038 while its audit events exist")
+        raise RuntimeError("cannot downgrade migration 0039 while its audit events exist")
 
     with op.batch_alter_table(_AUDIT_TABLE) as batch_op:
         batch_op.drop_constraint(_EVENT_CHECK, type_="check")
