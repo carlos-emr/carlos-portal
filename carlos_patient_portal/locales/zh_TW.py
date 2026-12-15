@@ -228,7 +228,6 @@ TEXT: dict[str, str] = {
     "email_password_page_indicator": "第 {page} 頁，共 {total_pages} 頁",
     "email_password_pages": "文件密碼頁面",
     "email_passwords": "文件密碼",
-    "email_passwords_short": "密碼",
     "email_passwords_region": "文件密碼",
     "forgot_username_password": "忘記使用者名稱或密碼？",
     "forgot_username_help": "如果您不知道自己的使用者名稱，請聯絡診所。",
@@ -451,7 +450,6 @@ TEXT: dict[str, str] = {
 MYCARLOS_TEXT: dict[str, str] = {
     "mycarlos_mfa_rate_limited": "最近已傳送過登入驗證碼。請稍候再重新申請。",
     "mycarlos_link": "連結 myCarlos",
-    "mycarlos_link_short": "myCarlos",
     "mycarlos_devices": "已連結的裝置",
     "mycarlos_instruction": (
         "在 myCarlos 中選擇「連結診所」以連結您的診所入口網站，然後輸入此連結碼。"

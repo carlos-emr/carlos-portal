@@ -11,10 +11,9 @@
 #
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
-"""The signed-in navigation on a phone, in every language: a compact tab strip with short labels
-where a section has one (the full label stays the accessible name), a card for every section on the
-dashboard and a "← Dashboard" bar at the top of every section. What the browser lays out at 390px
-and 1280px is checked by scripts/patient-portal-phone-nav-playwright-checks.js."""
+"""The signed-in navigation on a phone: no tab row, a card for every section on the dashboard and a
+"← Dashboard" link at the top of every section, in every language. What the browser lays out at
+390px and 1280px is checked by scripts/patient-portal-phone-nav-playwright-checks.js."""
 
 import re
 from html import unescape
@@ -58,7 +57,6 @@ class _Links(HTMLParser):
         self._link: dict[str, object] | None = None
         self._in_nav = 0
         self._in_workspace = 0
-        self._span: str | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
@@ -69,15 +67,10 @@ class _Links(HTMLParser):
             self._in_workspace += 1
         if (self._in_nav or self._in_workspace) and tag not in _VOID:
             self._open.append(tag)
-        if tag == "span" and self._link is not None:
-            self._span = values.get("class") or ""
         if tag == "a" and values.get("href"):
             href = str(values["href"])
             self._link = {
                 "classes": classes,
-                "aria_label": values.get("aria-label"),
-                "title": values.get("title"),
-                "spans": [],
                 "path": re.sub(r"^https?://[^/]+", "", href),
                 "text": "",
                 "in_nav": bool(self._in_nav),
@@ -86,8 +79,6 @@ class _Links(HTMLParser):
             self.links.append(self._link)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "span":
-            self._span = None
         if tag == "a":
             self._link = None
         if self._open and self._open[-1] == tag:
@@ -99,8 +90,6 @@ class _Links(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._link is not None:
             self._link["text"] = f"{self._link['text']}{data}"
-            if self._span is not None:
-                self._link["spans"].append((self._span, data))  # type: ignore[union-attr]
 
 
 def _links(page: str) -> list[dict[str, object]]:
@@ -111,11 +100,6 @@ def _links(page: str) -> list[dict[str, object]]:
 
 def _text(link: dict[str, object]) -> str:
     return " ".join(unescape(str(link["text"])).split())
-
-
-def _name(link: dict[str, object]) -> str:
-    """The link's accessible name: its aria-label when it has one, otherwise its text."""
-    return str(link["aria_label"]) if link["aria_label"] else _text(link)
 
 
 @pytest.fixture(scope="module")
@@ -159,7 +143,7 @@ def test_the_dashboard_has_one_card_for_every_section_tab(client: TestClient, lo
     text = portal_text(locale)
     client.cookies.set(LOCALE_COOKIE_NAME, locale)
     links = _links(client.get("/portal").text)
-    tabs = {link["path"]: _name(link) for link in links if link["in_nav"]}
+    tabs = {link["path"]: _text(link) for link in links if link["in_nav"]}
     cards = [link for link in links if link["in_workspace"] and "module-tile" in link["classes"]]
 
     assert len(tabs) == 7, (locale, tabs)
@@ -205,66 +189,23 @@ def _rule(source: str, selector: str) -> str:
     return match.group(1)
 
 
-@pytest.mark.parametrize("locale", LOCALES)
-def test_a_shortened_tab_keeps_its_full_label_as_its_name(client: TestClient, locale: str) -> None:
-    text = portal_text(locale)
-    client.cookies.set(LOCALE_COOKIE_NAME, locale)
-    tabs = {link["path"]: link for link in _links(client.get("/portal").text) if link["in_nav"]}
-    shortened = {
-        "/portal/email-passwords": ("email_passwords", "email_passwords_short"),
-        "/portal/mycarlos": ("mycarlos_link", "mycarlos_link_short"),
-    }
-    for path, (full_key, short_key) in shortened.items():
-        tab, full, short = tabs[path], text[full_key], text[short_key]
-        assert tab["aria_label"] == full and tab["title"] == full, (locale, path, tab)
-        assert tab["spans"] == [("module-label-full", full), ("module-label-short", short)], (
-            locale,
-            path,
-            tab["spans"],
-        )
-        # WCAG 2.5.3: the words on screen are part of the name a spoken command must match.
-        assert short.casefold() in full.casefold() and len(short) < len(full), (locale, short)
-    # The other tabs have no second label, so their text is their name.
-    for path, tab in tabs.items():
-        if path not in shortened:
-            assert tab["aria_label"] is None and tab["spans"] == [], (locale, path)
-
-
-def test_a_phone_shows_compact_tabs_the_bar_back_and_the_extra_card() -> None:
+def test_a_phone_hides_the_tabs_and_shows_the_way_back_and_the_extra_card() -> None:
     css = STYLES.read_text(encoding="utf-8")
     phone = _block(css, "@media (max-width: 640px) {")
-    # The tabs stay (#268, #271), compact: smaller text and padding, still a 28px target (above
-    # WCAG 2.5.8's 24px), with the short label in place of the full one.
-    assert "display: none" not in _rule(phone, ".module-nav")
-    link = _rule(phone, ".module-link")
-    assert "min-height: 28px;" in link and "font-size: 0.875rem;" in link
-    assert "display: none;" in _rule(phone, ".module-label-full")
-    assert "display: inline;" in _rule(phone, ".module-label-short")
-    # The way back is a full-width bar with its own background, so nothing shows through it.
-    bar = _rule(phone, ".dashboard-return")
-    assert "display: flex;" in bar and "background: var(--surface-subtle);" in bar
-    assert "width: calc(100% + 20px);" in bar
+    assert "display: none;" in _rule(phone, ".module-nav")
+    assert "display: inline-flex;" in _rule(phone, ".dashboard-return")
+    # Issue 254: with no tabs, the way back must stay on screen on a long section.
+    assert "position: sticky;" in _rule(phone, ".dashboard-return")
+    assert "scroll-padding-top: 4rem;" in _rule(phone, "html")
     assert "display: grid;" in _rule(phone, ".module-tile-phone-only")
-    assert "grid-template-rows: auto minmax(0, 1fr);" in _rule(phone, ".dashboard-layout")
-
-
-def test_where_large_text_lets_the_tabs_scroll_away_the_bar_stays() -> None:
-    css = STYLES.read_text(encoding="utf-8")
-    narrow = _block(css, "@media (max-width: 18em) {")
-    # Issue 254: wrapped tabs scroll away with the page, so the bar back stays at the top instead.
-    assert "position: static;" in _rule(narrow, ".module-nav")
-    bar = _rule(narrow, ".dashboard-return")
-    assert "position: sticky;" in bar and "top: 0;" in bar
-    # So the bar never covers what a link, the skip link or the keyboard moves to.
-    assert "scroll-padding-top: 3.5rem;" in _rule(narrow, "html")
+    # With the tab row gone, the workspace is the layout's only row.
+    assert "grid-template-rows: minmax(0, 1fr);" in _rule(phone, ".dashboard-layout")
 
 
 def test_wider_screens_keep_the_tabs_and_hide_the_phone_only_parts() -> None:
     css = STYLES.read_text(encoding="utf-8")
     outside = css.replace(_block(css, "@media (max-width: 640px) {"), "")
-    assert "display: none;" in _rule(
-        outside, ".dashboard-return,\n.module-tile-phone-only,\n.module-label-short"
-    )
+    assert "display: none;" in _rule(outside, ".dashboard-return,\n.module-tile-phone-only")
     assert "display: none" not in _rule(outside, ".module-nav")
     # The hiding rule comes after .module-tile, which it would otherwise lose to (both one class).
     assert outside.index(".module-tile-phone-only {") > outside.index("\n.module-tile {")

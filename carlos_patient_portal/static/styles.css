@@ -988,16 +988,14 @@ a.module-tile:focus-visible {
   font-weight: bold;
 }
 
-/* Phone navigation (the max-width: 640px and max-width: 18em blocks below). On a phone the tabs are
-   a compact strip along the top, with short labels where a section has one ("Passwords" for
-   "Document passwords"); the full label stays the link's accessible name and title, and the short
-   one is always part of it, so a spoken command naming what is on screen still matches. Each
-   section starts with a bar back to the Dashboard, which stays at the top where large text wraps
-   the tabs and they scroll away, and the dashboard gets a Preferences card. The bar, the card and
-   the short labels are hidden here, at wider sizes, where the sidebar shows every tab in full. */
+/* Phone navigation (the max-width: 640px block below). The module tabs need 621 to 870px of width
+   in English, French, Spanish, Polish and Portuguese with default text, and twice that with 200%
+   text: more than the 640px at which the sidebar becomes a row, so on a phone the row would scroll
+   sideways in most languages. There the tabs are hidden; the dashboard's cards lead into every
+   section, and a "← Dashboard" link at the top of each section leads back. Both are hidden here,
+   at wider sizes, where the sidebar shows every tab. */
 .dashboard-return,
-.module-tile-phone-only,
-.module-label-short {
+.module-tile-phone-only {
   display: none;
 }
 
@@ -1526,58 +1524,28 @@ a.module-tile:focus-visible {
 
   .dashboard-layout {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    /* No sidebar column to shade on a phone. */
     background-image: none;
   }
 
-  /* The tabs stay along the top of the window while the page scrolls under them (issue 254). On a
-     phone they are compact: a smaller label (the short one, where a section has one) and less
-     padding, so the strip takes one short line, and fewer lines when large text wraps it. Each tab
-     stays at least 28px tall, above WCAG 2.5.8's 24px minimum target, with a gap between tabs. */
+  /* No tab row on a phone, sticky or not: see "Phone navigation" above. */
   .module-nav {
-    align-items: center;
-    flex-direction: row;
-    gap: 4px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    max-height: none;
-    padding: 4px 6px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border-soft);
-    z-index: 5;
-  }
-
-  /* So the tabs never cover what a link, the skip link or the keyboard moves to. */
-  html {
-    scroll-padding-top: 4rem;
-  }
-
-  .module-link {
-    flex: 0 0 auto;
-    min-height: 28px;
-    padding: 4px 8px;
-    font-size: 0.875rem;
-    white-space: nowrap;
-  }
-
-  .module-label-full {
     display: none;
   }
 
-  .module-label-short {
-    display: inline;
+  /* The way back stays on screen while a long section scrolls under it, as the sidebar does on a
+     wider screen (issue 254). */
+  .dashboard-return {
+    display: inline-flex;
+    position: sticky;
+    top: 0.5rem;
+    z-index: 5;
   }
 
-  /* The way back to the Dashboard, a bar across the section, first in it. */
-  .dashboard-return {
-    display: flex;
-    width: calc(100% + 20px);
-    min-height: 2.75rem;
-    margin: -14px -10px 0.75rem;
-    padding: 0 10px;
-    border-width: 0 0 1px;
-    border-radius: 0;
-    background: var(--surface-subtle);
+  /* So the link never covers what a link, the skip link or the keyboard moves to. */
+  html {
+    scroll-padding-top: 4rem;
   }
 
   .module-tile-phone-only {
@@ -1700,16 +1668,8 @@ a.module-tile:focus-visible {
     overflow-x: visible;
   }
 
-  /* With the tabs scrolling away, the bar back to the Dashboard stays at the top instead, so a way
-     on is always on screen (issue 254). */
   html {
-    scroll-padding-top: 3.5rem;
-  }
-
-  .dashboard-return {
-    position: sticky;
-    top: 0;
-    z-index: 5;
+    scroll-padding-top: 0;
   }
 
   .module-link {

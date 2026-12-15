@@ -16,14 +16,10 @@
  *   PORTAL_CHROME_PATH=/path/to/chrome-or-chromium
  *
  * At 390px, with either text size:
- *   - no page scrolls sideways; the module tab strip shows all seven tabs, each at least 28px tall
- *     (above WCAG 2.5.8's 24px), Document passwords and Link myCarlos under their short labels
- *     with the full label as the link's name; the strip's height goes in the summary, and with
- *     200% text it must be under 200px (283px before the strip was made compact);
- *   - every section page starts with a full-width "← Dashboard" bar: shown in the first screenful,
- *     at least 44px tall, reached by the keyboard right after the tabs, with a visible focus ring,
- *     and Enter on it opens the dashboard;
- *   - two screens down a long section, the tab strip or the bar is still on screen (issue 254);
+ *   - no page scrolls sideways, and the module tab row is not shown;
+ *   - every section page starts with a "← Dashboard" link: shown in the first screenful, at least
+ *     44 by 44 px, reached by the keyboard right after the skip link and Logout, with a visible
+ *     focus ring, and Enter on it opens the dashboard;
  *   - the dashboard has a shown card for every section the tab row lists, Preferences included;
  *     each card is one link over its whole box (its corners and centre are the link), a click near
  *     its corner opens the section, and the keyboard reaches the cards in the order they are shown.
@@ -88,22 +84,12 @@ function pageLayout() {
     && element.getBoundingClientRect().width > 1;
   const back = document.querySelector('a.dashboard-return');
   const backBox = back ? back.getBoundingClientRect() : null;
-  const tabs = nav ? [...nav.querySelectorAll('a[href]')] : [];
-  const navBox = nav ? nav.getBoundingClientRect() : null;
   return {
     documentWidth: root.scrollWidth,
     windowWidth: window.innerWidth,
     windowHeight: window.innerHeight,
     navShown: shown(nav),
-    navHeight: navBox ? Math.round(navBox.height) : 0,
-    shownTabs: tabs.filter(shown).length,
-    shortestTab: tabs.length ? Math.min(...tabs.map((tab) => tab.getBoundingClientRect().height)) : 0,
-    // What each tab shows, and the name it is announced by.
-    tabLabels: tabs.map((tab) => ({
-      path: new URL(tab.href).pathname,
-      shows: tab.innerText.replace(/\s+/g, ' ').trim(),
-      name: tab.getAttribute('aria-label') || tab.innerText.replace(/\s+/g, ' ').trim(),
-    })),
+    shownTabs: nav ? [...nav.querySelectorAll('a[href]')].filter(shown).length : 0,
     back: back ? {
       shown: shown(back),
       text: back.innerText.replace(/\s+/g, ' ').trim(),
@@ -123,7 +109,6 @@ function focusedElement() {
   return {
     name: element.matches('.skip-link') ? 'skip link'
       : element.matches('a.dashboard-return') ? 'dashboard link'
-        : element.matches('a.module-link') ? 'tab'
         : element.matches('.logout-form button') ? 'logout'
           : element.matches('a.module-tile') ? `card ${new URL(element.href).pathname}`
             : `${element.tagName.toLowerCase()}${element.className ? `.${element.className}` : ''}`,
@@ -136,7 +121,7 @@ function focusedElement() {
   };
 }
 
-// Runs in the page: the dashboard's section tabs and cards.
+// Runs in the page: the dashboard's section tabs (hidden on a phone, still in the page) and cards.
 function dashboardCards() {
   const tabs = [...document.querySelectorAll('nav.module-nav a[href]')]
     .map((link) => new URL(link.href).pathname)
@@ -175,26 +160,6 @@ function dashboardCards() {
   return { tabs, cards };
 }
 
-// The compact strip on a phone: every tab shown and big enough to hit, the two long labels
-// shortened with their full label as the name, and the strip short enough with 200% text.
-const SHORTENED = {
-  '/portal/email-passwords': { shows: 'Passwords', name: 'Document passwords' },
-  '/portal/mycarlos': { shows: 'myCarlos', name: 'Link myCarlos' },
-};
-
-function checkPhoneTabs(layout, size, fail) {
-  if (!layout.navShown || layout.shownTabs !== 7) fail(`tab strip shows ${layout.shownTabs} of 7 tabs`);
-  if (layout.shortestTab < 28) fail(`a tab is ${layout.shortestTab}px tall, under 28px`);
-  for (const tab of layout.tabLabels) {
-    const wanted = SHORTENED[tab.path];
-    if (wanted && (tab.shows !== wanted.shows || tab.name !== wanted.name)) {
-      fail(`tab ${tab.path} shows "${tab.shows}" named "${tab.name}"`);
-    }
-    if (!wanted && tab.shows !== tab.name) fail(`tab ${tab.path} shows "${tab.shows}" named "${tab.name}"`);
-  }
-  if (size.text === 2 && layout.navHeight >= 200) fail(`the tab strip is ${layout.navHeight}px tall`);
-}
-
 async function tabTo(page, wanted, limit) {
   const seen = [];
   for (let press = 0; press < limit; press += 1) {
@@ -218,43 +183,24 @@ async function checkSection(page, url, size, failures, label) {
     if (layout.back && layout.back.shown) fail('the phone-only "Dashboard" link shows on a wide screen');
     return layout;
   }
-  checkPhoneTabs(layout, size, fail);
+  if (layout.navShown) fail('the module tab row shows on a phone');
   if (!layout.back || !layout.back.shown) {
-    fail('no "← Dashboard" bar shown');
+    fail('no "← Dashboard" link shown');
     return layout;
   }
-  if (layout.back.href !== '/portal') fail(`the bar goes to ${layout.back.href}`);
-  if (!layout.back.text.startsWith('←')) fail(`the bar reads "${layout.back.text}"`);
-  if (layout.back.width < layout.windowWidth - 2 || layout.back.height < 44) {
-    fail(`the bar is ${Math.round(layout.back.width)}x${Math.round(layout.back.height)}px, `
-      + `not full width and 44px tall`);
+  if (layout.back.href !== '/portal') fail(`the link goes to ${layout.back.href}`);
+  if (!layout.back.text.startsWith('←')) fail(`the link reads "${layout.back.text}"`);
+  if (layout.back.width < 44 || layout.back.height < 44) {
+    fail(`the link is ${Math.round(layout.back.width)}x${Math.round(layout.back.height)}px, under 44x44`);
   }
-  if (layout.back.top + layout.back.height > layout.windowHeight) fail('the bar is below the first screenful');
-  // Issue 254: two screens down (or at the end of a shorter page), a way on is still on screen.
-  const inReach = await page.evaluate(() => {
-    window.scrollTo(0, Math.min(window.innerHeight * 2, document.documentElement.scrollHeight - window.innerHeight));
-    const onScreen = (element) => {
-      if (!element) return false;
-      const box = element.getBoundingClientRect();
-      return box.height > 0 && box.top >= -1 && box.bottom <= window.innerHeight + 1;
-    };
-    const scrolled = window.scrollY;
-    return { scrolled, nav: onScreen(document.querySelector('nav.module-nav')),
-      bar: onScreen(document.querySelector('a.dashboard-return')) };
-  });
-  layout.scrolledInReach = inReach;
-  if (inReach.scrolled > layout.windowHeight && !inReach.nav && !inReach.bar) {
-    fail(`scrolled ${inReach.scrolled}px down, neither the tabs nor the bar is on screen`);
-  }
-  // From the top of a freshly loaded page: the skip link, Logout, the seven tabs, then the bar.
+  if (layout.back.top + layout.back.height > layout.windowHeight) fail('the link is below the first screenful');
+  // From the top of a freshly loaded page: the skip link, Logout, then the link back.
   await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
-  const { focused, seen } = await tabTo(page, (element) => element.name === 'dashboard link', 12);
+  const { focused, seen } = await tabTo(page, (element) => element.name === 'dashboard link', 6);
   const order = seen.map((element) => element.name).join(' > ');
-  if (!focused) fail(`the keyboard did not reach the bar in 12 presses (${order})`);
+  if (!focused) fail(`the keyboard did not reach the link in 6 presses (${order})`);
   else {
-    if (order !== `skip link > logout > ${Array(7).fill('tab').join(' > ')} > dashboard link`) {
-      fail(`tab order is ${order}`);
-    }
+    if (order !== 'skip link > logout > dashboard link') fail(`tab order is ${order}`);
     if (!focused.focusVisible || !focused.outlineShown) fail(`no visible focus ring (${focused.outline})`);
     await Promise.all([page.waitForURL(`${origin}/portal`), page.keyboard.press('Enter')]);
   }
@@ -274,9 +220,9 @@ async function checkDashboard(page, size, failures, label) {
   if (!size.phone) {
     if (!layout.navShown || layout.shownTabs !== 7) fail(`tab row shows ${layout.shownTabs} of 7 tabs`);
     if (preferences && preferences.shown) fail('the phone-only Preferences card shows on a wide screen');
-    return { tabs, cards, navHeight: layout.navHeight };
+    return { tabs, cards };
   }
-  checkPhoneTabs(layout, size, fail);
+  if (layout.navShown) fail('the module tab row shows on a phone');
   if (tabs.length !== 6) fail(`the page lists ${tabs.length} sections, not 6`);
   const shownCards = cards.filter((card) => card.shown);
   for (const section of tabs) {
@@ -317,7 +263,7 @@ async function checkDashboard(page, size, failures, label) {
       card.click({ position: { x: box.width - 4, y: box.height - 4 } }),
     ]);
   } else fail('no Preferences card shown');
-  return { tabs, cards, navHeight: layout.navHeight };
+  return { tabs, cards };
 }
 
 async function main() {
@@ -355,16 +301,14 @@ async function main() {
         const where = `${size.name}px, ${text.name}% text`;
         const before = failures.length;
 
-        const sized = { ...size, text: text.factor };
-        const dashboard = await checkDashboard(page, sized, failures, `dashboard at ${where}`);
+        const dashboard = await checkDashboard(page, size, failures, `dashboard at ${where}`);
         await page.goto(`${origin}/portal`, { waitUntil: 'load' });
         const textSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
         if (textSize !== defaultTextSize * text.factor) failures.push(`${where}: text is ${textSize}px`);
         await page.screenshot({ path: path.join(screenshotDir, `phone-nav-${size.name}-${text.name}-dashboard.png`), fullPage: true });
-        results.push({ page: 'dashboard', size: size.name, text: text.name, navHeight: dashboard.navHeight,
-          cards: dashboard.cards, tabs: dashboard.tabs });
+        results.push({ page: 'dashboard', size: size.name, text: text.name, cards: dashboard.cards, tabs: dashboard.tabs });
         for (const [name, url] of sectionPages(fixture)) {
-          const layout = await checkSection(page, `${origin}${url}`, sized, failures, `${name} at ${where}`);
+          const layout = await checkSection(page, `${origin}${url}`, size, failures, `${name} at ${where}`);
           await page.goto(`${origin}${url}`, { waitUntil: 'load' });
           await page.screenshot({ path: path.join(screenshotDir, `phone-nav-${size.name}-${text.name}-${name}.png`), fullPage: true });
           results.push({ page: name, size: size.name, text: text.name, ...layout });
