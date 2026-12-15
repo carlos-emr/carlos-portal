@@ -119,7 +119,24 @@ def lend_hold_length(engine):
     return True
 
 
-def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mailbox=False):
+ACCOUNTS = "patient_portal_accounts"
+LAST_LOCALE = "last_locale"
+
+
+def seed(engine, **choices):
+    # Today's account model writes the sign-in language (0041). On an older revision the column is
+    # lent for the seeding only, as the hold length is above, so the history stays that revision's.
+    if LAST_LOCALE in {column["name"] for column in sa.inspect(engine).get_columns(ACCOUNTS)}:
+        _seed(engine, **choices)
+        return
+    with engine.begin() as connection:
+        connection.exec_driver_sql(f"ALTER TABLE {ACCOUNTS} ADD COLUMN {LAST_LOCALE} VARCHAR(16)")
+    _seed(engine, **choices)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(f"ALTER TABLE {ACCOUNTS} DROP COLUMN {LAST_LOCALE}")
+
+
+def _seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mailbox=False):
     with Session(engine) as session, session.begin():
         account = PatientPortalAccount(
             clinic_id="clinic-a",
