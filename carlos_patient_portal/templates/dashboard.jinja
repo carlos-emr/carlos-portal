@@ -527,32 +527,94 @@
                 {% endif %}
                 <a class="secondary-action" href="{{ url_for('portal_messages') }}">{{ text.message_back }}</a>
               </article>
-            {% elif messages.prompts or messages.payment_requests %}
-              <ul class="message-list">
-                {% for payment in messages.payment_requests %}
-                  <li>
-                    <a class="message-row{% if payment.is_new %} new{% endif %}" href="{{ payment.href }}">
-                      <span class="message-title">{{ payment.title }}</span>
-                      {% if payment.is_new %}
-                        <span class="message-badge">{{ text.message_new }}</span>
-                      {% endif %}
-                      <span class="message-meta">{{ payment.amount }} · {{ payment.status }}</span>
-                      <span class="message-meta">{{ text.message_sent_at.format(sent_at=payment.sent_at) }}</span>
-                    </a>
-                  </li>
-                {% endfor %}
-                {% for prompt in messages.prompts %}
-                  <li>
-                    <a class="message-row{% if prompt.is_new %} new{% endif %}" href="{{ prompt.href }}">
-                      <span class="message-title">{{ prompt.title }}</span>
-                      {% if prompt.is_new %}
-                        <span class="message-badge">{{ text.message_new }}</span>
-                      {% endif %}
-                      <span class="message-meta">{{ text.message_sent_at.format(sent_at=prompt.sent_at) }}</span>
-                    </a>
-                  </li>
-                {% endfor %}
-              </ul>
+            {% elif messages.items or messages.filtered %}
+              {# Links, not a form: each filter is a plain address, so it can be bookmarked and the
+                 back button returns to it. Clinic messages and payment requests share one list,
+                 newest first (#255). #}
+              {# Search is a plain GET form too (#263): the words ride in `q`, beside the filter, so a
+                 search can be bookmarked and the back button returns to it. The count (or why a
+                 too-short search narrowed nothing) is in a polite live region that is in the page
+                 from the start; static/portal.js empties and refills it after load so the reloaded
+                 page's count is read out. #}
+              <form class="module-toolbar message-search" method="get" action="{{ url_for('portal_messages') }}" role="search">
+                {% if messages.filter != "all" %}
+                  <input type="hidden" name="filter" value="{{ messages.filter }}">
+                {% endif %}
+                <label class="search-field" for="message-search">
+                  <span>{{ text.messages_search }}</span>
+                  <input
+                    id="message-search"
+                    name="q"
+                    type="search"
+                    maxlength="64"
+                    value="{{ messages.search }}"
+                    autocomplete="off"
+                    aria-describedby="message-search-status"
+                  >
+                </label>
+                <button class="secondary-action" type="submit">{{ text.search }}</button>
+                {% if messages.search %}
+                  <a class="secondary-action" href="{{ messages.clear_search_href }}">{{ text.messages_search_clear }}</a>
+                {% endif %}
+                <p id="message-search-status" class="message-search-status" role="status" aria-live="polite" aria-atomic="true">{{ messages.search_status }}</p>
+              </form>
+              <nav class="message-filters" aria-label="{{ text.messages_filters }}">
+                <ul>
+                  {% for choice in messages.filters %}
+                    <li>
+                      <a class="message-filter" href="{{ choice.href }}"{% if choice.selected %} aria-current="page"{% endif %}>{{ choice.label }}</a>
+                    </li>
+                  {% endfor %}
+                </ul>
+              </nav>
+              {% if messages.items %}
+                <ul class="message-list" aria-label="{{ text.messages }}">
+                  {% for item in messages.items %}
+                    {# Not "row": the email-password table's rows own that name (its field-contract test reads it). #}
+                    {% set message = item.payment or item.prompt %}
+                    <li>
+                      <a class="message-row{% if message.is_new %} new{% endif %}{% if item.payment %} payment{% endif %}" href="{{ message.href }}">
+                        <span class="message-kind">{{ text.messages_kind_payment if item.payment else text.messages_kind_prompt }}</span>
+                        {% set needs_action = (item.payment and item.payment.state == "open") or (item.prompt and item.prompt.needs_action) %}
+                        {% if message.is_new or needs_action %}
+                          <span class="message-badges">
+                            {% if message.is_new %}
+                              <span class="message-badge">{{ text.message_new }}</span>
+                            {% endif %}
+                            {% if needs_action %}
+                              <span class="message-badge action">{{ text.messages_filter_action }}</span>
+                            {% endif %}
+                          </span>
+                        {% endif %}
+                        <span class="message-title">{{ message.title }}</span>
+                        {% if item.payment %}
+                          <span class="message-meta"><span class="message-amount">{{ item.payment.amount }}</span> · {{ item.payment.status }}</span>
+                        {% endif %}
+                        <span class="message-meta"><time datetime="{{ message.sent_iso }}">{{ text.message_sent_at.format(sent_at=message.sent_at) }}</time></span>
+                      </a>
+                    </li>
+                  {% endfor %}
+                </ul>
+              {% else %}
+                <p class="empty-state">{{ text.messages_search_empty if messages.searching else text.messages_filtered_empty }}</p>
+              {% endif %}
+              {% if messages.total_pages > 1 %}
+                <nav class="pagination-bar" aria-label="{{ text.messages_pages }}">
+                  {% if messages.previous_href %}
+                    <a class="secondary-action" href="{{ messages.previous_href }}">{{ text.previous }}</a>
+                  {% else %}
+                    <span class="pagination-disabled">{{ text.previous }}</span>
+                  {% endif %}
+                  <span class="page-indicator">
+                    {{ text.messages_page_indicator.format(page=messages.page, total_pages=messages.total_pages) }}
+                  </span>
+                  {% if messages.next_href %}
+                    <a class="secondary-action" href="{{ messages.next_href }}">{{ text.next }}</a>
+                  {% else %}
+                    <span class="pagination-disabled">{{ text.next }}</span>
+                  {% endif %}
+                </nav>
+              {% endif %}
             {% else %}
               <p class="empty-state">{{ text.messages_empty }}</p>
             {% endif %}
