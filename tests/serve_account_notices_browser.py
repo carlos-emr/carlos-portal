@@ -61,6 +61,7 @@ def main() -> None:
         account = session.scalars(select(PatientPortalAccount)).one()
         account.phone_number = FAKE_PHONE if mode == "with-phone" else None
         account.preferred_mfa_method = "email"
+        username = account.username
         session.commit()
     cookie = client.cookies.get(web_support.PORTAL_SESSION_COOKIE_NAME)
     if not cookie:
@@ -71,6 +72,7 @@ def main() -> None:
                 "cookie_name": web_support.PORTAL_SESSION_COOKIE_NAME,
                 "cookie_value": cookie,
                 "password": STRONG_PASSWORD,
+                "username": username,
                 "sections": web_support.ACCOUNT_NOTICE_SECTIONS,
                 "errors": sorted(web_support.ACCOUNT_ERROR_STATUSES),
                 "messages": web_support.ACCOUNT_NOTICE_MESSAGE_KEYS,

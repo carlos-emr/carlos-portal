@@ -22,6 +22,26 @@ complete in tests/test_i18n_catalog.py so the parity test keeps it complete.
 TEXT: dict[str, str] = {
     "account": "Compte",
     "account_change_error": "La modification du compte n’a pas pu être effectuée.",
+    "account_current_password_wrong": "Vérifiez votre mot de passe actuel et réessayez.",
+    "account_password_mismatch": (
+        "Les nouveaux mots de passe ne correspondent pas. Saisissez le même nouveau mot de passe "
+        "dans les deux champs."
+    ),
+    "account_password_too_short": (
+        "Le nouveau mot de passe est trop court. Utilisez au moins {min_length} caractères."
+    ),
+    "account_password_too_long": (
+        "Le nouveau mot de passe est trop long. Utilisez {max_length} caractères ou moins."
+    ),
+    "account_password_too_common": (
+        "Le nouveau mot de passe est trop courant ou trop facile à deviner. Plusieurs mots sans "
+        "rapport entre eux sont un bon choix."
+    ),
+    "account_password_account_information": (
+        "Le nouveau mot de passe contient des informations de votre compte ou de la clinique, "
+        "comme votre nom d’utilisateur ou votre adresse courriel. Choisissez-en un qui n’en "
+        "contient pas."
+    ),
     "account_help": "Aide pour le compte",
     "account_status_contact_notice_failed": (
         "Coordonnées du portail mises à jour, mais le courriel de confirmation n’a pas pu être "
@@ -334,7 +354,7 @@ TEXT: dict[str, str] = {
     "mfa_new_code_sent_email": "Un nouveau code a été envoyé par courriel.",
     "mfa_new_code_sent_sms": "Un nouveau code a été envoyé par SMS.",
     "mfa_resumed_notice": (
-        "Le code de connexion envoyé à {time} UTC est toujours valide. Saisissez-le "
+        "Le code de connexion envoyé à {time} est toujours valide. Saisissez-le "
         "ci-dessous. Aucun nouveau code n'a été envoyé."
     ),
     "mfa_rate_limited_one": "Un code a été envoyé récemment. Réessayez dans {seconds} seconde.",

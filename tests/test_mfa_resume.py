@@ -21,7 +21,7 @@ password with the pending challenge named by a short-lived cookie resumes that c
 """
 
 import re
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from alembic import command
@@ -35,7 +35,12 @@ from sqlalchemy.orm import Session
 
 from carlos_patient_portal import auth, web_support
 from carlos_patient_portal.config import Settings
-from carlos_patient_portal.i18n import LOCALE_COOKIE_NAME, SUPPORTED_LOCALES, portal_text
+from carlos_patient_portal.i18n import (
+    LOCALE_COOKIE_NAME,
+    SUPPORTED_LOCALES,
+    format_clinic_time,
+    portal_text,
+)
 from carlos_patient_portal.models import (
     AUDIT_EVENT_MFA_CHALLENGE,
     AUDIT_OUTCOME_RESUMED,
@@ -164,7 +169,7 @@ def test_signing_in_again_inside_the_cooldown_resumes_the_page_and_the_old_code_
     assert 'name="mfa_challenge_token"' in again.text
     assert MFA_CHALLENGE_TOKEN_PATTERN.search(again.text).group(1) == token  # type: ignore[union-attr]
     challenge, _account = challenge_and_account(app)
-    sent_at = challenge.created_at.strftime("%H:%M")
+    sent_at = format_clinic_time(challenge.created_at, app.state.settings.clinic_timezone)
     assert str(escape(portal_text("en")["mfa_resumed_notice"].format(time=sent_at))) in again.text
     assert len(sender.messages) == 1
 
@@ -529,12 +534,50 @@ def test_the_resume_notice_is_shown_in_every_language(locale: str) -> None:
 
     assert again.status_code == 200
     challenge, _account = challenge_and_account(app)
-    notice = portal_text(locale)["mfa_resumed_notice"].format(
-        time=challenge.created_at.strftime("%H:%M")
-    )
+    sent_at = format_clinic_time(challenge.created_at, app.state.settings.clinic_timezone)
+    notice = portal_text(locale)["mfa_resumed_notice"].format(time=sent_at)
     assert str(escape(notice)) in again.text
     # Every language has its own text, not the English fallback (except English itself).
     if locale != "en":
-        assert notice != portal_text("en")["mfa_resumed_notice"].format(
-            time=challenge.created_at.strftime("%H:%M")
-        )
+        assert notice != portal_text("en")["mfa_resumed_notice"].format(time=sent_at)
+    # The time is the clinic's, so no language still calls it UTC (#230).
+    assert "UTC" not in portal_text(locale)["mfa_resumed_notice"]
+
+
+@pytest.mark.parametrize(
+    ("zone", "sent_at", "shown"),
+    [
+        # A clinic in Vancouver in summer: Pacific Daylight Time, seven hours behind UTC.
+        ("America/Vancouver", datetime(2026, 7, 15, 18, 5, tzinfo=UTC), "11:05 PDT"),
+        # Toronto on the night the clocks go back (1 November 2026, 02:00 EDT -> 01:00 EST):
+        # 01:30 happens twice, and the zone tells the two apart.
+        ("America/Toronto", datetime(2026, 11, 1, 5, 30, tzinfo=UTC), "01:30 EDT"),
+        ("America/Toronto", datetime(2026, 11, 1, 6, 30, tzinfo=UTC), "01:30 EST"),
+    ],
+)
+def test_the_resume_notice_gives_the_send_time_in_the_clinics_zone(
+    zone: str, sent_at: datetime, shown: str
+) -> None:
+    app = migrated_development_app(clinic_timezone=zone)
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    first_sign_in(client)
+    # The notice says when the challenge was created; the challenge stays current (its expiry and
+    # cookie are on the real clock), only its send time is moved to the instant under test.
+    with app.state.session_factory() as session:
+        challenge = session.scalar(select(PatientPortalMfaChallenge))
+        assert challenge is not None
+        challenge.created_at = sent_at
+        session.commit()
+
+    again = form_sign_in(client)
+
+    assert again.status_code == 200
+    expected = portal_text("en")["mfa_resumed_notice"].format(time=shown)
+    assert str(escape(expected)) in again.text
+    assert sent_at.strftime("%H:%M UTC") not in again.text
+
+
+def test_format_clinic_time_reads_a_naive_value_as_utc() -> None:
+    assert format_clinic_time(datetime(2026, 1, 10, 15, 0), "America/Toronto") == "10:00 EST"
+    assert format_clinic_time(datetime(2026, 1, 10, 15, 0, tzinfo=UTC), "UTC") == "15:00 UTC"

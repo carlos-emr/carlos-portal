@@ -34,6 +34,14 @@ Chinese conventions, shared with myCarlos so a patient meets the same words in b
 TEXT: dict[str, str] = {
     "account": "帳戶",
     "account_change_error": "無法完成帳戶變更。",
+    "account_current_password_wrong": "請檢查您目前的密碼，然後再試一次。",
+    "account_password_mismatch": "兩次輸入的新密碼不一致。請在兩個欄位中輸入相同的新密碼。",
+    "account_password_too_short": "新密碼太短。請至少使用 {min_length} 個字元。",
+    "account_password_too_long": "新密碼太長。請使用不超過 {max_length} 個字元。",
+    "account_password_too_common": "新密碼太常見或容易被猜到。使用幾個互不相關的詞是不錯的選擇。",
+    "account_password_account_information": (
+        "新密碼包含您的帳戶或診所資訊，例如使用者名稱或電子郵件地址。請選擇不含這些資訊的密碼。"
+    ),
     "account_help": "帳戶說明",
     "account_status_contact_notice_failed": (
         "入口網站聯絡資料已更新，但無法傳送確認電子郵件。如果您並未預期這項變更，請聯絡診所。"
@@ -264,7 +272,7 @@ TEXT: dict[str, str] = {
     "mfa_help_message": "如果您無法接收或使用驗證碼，請聯絡 {clinic_name}。",
     "mfa_new_code_sent_email": "新的驗證碼已以電子郵件傳送。",
     "mfa_new_code_sent_sms": "新的驗證碼已以簡訊傳送。",
-    "mfa_resumed_notice": "{time} UTC 傳送的登入驗證碼仍然有效。請在下方輸入。未傳送新的驗證碼。",
+    "mfa_resumed_notice": "{time} 傳送的登入驗證碼仍然有效。請在下方輸入。未傳送新的驗證碼。",
     "mfa_rate_limited_other": "最近已傳送過驗證碼。請在 {seconds} 秒後再試。",
     "mfa_resend": "重新傳送驗證碼",
     "mfa_sign_in_again": "請重新登入以申請新的驗證碼。",

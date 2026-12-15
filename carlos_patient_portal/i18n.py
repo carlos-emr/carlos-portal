@@ -342,6 +342,17 @@ def format_portal_datetime(
     )
 
 
+def format_clinic_time(value: datetime, timezone_name: str = "UTC") -> str:
+    """A time of day in the clinic's time zone, with that zone's abbreviation: "14:05 EST".
+
+    The abbreviation is the one in force at that moment, so the hour repeated when the clocks go
+    back reads as two different times ("01:30 EDT", then "01:30 EST").
+    """
+    utc_value = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    local_value = utc_value.astimezone(ZoneInfo(timezone_name))
+    return f"{local_value:%H:%M} {local_value.tzname() or timezone_name}"
+
+
 # The plural forms each language writes for a whole number (Unicode CLDR plural rules). English
 # and Spanish use the singular for 1 only; French and Brazilian Portuguese also for 0 ("0 minute");
 # Polish has three forms ("1 minuta, 2 minuty, 5 minut"); Chinese has one.

@@ -21,6 +21,9 @@
  *     role="status" (a confirmation), on screen and holding the keyboard focus;
  *   - "No account changes" follows the section named in the address;
  *   - a real submission of the two-step verification form lands on its own section's message;
+ *   - a refused password change says what to fix (#262): the confirmation does not match, the
+ *     new password is too short, too common or holds the username, or the current password is
+ *     wrong, each in the password section and not the general text;
  *   - the method is a radio group of two cards and no dropdown: side by side at 1280 px, one
  *     above the other at 390 px, each at least 44 px tall, chosen with the arrow keys;
  *   - without a phone number the text message card is disabled and names its reason;
@@ -44,7 +47,12 @@ const catalogueScript = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(root)})
 from carlos_patient_portal.i18n import portal_text
-print(json.dumps(dict(portal_text("en"))))
+from carlos_patient_portal.routes.portal import PASSWORD_RULE_MESSAGE_VALUES
+text = dict(portal_text("en"))
+# The password-length texts as the page shows them, with the rule's own lengths filled in.
+for key in ("account_password_too_short", "account_password_too_long"):
+    text[key] = text[key].format(**PASSWORD_RULE_MESSAGE_VALUES)
+print(json.dumps(text))
 `;
 
 function assert(condition, message) {
@@ -319,6 +327,44 @@ async function main() {
         await context.close();
       }
     }
+    // A refused password change says what to fix (#262), in the password section, at both widths.
+    // None of these changes the password: each is refused before it is saved.
+    for (const [width, height] of VIEWPORTS) {
+      const valid = 'violet harbour lantern 47';
+      const cases = [
+        ['mismatch', withPhone.fixture.password, valid, 'violet harbour lantern 48', 'account_password_mismatch'],
+        ['too-short', withPhone.fixture.password, 'short', 'short', 'account_password_too_short'],
+        ['too-common', withPhone.fixture.password, 'password1234', 'password1234', 'account_password_too_common'],
+        ['account-information', withPhone.fixture.password, `${withPhone.fixture.username} violet harbour`,
+          `${withPhone.fixture.username} violet harbour`, 'account_password_account_information'],
+        ['wrong-current-password', 'not-the-password', valid, valid, 'account_current_password_wrong'],
+      ];
+      for (const [name, current, next, confirmation, key] of cases) {
+        const { context, page } = await signedInPage(browser, withPhone, width, height);
+        const surface = `Password change refused, ${name}, ${width}px`;
+        await page.goto(`${withPhone.origin}/portal/account`, { waitUntil: 'load' });
+        await page.locator('#change-current-password').fill(current);
+        await page.locator('#change-new-password').fill(next);
+        await page.locator('#change-new-password-confirmation').fill(confirmation);
+        await Promise.all([
+          page.waitForURL(/\/portal\/account\/password$/),
+          page.locator('#password form button[type="submit"]').click(),
+        ]);
+        const state = await settledNoticeState(page);
+        assert(state.count === 1 && state.section === 'password' && state.role === 'alert' && state.focused,
+          `${surface}: the error is ${JSON.stringify([state.count, state.section, state.role, state.focused])}`);
+        assert(flat(state.text) === flat(text[key]), `${surface}: the error reads ${JSON.stringify(flat(state.text))}`);
+        assert(flat(state.text) !== flat(text.account_change_error), `${surface}: still the general text`);
+        assert(state.announcedAbove === 0, `${surface}: an error is also shown above the sections`);
+        assert(state.top >= 0 && state.bottom <= state.viewportHeight + 1, `${surface}: the error is off screen`);
+        assert(state.documentWidth <= state.viewportWidth + 1,
+          `${surface}: sideways scroll (${state.documentWidth}px > ${state.viewportWidth}px)`);
+        await page.screenshot({ path: path.join(screenshotDir, `account-password-refused-${name}-${width}.png`) });
+        if (name === 'too-common') await assertNoSeriousAxeIssues(page, surface);
+        checked += 1;
+        await context.close();
+      }
+    }
     // A refused form: the wrong current password is answered in place, and the error is in the
     // form's own section, not at the top of the page.
     {
@@ -333,7 +379,8 @@ async function main() {
       const state = await settledNoticeState(page);
       assert(state.count === 1 && state.section === 'mfa' && state.role === 'alert' && state.focused,
         `${surface}: the error is ${JSON.stringify([state.count, state.section, state.role, state.focused])}`);
-      assert(flat(state.text) === flat(text.account_change_error), `${surface}: the error reads ${JSON.stringify(flat(state.text))}`);
+      // A wrong current password that has not locked the account is named as such (#262).
+      assert(flat(state.text) === flat(text.account_current_password_wrong), `${surface}: the error reads ${JSON.stringify(flat(state.text))}`);
       assert(state.announcedAbove === 0, `${surface}: an error is also shown above the sections`);
       assert(state.top >= 0 && state.bottom <= state.viewportHeight + 1, `${surface}: the error is off screen`);
       await page.screenshot({ path: path.join(screenshotDir, 'account-mfa-refused-390.png') });

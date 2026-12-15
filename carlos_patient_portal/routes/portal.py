@@ -76,6 +76,15 @@ from carlos_patient_portal.booking_prompts import (
     find_visible_prompt,
     open_booking_prompt,
 )
+from carlos_patient_portal.credentials import (
+    MAX_PASSWORD_LENGTH,
+    MIN_PASSWORD_LENGTH,
+    PASSWORD_RULE_ACCOUNT_INFORMATION,
+    PASSWORD_RULE_TOO_COMMON,
+    PASSWORD_RULE_TOO_LONG,
+    PASSWORD_RULE_TOO_SHORT,
+    PasswordPolicyError,
+)
 from carlos_patient_portal.delivery_outbox import (
     enqueue_contact_change_delivery,
     process_one_delivery,
@@ -165,6 +174,19 @@ from carlos_patient_portal.web_support import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The Account page's text for each password rule a new password can fail (#262).
+PASSWORD_RULE_MESSAGE_KEYS = {
+    PASSWORD_RULE_TOO_SHORT: "account_password_too_short",
+    PASSWORD_RULE_TOO_LONG: "account_password_too_long",
+    PASSWORD_RULE_TOO_COMMON: "account_password_too_common",
+    PASSWORD_RULE_ACCOUNT_INFORMATION: "account_password_account_information",
+}
+# The lengths those texts name, from the rule itself, so the page cannot state an old limit.
+PASSWORD_RULE_MESSAGE_VALUES: dict[str, object] = {
+    "min_length": MIN_PASSWORD_LENGTH,
+    "max_length": MAX_PASSWORD_LENGTH,
+}
 
 
 def parse_offered_slot_id(value: str) -> int | None:
@@ -341,12 +363,35 @@ def register_portal_routes(
         session: Session,
         *,
         status_code: int,
+        message_key: str = "account_change_error",
+        message_values: dict[str, object] | None = None,
     ) -> Response:
         return await run_in_threadpool(
             render_account_change_error,
             request,
             session,
             status_code=status_code,
+            message_key=message_key,
+            message_values=message_values,
+        )
+
+    async def render_async_step_up_error(
+        request: Request,
+        session: Session,
+        error: AccountSettingsStepUpError,
+    ) -> Response:
+        # Only a wrong current password that did not lock the account is named (#262). A revoked
+        # session or a locked, disabled or must-reset account keeps the general text, and wrong
+        # attempts still count toward the lockout.
+        return await render_async_account_change_error(
+            request,
+            session,
+            status_code=status.HTTP_403_FORBIDDEN,
+            message_key=(
+                "account_current_password_wrong"
+                if error.current_password_wrong
+                else "account_change_error"
+            ),
         )
 
     @app.get(PORTAL_ROOT_PATH)
@@ -402,6 +447,7 @@ def register_portal_routes(
                 request,
                 session,
                 status_code=status.HTTP_400_BAD_REQUEST,
+                message_key="account_password_mismatch",
             )
         try:
             replacement_session_token = await run_in_threadpool(
@@ -415,11 +461,16 @@ def register_portal_routes(
                 policy=runtime.auth_policy,
                 session_token_secret=runtime.token_keys.session,
             )
-        except AccountSettingsStepUpError:
+        except AccountSettingsStepUpError as error:
+            return await render_async_step_up_error(request, session, error)
+        except PasswordPolicyError as error:
+            # The rule that failed, one of those the page lists (#262).
             return await render_async_account_change_error(
                 request,
                 session,
-                status_code=status.HTTP_403_FORBIDDEN,
+                status_code=status.HTTP_400_BAD_REQUEST,
+                message_key=PASSWORD_RULE_MESSAGE_KEYS.get(error.rule, "account_change_error"),
+                message_values=PASSWORD_RULE_MESSAGE_VALUES,
             )
         except (AccountSettingsValidationError, ValueError):
             return await render_async_account_change_error(
@@ -467,12 +518,8 @@ def register_portal_routes(
                 email_change_token_ttl=timedelta(seconds=settings.email_change_token_ttl_seconds),
                 phone_change_code_ttl=timedelta(seconds=settings.phone_change_code_ttl_seconds),
             )
-        except AccountSettingsStepUpError:
-            return await render_async_account_change_error(
-                request,
-                session,
-                status_code=status.HTTP_403_FORBIDDEN,
-            )
+        except AccountSettingsStepUpError as error:
+            return await render_async_step_up_error(request, session, error)
         except (AccountSettingsValidationError, ValueError):
             return await render_async_account_change_error(
                 request,
@@ -790,12 +837,8 @@ def register_portal_routes(
                 max_failed_password_attempts=runtime.settings.auth_max_failed_password_attempts,
                 allow_email_mfa=settings.is_development,
             )
-        except AccountSettingsStepUpError:
-            return await render_async_account_change_error(
-                request,
-                session,
-                status_code=status.HTTP_403_FORBIDDEN,
-            )
+        except AccountSettingsStepUpError as error:
+            return await render_async_step_up_error(request, session, error)
         except (AccountSettingsValidationError, ValueError):
             return await render_async_account_change_error(
                 request,
