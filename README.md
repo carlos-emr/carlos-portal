@@ -100,6 +100,10 @@ Open <http://127.0.0.1:8090/> and sign in with:
   a private file, `patient-portal-development-mail.jsonl` in the system temp directory (set
   `PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH` to move it): read the newest `"kind":"mfa_code"` line.
   With `PATIENT_PORTAL_SMTP_HOST` set, read the message at your test inbox instead.
+  Each outbox email also gets a footer audit record in
+  `patient-portal-development-footer-audit-<clinic id>` in the system temp directory: one folder
+  per `PATIENT_PORTAL_CLINIC_ID`, so a second development portal with another clinic id keeps its
+  own. Remove a folder when its demo data is no longer needed.
 
 The seeded account has twelve sample email-password records. Stop the server with `Ctrl+C`. The
 database is stored under the temporary directory printed by `echo "$PORTAL_DEMO_DIRECTORY"`; remove

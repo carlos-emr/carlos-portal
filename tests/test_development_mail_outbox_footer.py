@@ -295,7 +295,9 @@ def temp_directory(tmp_path, monkeypatch):
     return moved
 
 
-DEFAULT_AUDIT = "patient-portal-development-footer-audit"
+# One folder per clinic id (#257); the settings here keep the default clinic id.
+DEFAULT_AUDIT_PREFIX = "patient-portal-development-footer-audit-"
+DEFAULT_AUDIT = DEFAULT_AUDIT_PREFIX + "default"
 
 
 def unconfigured_outbox(tmp_path: Path):
@@ -369,3 +371,47 @@ def test_only_the_development_outbox_has_a_default_audit_folder(tmp_path, temp_d
     # without it): it resolves to what it configured, never to the development default.
     assert production_settings().resolved_email_footer_audit_directory == "/FAKE/footer-audit"
     assert not (temp_directory / DEFAULT_AUDIT).exists()
+
+
+def test_the_default_folder_is_one_per_clinic_id(tmp_path, temp_directory):
+    # #257: the audit store claims a folder for the first clinic that writes to it. One shared
+    # default would then refuse every email of a development portal run under another clinic id.
+    first = development_settings(development_mail_outbox=True, clinic_id="FAKE-clinic-a")
+    second = development_settings(development_mail_outbox=True, clinic_id="FAKE-clinic-b")
+
+    assert first.resolved_email_footer_audit_directory == str(
+        (temp_directory / (DEFAULT_AUDIT_PREFIX + "FAKE-clinic-a")).resolve()
+    )
+    assert second.resolved_email_footer_audit_directory == str(
+        (temp_directory / (DEFAULT_AUDIT_PREFIX + "FAKE-clinic-b")).resolve()
+    )
+    assert (
+        first.resolved_email_footer_audit_directory != second.resolved_email_footer_audit_directory
+    )
+    # The same clinic id gets the same folder again, so its audit continues across restarts.
+    assert (
+        development_settings(
+            development_mail_outbox=True, clinic_id="FAKE-clinic-a"
+        ).resolved_email_footer_audit_directory
+        == first.resolved_email_footer_audit_directory
+    )
+
+
+def test_a_second_development_clinic_still_gets_its_sign_in_code(tmp_path, temp_directory):
+    # The failure in #257, end to end: one development portal has sent mail, then another runs
+    # under a different clinic id with the same temp directory. Its sign-in code must arrive.
+    for clinic_id in ("FAKE-clinic-a", "FAKE-clinic-b"):
+        settings = development_settings(
+            development_mail_outbox=True,
+            development_mail_outbox_path=tmp_path / f"outbox-{clinic_id}.jsonl",
+            clinic_id=clinic_id,
+        )
+        sender = build_portal_email_sender(settings)
+
+        sender.send_code(recipient=RECIPIENT, code="FAKE-code", expires_in_seconds=600)
+
+        (record,) = lines(settings.resolved_development_mail_outbox_path)
+        assert (record["kind"], record["code"]) == ("mfa_code", "FAKE-code")
+        folder = temp_directory / (DEFAULT_AUDIT_PREFIX + clinic_id)
+        (attempt,) = attempts(FooterAuditStore(str(folder.resolve()), clinic_id))
+        assert (attempt["kind"], attempt["status"]) == ("mfa", "accepted")
