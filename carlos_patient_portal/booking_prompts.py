@@ -24,7 +24,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -73,14 +73,15 @@ from carlos_patient_portal.models import (
     MAX_BOOKING_PROMPT_OPERATION_ID_LENGTH,
     PatientPortalAccount,
     PatientPortalBookingChoice,
+    PatientPortalBookingOfferedSlot,
     PatientPortalBookingPrompt,
     utc_now,
 )
 
-# The staff list and the patient's messages are capped rather than paginated: a patient with more
-# than this many live prompts is a misuse CARLOS should stop, not a page to scroll.
+# The staff list is capped rather than paginated: a patient with more than this many live prompts is
+# a misuse CARLOS should stop, not a page to scroll. The patient's Messages list is paged
+# (message_list.py), with the payment requests in the same list.
 MAX_STAFF_PROMPT_LIST = 100
-MAX_PATIENT_PROMPT_LIST = 50
 
 
 class BookingPromptNotFoundError(Exception):
@@ -514,21 +515,30 @@ def _active_for_account(account_id: int, now: datetime) -> tuple[ColumnElement[b
     )
 
 
-def list_active_prompts_for_account(
-    session: Session,
-    account_id: int,
-) -> list[PatientPortalBookingPrompt]:
-    """The patient's live prompts, newest first; withdrawn, expired, and past ones drop out."""
-    return list(
-        session.scalars(
-            select(PatientPortalBookingPrompt)
-            .where(*_active_for_account(account_id, utc_now()))
-            .order_by(
-                PatientPortalBookingPrompt.created_at.desc(),
-                PatientPortalBookingPrompt.id.desc(),
-            )
-            .limit(MAX_PATIENT_PROMPT_LIST)
+def awaits_answer_condition(now: datetime, *, self_booking_on: bool) -> ColumnElement[bool]:
+    """A prompt the patient can still answer in the portal: one that opens with times to pick.
+
+    Sent or read, not yet expired, with an offered time that has not started
+    (`booking_offers.current_offered_slots`), while the clinic's self-booking is on: the same
+    prompts `presenters.assemble_booking_offer` opens in its "choose" state. Messages' "Needs
+    action" filter and each listed row's badge both use this, so they always agree with the opened
+    prompt. Not included: a prompt that only says to contact the clinic (it offered no times, or
+    self-booking is off), one whose times are all taken or started, and a read prompt kept past its
+    expiry to say a pick fell through (`closed_after_expiry_notice`): each opens with nothing to do.
+    """
+    if not self_booking_on:
+        return false()
+    return and_(
+        PatientPortalBookingPrompt.status.in_(
+            (BOOKING_PROMPT_STATUS_SENT, BOOKING_PROMPT_STATUS_READ)
+        ),
+        PatientPortalBookingPrompt.expires_at > now,
+        select(PatientPortalBookingOfferedSlot.id)
+        .where(
+            PatientPortalBookingOfferedSlot.prompt_id == PatientPortalBookingPrompt.id,
+            PatientPortalBookingOfferedSlot.starts_at > now,
         )
+        .exists(),
     )
 
 

@@ -91,6 +91,7 @@ from carlos_patient_portal.delivery_outbox import (
 )
 from carlos_patient_portal.email_delivery import PortalEmailDeliveryError
 from carlos_patient_portal.i18n import portal_text
+from carlos_patient_portal.message_search import SEARCH_MAX_LENGTH
 from carlos_patient_portal.models import (
     AUDIT_ACTOR_TYPE_PATIENT,
     AUDIT_EVENT_ACCOUNT_CONTACT_UPDATE,
@@ -1016,8 +1017,20 @@ def register_portal_routes(
     def portal_messages(
         request: Request,
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
+        # A filter this list does not offer shows them all; a page past the end, the last page.
+        filter: Annotated[str | None, Query(max_length=16)] = None,
+        page: Annotated[int, Query(ge=1, le=MAX_DATABASE_ID)] = 1,
+        # The words to search the messages for (message_search): limited here and in the box.
+        q: Annotated[str | None, Query(max_length=SEARCH_MAX_LENGTH)] = None,
     ) -> Response:
-        return render_portal_page(request, session, active_module="messages")
+        return render_portal_page(
+            request,
+            session,
+            active_module="messages",
+            message_filter=filter,
+            message_page=page,
+            message_search=q,
+        )
 
     @app.get("/portal/messages/{prompt_id}")
     def portal_message(

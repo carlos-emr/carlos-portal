@@ -163,7 +163,8 @@
     .module-tile,
     .module-link,
     .text-tab,
-    .message-row
+    .message-row,
+    .message-filter
   ) {
   color: var(--focus-ring);
   text-decoration: underline;
@@ -1298,8 +1299,84 @@ a.module-tile:focus-visible {
   font-weight: bold;
 }
 
-.message-row .message-meta {
+.message-row .message-meta,
+.message-row .message-title {
   grid-column: 1 / -1;
+}
+
+.message-kind {
+  align-self: center;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: bold;
+}
+
+.message-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* "Needs action" is outlined, so it never reads as a second "New". */
+.message-badge.action {
+  color: var(--text);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-control);
+}
+
+/* An amount stays on one line: "99 999,01 CAD" never wraps mid-number. */
+.message-amount {
+  white-space: nowrap;
+}
+
+/* The filters are buttons in a row, not a dropdown; the chosen one is filled. On a phone the row
+   wraps rather than scrolling sideways. */
+.message-filters ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 920px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+/* The Messages search is the shared toolbar. Its status line (the result count, or why a short
+   search narrowed nothing) is a polite live region, in the page empty when there is nothing to say. */
+.message-search-status {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.8125rem;
+}
+
+.message-search-status:empty {
+  display: none;
+}
+
+.message-filter {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 5px 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 16px;
+  font-size: 0.8125rem;
+  font-weight: bold;
+  text-decoration: none;
+}
+
+.message-filter:hover {
+  border-color: var(--carlos-blue);
+}
+
+.message-filter[aria-current="page"] {
+  color: var(--on-accent);
+  background: var(--carlos-blue);
+  border-color: var(--carlos-blue);
 }
 
 .message-meta {
