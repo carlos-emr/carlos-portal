@@ -70,7 +70,12 @@ from carlos_patient_portal.delivery_outbox import (
     process_one_delivery,
 )
 from carlos_patient_portal.email_delivery import PortalEmailDeliveryError
-from carlos_patient_portal.i18n import normalize_locale, plural_text, portal_text
+from carlos_patient_portal.i18n import (
+    format_clinic_time,
+    normalize_locale,
+    plural_text,
+    portal_text,
+)
 from carlos_patient_portal.models import (
     AUDIT_OUTCOME_FAILURE,
     AUDIT_OUTCOME_SUCCESS,
@@ -409,8 +414,10 @@ def register_login_routes(
             return deps.render_mfa_page(
                 request,
                 result.mfa_challenge,
+                # In the clinic's time, with its zone as it stood then (#230): the patient reads
+                # the clinic's clock, not UTC.
                 notice_message=localized_auth_text(request)["mfa_resumed_notice"].format(
-                    time=resumed_sent_at.strftime("%H:%M")
+                    time=format_clinic_time(resumed_sent_at, deps.settings.clinic_timezone)
                 ),
             )
         if result.mfa_challenge is not None:
