@@ -96,6 +96,7 @@ TEXT_KEYS = (
     "account",
     "account_status_password_updated",
     "account_change_error",
+    "account_current_password_wrong",
     "account_status_mfa_updated",
     "back_to_sign_in",
     "booking_choice_error",

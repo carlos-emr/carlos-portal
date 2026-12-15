@@ -862,6 +862,13 @@ h2 {
   grid-template-columns: 220px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  /* The sidebar column's shading and right edge, the full height of the page (see .module-nav). */
+  background-image: linear-gradient(
+    to right,
+    var(--surface-subtle) 0 219px,
+    var(--border-soft) 219px 220px,
+    transparent 220px
+  );
 }
 
 .module-nav {
@@ -871,6 +878,16 @@ h2 {
   padding: 12px 8px;
   background: var(--surface-subtle);
   border-right: 1px solid var(--border-soft);
+  /* On a long page the sidebar stays on screen, so the patient never has to scroll back up to
+     reach another section (issue 254). It is only as tall as its links (a full-height box would slide
+     up off the top at the end of the page), so .dashboard-layout draws the column's shading and
+     edge; it scrolls itself if its links ever outgrow the window. */
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow-y: auto;
 }
 
 .module-link {
@@ -1043,10 +1060,18 @@ a.module-tile:focus-visible {
   background: var(--surface);
 }
 
+/* A select is as wide as its longest option unless told otherwise: with long provider names it
+   pushed the whole Document passwords page sideways on a phone (issue 254). */
+.filter-field select {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .filter-field {
   display: grid;
   gap: 4px;
   min-width: 150px;
+  max-width: 100%;
   color: var(--text);
   font-size: 0.8125rem;
   font-weight: bold;
@@ -1160,6 +1185,29 @@ a.module-tile:focus-visible {
   max-width: 920px;
   overflow-x: auto;
   border: 1px solid var(--line);
+}
+
+/* On a wide screen a long list of document passwords scrolls inside its own region, so the search
+   above it and the page links below it stay on screen (issue 254). The region takes keyboard focus
+   (tabindex in the template), so it scrolls with the arrow keys too. On a phone the list stays
+   part of the page: a box that scrolls inside a page that scrolls is hard to use by touch. */
+@media (min-width: 641px) {
+  .table-shell {
+    max-height: max(18rem, calc(100vh - 24rem));
+    max-height: max(18rem, calc(100dvh - 24rem));
+    overflow-y: auto;
+  }
+
+  .table-shell th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+}
+
+.table-shell:focus-visible {
+  outline: 3px solid var(--carlos-blue);
+  outline-offset: 2px;
 }
 
 .table-shell table {
@@ -1477,15 +1525,27 @@ a.module-tile:focus-visible {
   .dashboard-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
+    /* No sidebar column to shade on a phone. */
+    background-image: none;
   }
 
-  /* No tab row on a phone: see "Phone navigation" above. */
+  /* No tab row on a phone, sticky or not: see "Phone navigation" above. */
   .module-nav {
     display: none;
   }
 
+  /* The way back stays on screen while a long section scrolls under it, as the sidebar does on a
+     wider screen (issue 254). */
   .dashboard-return {
     display: inline-flex;
+    position: sticky;
+    top: 0.5rem;
+    z-index: 5;
+  }
+
+  /* So the link never covers what a link, the skip link or the keyboard moves to. */
+  html {
+    scroll-padding-top: 4rem;
   }
 
   .module-tile-phone-only {
@@ -1566,6 +1626,10 @@ a.module-tile:focus-visible {
     gap: 8px;
     padding: 5px 0;
     border-bottom: 0;
+    /* A name with no break point (a long hyphenated surname, a pasted reference) wraps inside
+       its card instead of running out of it (issue 254). break-word, not anywhere: it leaves a
+       button's own width alone. */
+    overflow-wrap: break-word;
   }
 
   .email-password-table td::before {
@@ -1595,10 +1659,17 @@ a.module-tile:focus-visible {
 
 /* At narrow widths relative to the reader's default text, let whole labels reflow. */
 @media (max-width: 18em) {
+  /* Wrapped onto several lines, the tabs could fill much of a small window if they stayed at the
+     top, so here they scroll away with the page as before. */
   .module-nav {
+    position: static;
     align-items: stretch;
     flex-wrap: wrap;
     overflow-x: visible;
+  }
+
+  html {
+    scroll-padding-top: 0;
   }
 
   .module-link {

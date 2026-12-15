@@ -115,6 +115,9 @@ function focusedElement() {
     focusVisible: element.matches(':focus-visible'),
     outline: `${style.outlineStyle} ${style.outlineWidth}`,
     outlineShown: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2,
+    // The dashboard's cards mark focus as they always have: a blue border and a 1px inset shadow
+    // inside it (styles.css, a.module-tile:focus-visible), not an outline.
+    shadowShown: style.boxShadow !== 'none',
   };
 }
 
@@ -241,7 +244,9 @@ async function checkDashboard(page, size, failures, label) {
     const focused = await page.evaluate(focusedElement);
     if (focused.name.startsWith('card ')) {
       reached.push(focused.name.slice(5));
-      if (!focused.focusVisible || !focused.outlineShown) fail(`card ${focused.name} has no visible focus ring`);
+      if (!focused.focusVisible || !(focused.outlineShown || focused.shadowShown)) {
+        fail(`card ${focused.name} has no visible focus ring`);
+      }
     }
   }
   const shownOrder = [...shownCards].sort((a, b) => a.top - b.top).map((card) => card.path);

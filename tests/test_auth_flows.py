@@ -1037,7 +1037,8 @@ def test_account_password_change_requires_step_up_and_revokes_other_sessions() -
     still_signed_in_response = client.get("/portal")
 
     assert failed_response.status_code == 403
-    assert "Account change could not be completed." in failed_response.text
+    # A wrong current password that did not lock the account is named (#262).
+    assert "Check your current password and try again." in failed_response.text
     assert "Wrong1!password" not in failed_response.text
     assert changed_response.status_code == 303
     assert (

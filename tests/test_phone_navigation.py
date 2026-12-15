@@ -194,6 +194,9 @@ def test_a_phone_hides_the_tabs_and_shows_the_way_back_and_the_extra_card() -> N
     phone = _block(css, "@media (max-width: 640px) {")
     assert "display: none;" in _rule(phone, ".module-nav")
     assert "display: inline-flex;" in _rule(phone, ".dashboard-return")
+    # Issue 254: with no tabs, the way back must stay on screen on a long section.
+    assert "position: sticky;" in _rule(phone, ".dashboard-return")
+    assert "scroll-padding-top: 4rem;" in _rule(phone, "html")
     assert "display: grid;" in _rule(phone, ".module-tile-phone-only")
     # With the tab row gone, the workspace is the layout's only row.
     assert "grid-template-rows: minmax(0, 1fr);" in _rule(phone, ".dashboard-layout")

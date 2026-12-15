@@ -21,6 +21,7 @@ error is a `role="alert"` styled as an error, and a success stays a `role="statu
 
 import pytest
 from fastapi.testclient import TestClient
+from markupsafe import escape
 
 from carlos_patient_portal.i18n import LOCALE_COOKIE_NAME, SUPPORTED_LOCALES, portal_text
 from carlos_patient_portal.web_support import (
@@ -264,6 +265,7 @@ REFUSED_FORMS = {
             "new_password_confirmation": "A-new-strong-password-91!",
         },
         403,
+        "account_current_password_wrong",
     ),
     "password-mismatch": (
         "/portal/account/password",
@@ -273,23 +275,26 @@ REFUSED_FORMS = {
             "new_password_confirmation": "another-one",
         },
         400,
+        "account_password_mismatch",
     ),
     "contact": (
         "/portal/account/contact",
         {"current_password": "not-the-password", "email": "example.patient@example.com"},
         403,
+        "account_current_password_wrong",
     ),
     "mfa": (
         "/portal/account/mfa",
         {"current_password": "not-the-password", "preferred_mfa_method": "email"},
         403,
+        "account_current_password_wrong",
     ),
 }
 
 
 @pytest.mark.parametrize("form", sorted(REFUSED_FORMS))
 def test_a_refused_form_shows_its_error_in_its_own_section(form: str) -> None:
-    path, fields, expected_status = REFUSED_FORMS[form]
+    path, fields, expected_status, message_key = REFUSED_FORMS[form]
     app = migrated_development_app(
         email_sender=RecordingPortalEmailSender(),
         sms_sender=RecordingPortalSmsSender(),
@@ -304,7 +309,8 @@ def test_a_refused_form_shows_its_error_in_its_own_section(form: str) -> None:
 
     assert response.status_code == expected_status
     section = form.split("-")[0]
-    message = portal_text("en")["account_change_error"]
+    # Each refusal says what to fix (#262); the text is HTML-escaped on the page.
+    message = str(escape(portal_text("en")[message_key]))
     tag = assert_only_in(response.text, section, message)
     assert 'role="alert"' in tag
     assert "form-error" in tag and "form-notice" not in tag

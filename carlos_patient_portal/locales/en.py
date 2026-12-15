@@ -25,6 +25,25 @@ SIGN_IN_LABEL = "Sign in"
 TEXT: dict[str, str] = {
     "account": "Account",
     "account_change_error": "Account change could not be completed.",
+    "account_current_password_wrong": "Check your current password and try again.",
+    "account_password_mismatch": (
+        "The new passwords don't match. Type the same new password in both boxes."
+    ),
+    # The lengths are filled in from the password rule itself (credentials.py).
+    "account_password_too_short": (
+        "The new password is too short. Use at least {min_length} characters."
+    ),
+    "account_password_too_long": (
+        "The new password is too long. Use {max_length} characters or fewer."
+    ),
+    "account_password_too_common": (
+        "The new password is too common or easy to guess. Several unrelated words are a good "
+        "choice."
+    ),
+    "account_password_account_information": (
+        "The new password contains your account or clinic information, such as your username or "
+        "email address. Choose one without it."
+    ),
     "account_help": "Account help",
     "account_status_contact_notice_failed": (
         "Portal contact updated, but the confirmation email could not be sent. "

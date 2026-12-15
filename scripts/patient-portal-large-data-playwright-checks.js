@@ -20,7 +20,8 @@
  * full-page screenshot, records how long the page took to load, and reports:
  *   - sideways scroll: the page is wider than the window;
  *   - navigation out of reach: scrolled to the bottom, no module link is on screen, so the patient
- *     must scroll all the way back up to go anywhere else (the sidebar scrolls away);
+ *     must scroll all the way back up to go anywhere else (the sidebar scrolls away; on a phone,
+ *     where the tabs are hidden, a section's "← Dashboard" link or the dashboard's cards count);
  *   - overlapping controls: two links, buttons or fields cover each other;
  *   - clipped controls: a control runs off the side of the page (not counting one in a strip that
  *     scrolls sideways itself, like the module tabs on a phone), or cuts its own text off.
@@ -149,9 +150,12 @@ function layoutProblems() {
   return problems;
 }
 
-// Runs in the page, scrolled to the bottom: is any module link on screen?
+// Runs in the page, scrolled to the bottom: is any module link on screen? On a phone the tabs are
+// hidden: a section's "← Dashboard" link (sticky) and the dashboard's own cards lead on instead.
 function navigationOnScreen() {
-  const links = [...document.querySelectorAll('nav.module-nav a[href]')];
+  const links = [...document.querySelectorAll(
+    'nav.module-nav a[href], a.dashboard-return[href], a.module-tile[href]',
+  )];
   if (!links.length) return { found: false, onScreen: false };
   const onScreen = links.some((link) => {
     if (!link.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
