@@ -89,6 +89,7 @@ REPLACEMENT_REASON_OTHER_INVOICE = "replaces_other_invoice"
 REPLACEMENT_REASON_ALREADY_REPLACED = "replaces_already_replaced"
 REPLACEMENT_REASON_AMOUNT_ABOVE = "replaces_amount_above"
 REPLACEMENT_REASON_OTHER_TERMS = "replaces_other_terms"
+REPLACEMENT_REASON_OPERATION_IN_USE = "replaces_operation_in_use"
 _REPLACEMENT_NOT_FOUND_REASONS = frozenset(
     {
         REPLACEMENT_REASON_NO_WITHDRAWN,
@@ -132,13 +133,16 @@ class PaymentReplacementRefusedError(Exception):
 
     ``reason`` is one of the ``REPLACEMENT_REASON_*`` values, for the audit row; ``not_found``
     says whether the caller answers the uniform 404 (the named request did not match) or a 409.
-    Nothing was stored.
+    ``operation_in_use`` marks the one 409 that is a real operation conflict (the operation id
+    already names another request), answered like any other; the other 409s say only that the
+    replacement does not match the request it replaces. Nothing was stored.
     """
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
         self.not_found = reason in _REPLACEMENT_NOT_FOUND_REASONS
+        self.operation_in_use = reason == REPLACEMENT_REASON_OPERATION_IN_USE
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,8 +297,9 @@ def _replaced_request(
     if successor is not None and (existing is None or successor.id != existing.id):
         raise PaymentReplacementRefusedError(REPLACEMENT_REASON_ALREADY_REPLACED)
     if existing is not None and successor is None:
-        # The operation names some other request, not this one's replacement.
-        raise PaymentRequestOperationConflictError()
+        # The operation names some other request, not this one's replacement: refused like the
+        # rest (409, with the same detail as any operation conflict), and audited.
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_OPERATION_IN_USE)
     if values.amount_cents > predecessor.amount_cents:
         raise PaymentReplacementRefusedError(REPLACEMENT_REASON_AMOUNT_ABOVE)
     if values.category != predecessor.category or values.due_on > predecessor.due_on:
