@@ -2377,6 +2377,12 @@ def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> N
             )
 
             register_internal_mycarlos_send_routes(app, runtime, deps)
+
+            from carlos_patient_portal.routes.mycarlos_send_internal import (
+                register_internal_mycarlos_send_job_routes,
+            )
+
+            register_internal_mycarlos_send_job_routes(app, runtime, deps)
         if runtime.settings.mycarlos_mailbox_enabled:
             from carlos_patient_portal.routes.mycarlos_mailbox import (
                 register_internal_mailbox_routes,

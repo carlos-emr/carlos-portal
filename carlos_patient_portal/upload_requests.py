@@ -64,6 +64,7 @@ from carlos_patient_portal.models import (
     UPLOAD_REQUEST_MIN_SEALED_LENGTH,
     UPLOAD_REQUEST_STATE_EXPIRED,
     UPLOAD_REQUEST_STATE_OPEN,
+    UPLOAD_REQUEST_STATE_RESERVED,
     PatientPortalAccount,
     PatientPortalMyCarlosDevice,
     PatientPortalMyCarlosInboxKeyStatement,
@@ -72,6 +73,7 @@ from carlos_patient_portal.models import (
     PatientPortalMyCarlosUploadRequestCopy,
     utc_now,
 )
+from carlos_patient_portal.send_contract import RESERVATION_IDLE_SECONDS
 
 # The whole text, never `re.match` with `$`, which also takes a trailing line feed.
 REQUEST_REF_PATTERN = re.compile(r"[A-Za-z0-9_-]{22}")
@@ -136,11 +138,19 @@ class DeviceRequestCopy:
 
 
 def upload_request_state(request: PatientPortalMyCarlosUploadRequest, now: int) -> str:
-    """The state as the portal claims it now. An open request whose time ran out is `expired`
-    before any sweep writes it; a reserved one never expires under its upload."""
-    if request.state == UPLOAD_REQUEST_STATE_OPEN and request.expires_at <= now:
+    """The state as the portal claims it now. A reservation whose send went quiet for the idle
+    period is open again, and an open request whose time ran out is `expired`, before any sweep
+    writes either; a reservation still holding never expires under its upload."""
+    state = request.state
+    if (
+        state == UPLOAD_REQUEST_STATE_RESERVED
+        and request.reserved_at is not None
+        and now - request.reserved_at > RESERVATION_IDLE_SECONDS
+    ):
+        state = UPLOAD_REQUEST_STATE_OPEN
+    if state == UPLOAD_REQUEST_STATE_OPEN and request.expires_at <= now:
         return UPLOAD_REQUEST_STATE_EXPIRED
-    return request.state
+    return state
 
 
 def _is_int(value: object) -> bool:

@@ -152,6 +152,7 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "key-publish",
         "signup-poll",
         "payment-settlement",
+        "upload-sync",
     }
     for name, job in SYSTEM_JOBS.items():
         assert job.name == name
@@ -178,6 +179,8 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "portal.payment.report_paid",
         "portal.payment.confirm",
     }
+    assert SYSTEM_JOBS["upload-sync"].display_name == "Patient uploads"
+    assert SYSTEM_JOBS["upload-sync"].permissions == {"portal.upload_request.collect"}
     assert JOB_ONLY_PERMISSIONS == {
         "portal.payment.report_paid",
         "portal.payment.confirm",

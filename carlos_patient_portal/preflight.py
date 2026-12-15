@@ -65,6 +65,8 @@ EXPECTED_TABLE_PRIVILEGES = {
     "patient_portal_mycarlos_inbox_key_statements": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_upload_request_copies": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_upload_requests": ORDINARY_TABLE_PRIVILEGES,
+    "patient_portal_mycarlos_send_parts": ORDINARY_TABLE_PRIVILEGES,
+    "patient_portal_mycarlos_sends": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_link_codes": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_link_failures": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_recipients": ORDINARY_TABLE_PRIVILEGES,

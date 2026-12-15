@@ -12,7 +12,7 @@
 # You should have received a copy of the GNU Affero General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
-"""Sending to the clinic from myCarlos (`mycarlos-send/1`), slice 1b: requests and capabilities.
+"""Sending to the clinic from myCarlos (`mycarlos-send/1`): requests, capabilities and sends.
 
 Registered only while PATIENT_PORTAL_MYCARLOS_SEND_ENABLED (the deployment's ceiling) and
 myCarlos delivery are on; otherwise every path here is a plain 404 and the app offers no Send.
@@ -23,6 +23,13 @@ Device routes (the device assertion, as for the mailbox):
 - `GET /api/mycarlos/upload-requests?after&limit`: this device's sealed copies of the clinic's
   upload requests, with each request's state and expiry. Behind the clinic's
   `patient_send_requested` switch: off, it is the unknown path's 404.
+- Sends (slice 1c, `mycarlos_sends.py` is the store): `POST /api/mycarlos/sends` (the outer
+  record's canonical bytes; 201, 200 the same again, 404 the one closed-window answer, 409
+  `send_conflict`, 410 `gone`, 422 with the reason), `PUT …/sends/{message_id}/envelope` and
+  `PUT …/attachments/{a}/chunks/{n}` (`X-Chunk-SHA256`; 200, 404 window lost, 409
+  `chunk_conflict`, 413, 422), `GET …/sends/{message_id}` (state, parts held, the clinic's
+  acknowledgement) and `POST …/complete` (200, 404 window lost, 409 `cancelled`, 422
+  `chain_mismatch`). Every send 404 has the one body `{"code": "not_found"}`.
 
 CARLOS routes:
 - `POST /internal/carlos/patients/{demographic_no}/upload-requests` (staff,
@@ -46,6 +53,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -70,13 +78,29 @@ from carlos_patient_portal.internal_routes import (
 )
 from carlos_patient_portal.job_identity import JobPrincipal
 from carlos_patient_portal.models import (
+    SEND_ENVELOPE_PART,
     UPLOAD_REQUEST_MAX_BYTES,
     UPLOAD_REQUEST_MAX_FILES,
+    PatientPortalMyCarlosRecipient,
     PatientPortalMyCarlosUploadRequest,
 )
 from carlos_patient_portal.modules import PortalModule, effective_switches
+from carlos_patient_portal.mycarlos_sends import (
+    NOT_FOUND_BODY,
+    SendAnswer,
+    Sender,
+    complete_send,
+    create_send,
+    send_status,
+    store_part,
+)
 from carlos_patient_portal.routes.mycarlos import signed_path
 from carlos_patient_portal.runtime import PortalRuntime
+from carlos_patient_portal.send_contract import (
+    CHUNK_SEALED_MAX,
+    ENVELOPE_SEALED_MAX,
+    OUTER_MAX_BYTES,
+)
 from carlos_patient_portal.staff_identity import staff_request_hash
 from carlos_patient_portal.system_jobs import JOB_KEY_PUBLISH, PERMISSION_INBOX_KEY_PUBLISH
 from carlos_patient_portal.upload_requests import (
@@ -112,6 +136,15 @@ NOT_FOUND = {"detail": "not found"}
 QUERY_NUMBER = re.compile(r"0|[1-9][0-9]{0,17}")
 # A sealed copy is at most 4,096 bytes; as unpadded base64url that is at most 5,462 characters.
 MAX_SEALED_TEXT_LENGTH = 5462
+
+# Sends (slice 1c). Every 404 on a send route has this one body: an unknown or foreign id, a
+# failed assertion and a closed window answer the same, so a refusal never says which.
+SEND_NOT_FOUND = NOT_FOUND_BODY
+CHUNK_SHA256_HEADER = "X-Chunk-SHA256"
+_MESSAGE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+# An attachment (0 to 9) or chunk (0 to 127) index as the path carries it: no sign, no padding.
+_SMALL_INDEX = re.compile(r"0|[1-9][0-9]{0,2}")
 
 # `detail` texts CARLOS tells outcomes apart by; none carries a request's values.
 UPLOAD_REQUEST_CONFLICT_DETAIL = "request_conflict"
@@ -261,6 +294,166 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
             )
 
         return await call(request, operation)
+
+    # --- sends (slice 1c) ----------------------------------------------------------------------
+
+    def execute_send(
+        request: Request,
+        body: bytes,
+        operation: Callable[[Session, Sender, bytes], SendAnswer],
+    ) -> Response:
+        assertion = request.headers.get(DEVICE_ASSERTION_HEADER)
+        request_hash = staff_request_hash(
+            request.method,
+            signed_path(runtime, request),
+            request.scope.get("query_string", b""),
+            body,
+        )
+        try:
+            with runtime.session_factory() as lookup:
+                principal = verify_device_assertion(
+                    assertion,
+                    find_device=lambda kid: find_device_record(lookup, kid),
+                    expected_request_hash=request_hash,
+                    now=int(time()),
+                )
+            consume_device_assertion(runtime.session_factory, principal, now=int(time()))
+        except DeviceRefusal as exc:
+            if exc.code in {"device_removed", "recipient_mismatch"}:
+                return _response({"code": exc.code}, 403)
+            return _response(SEND_NOT_FOUND, 404)
+        with runtime.session_factory() as session, session.begin():
+            if not lock_active_device_account(session, principal.account_id):
+                return _response(SEND_NOT_FOUND, 404)
+            recipient_id = session.scalar(
+                select(PatientPortalMyCarlosRecipient.recipient_id).where(
+                    PatientPortalMyCarlosRecipient.account_id == principal.account_id
+                )
+            )
+            if recipient_id is None:
+                return _response(SEND_NOT_FOUND, 404)
+            sender = Sender(
+                account_id=principal.account_id,
+                device_id=principal.device_id,
+                device_key_id=principal.device_key_id,
+                recipient_id=recipient_id,
+            )
+            # Some refusals write (a lost window cancels the send), so every answer commits.
+            answer = operation(session, sender, body)
+        return _response(answer.body, answer.status)  # COMMIT succeeded before answering.
+
+    async def call_send(
+        request: Request,
+        maximum: int,
+        operation: Callable[[Session, Sender, bytes], SendAnswer],
+    ) -> Response:
+        if request.scope.get("query_string", b""):
+            return _response(SEND_NOT_FOUND, 404)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > maximum:
+                return _response({"code": "too_large"}, 413)
+            body.extend(chunk)
+        if request.method == "GET" and body:
+            return _response(SEND_NOT_FOUND, 404)
+        return await run_in_threadpool(execute_send, request, bytes(body), operation)
+
+    @app.post("/api/mycarlos/sends", include_in_schema=runtime.settings.is_development)
+    async def create_send_route(request: Request) -> Response:
+        switches = effective_switches(app, request.scope)
+        requested = switches[PortalModule.PATIENT_SEND_REQUESTED]
+        any_time = switches[PortalModule.PATIENT_SEND_ANY_TIME]
+
+        def operation(session: Session, sender: Sender, body: bytes) -> SendAnswer:
+            return create_send(
+                session,
+                clinic_id=runtime.settings.clinic_id,
+                sender=sender,
+                raw_outer=body,
+                requested=requested,
+                anytime=any_time,
+                now=int(time()),
+            )
+
+        return await call_send(request, OUTER_MAX_BYTES, operation)
+
+    @app.put(
+        "/api/mycarlos/sends/{message_id}/envelope",
+        include_in_schema=runtime.settings.is_development,
+    )
+    async def put_envelope(request: Request, message_id: str) -> Response:
+        if not _MESSAGE_ID.fullmatch(message_id):
+            return _response(SEND_NOT_FOUND, 404)
+        declared = request.headers.get(CHUNK_SHA256_HEADER)
+        if declared is not None and not _HEX64.fullmatch(declared):
+            return _response({"code": "bad_chunk_hash"}, 422)
+
+        def operation(session: Session, sender: Sender, body: bytes) -> SendAnswer:
+            return store_part(
+                session,
+                sender=sender,
+                message_id=message_id,
+                attachment=SEND_ENVELOPE_PART,
+                chunk=0,
+                data=body,
+                declared_sha256=declared,
+                now=int(time()),
+            )
+
+        return await call_send(request, ENVELOPE_SEALED_MAX, operation)
+
+    @app.put(
+        "/api/mycarlos/sends/{message_id}/attachments/{attachment}/chunks/{chunk}",
+        include_in_schema=runtime.settings.is_development,
+    )
+    async def put_chunk(request: Request, message_id: str, attachment: str, chunk: str) -> Response:
+        if (
+            not _MESSAGE_ID.fullmatch(message_id)
+            or not _SMALL_INDEX.fullmatch(attachment)
+            or not _SMALL_INDEX.fullmatch(chunk)
+        ):
+            return _response(SEND_NOT_FOUND, 404)
+        declared = request.headers.get(CHUNK_SHA256_HEADER)
+        if declared is None or not _HEX64.fullmatch(declared):
+            return _response({"code": "bad_chunk_hash"}, 422)
+
+        def operation(session: Session, sender: Sender, body: bytes) -> SendAnswer:
+            return store_part(
+                session,
+                sender=sender,
+                message_id=message_id,
+                attachment=int(attachment),
+                chunk=int(chunk),
+                data=body,
+                declared_sha256=declared,
+                now=int(time()),
+            )
+
+        return await call_send(request, CHUNK_SEALED_MAX, operation)
+
+    @app.get("/api/mycarlos/sends/{message_id}", include_in_schema=runtime.settings.is_development)
+    async def get_send(request: Request, message_id: str) -> Response:
+        if not _MESSAGE_ID.fullmatch(message_id):
+            return _response(SEND_NOT_FOUND, 404)
+
+        def operation(session: Session, sender: Sender, _body: bytes) -> SendAnswer:
+            return send_status(session, sender=sender, message_id=message_id)
+
+        return await call_send(request, 0, operation)
+
+    @app.post(
+        "/api/mycarlos/sends/{message_id}/complete",
+        include_in_schema=runtime.settings.is_development,
+    )
+    async def complete_send_route(request: Request, message_id: str) -> Response:
+        if not _MESSAGE_ID.fullmatch(message_id):
+            return _response(SEND_NOT_FOUND, 404)
+
+        def operation(session: Session, sender: Sender, _body: bytes) -> SendAnswer:
+            return complete_send(session, sender=sender, message_id=message_id, now=int(time()))
+
+        # `complete` has no body: anything sent is over the limit of zero bytes.
+        return await call_send(request, 0, operation)
 
 
 class UploadRequestCopyPayload(BaseModel):

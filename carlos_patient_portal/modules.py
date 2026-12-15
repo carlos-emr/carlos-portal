@@ -227,6 +227,19 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.mycarlos_send:internal_create_upload_request": PortalModule.PATIENT_SEND_REQUESTED,
     "routes.mycarlos_send:internal_list_upload_requests": PortalModule.PATIENT_SEND_REQUESTED,
     "routes.mycarlos_send:internal_publish_inbox_key_statement": _MYCARLOS,
+    # The sends themselves (slice 1c) stay with the link: a send names a request (the requested
+    # switch, checked in the store, so a closed switch is the one closed-window 404) or none (the
+    # any-time switch, 422 request_required while off). Neither switch may hide the routes, or a
+    # send already uploading could not complete or be collected.
+    "routes.mycarlos_send:create_send_route": _MYCARLOS,
+    "routes.mycarlos_send:put_envelope": _MYCARLOS,
+    "routes.mycarlos_send:put_chunk": _MYCARLOS,
+    "routes.mycarlos_send:get_send": _MYCARLOS,
+    "routes.mycarlos_send:complete_send_route": _MYCARLOS,
+    "routes.mycarlos_send_internal:internal_claim_sends": _MYCARLOS,
+    "routes.mycarlos_send_internal:internal_send_envelope": _MYCARLOS,
+    "routes.mycarlos_send_internal:internal_send_chunk": _MYCARLOS,
+    "routes.mycarlos_send_internal:internal_send_result": _MYCARLOS,
     "routes.mycarlos_mailbox:upload": _MYCARLOS,
     "routes.mycarlos_mailbox:events": _MYCARLOS,
     "routes.mycarlos_mailbox:ack": _MYCARLOS,
