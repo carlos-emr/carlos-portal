@@ -898,7 +898,8 @@ def _visible_to_account(account_id: int, now: datetime) -> tuple[ColumnElement[b
     """Which of an account's requests the patient sees.
 
     A sent or read request before its expiry, and a paid one (for a record of payment) for as long
-    as the portal keeps it; a withdrawn or expired unpaid one drops out. Nothing CARLOS has not
+    as the portal keeps it (PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS after it was paid, then
+    the cleanup deletes it); a withdrawn or expired unpaid one drops out. Nothing CARLOS has not
     confirmed is ever shown, whatever its state.
     """
     return (
