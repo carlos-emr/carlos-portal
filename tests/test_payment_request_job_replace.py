@@ -17,12 +17,16 @@
 A payment saved in CARLOS that changes the balance while a request still asks for the old amount:
 CARLOS's payment-settlement job withdraws that request by its operation and asks for the new
 balance with a new operation. These are the job's own routes; the staff routes are unchanged.
+The job's create is only ever that replacement (Ben, 15 Dec 2026): each refusal below (no request
+the job withdrew, another patient, another invoice, a higher amount) has a mutation control.
 FAKE references and amounts only.
 """
 
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -37,6 +41,7 @@ from tests.support import (
     activate_seeded_patient_account,
     carlos_job_headers,
 )
+from tests.test_mailbox_hold_length import migrate
 from tests.test_mycarlos_availability_store import migrated  # noqa: F401
 from tests.test_payment_requests import (
     PATH,
@@ -86,6 +91,30 @@ def job_app():
     return app, client
 
 
+def withdrawn_old(client: TestClient, amount_cents: int = 11000) -> int:
+    """A staff request for OLD, withdrawn by the job: the request a replacement names."""
+    old = client.post(
+        PATH, headers=headers(), json=request_body(amount_cents=amount_cents, tax_cents=0, **OLD)
+    )
+    assert old.status_code == 201
+    old_id = old.json()["id"]
+    assert withdraw(client, {**OLD, "request_id": old_id}).json()["state"] == "withdrawn"
+    return old_id
+
+
+def replacement(old_id: int, **overrides: object) -> dict[str, object]:
+    """The job's create of the new balance, naming the withdrawn request it replaces."""
+    return request_body(
+        **{
+            **NEW,
+            "amount_cents": 1000,
+            "tax_cents": 0,
+            "replaces": {**OLD, "request_id": old_id},
+            **overrides,
+        }
+    )
+
+
 def visible_ids(app) -> list[int]:
     with app.state.session_factory() as session:
         account = session.scalar(
@@ -114,13 +143,13 @@ def test_the_job_withdraws_the_old_request_and_asks_for_the_new_balance() -> Non
     # A repeat whose answer CARLOS lost is a no-op with the same answer.
     assert withdraw(TestClient(app), OLD).json() == withdrawn.json()
 
-    new = create(client, request_body(amount_cents=1000, tax_cents=0, **NEW))
+    new = create(client, replacement(old_id))
     assert new.status_code == 201
     assert new.json()["created"] is True
     assert new.json()["amount_cents"] == 1000
     assert new.json()["created_by"] == "Clinic payment settlement"
     # The create is idempotent on its operation, like the staff create.
-    again = create(TestClient(app), request_body(amount_cents=1000, tax_cents=0, **NEW))
+    again = create(TestClient(app), replacement(old_id))
     assert again.status_code == 201
     assert again.json()["created"] is False
     assert again.json()["id"] == new.json()["id"]
@@ -131,7 +160,9 @@ def test_the_job_withdraws_the_old_request_and_asks_for_the_new_balance() -> Non
     assert old_row.status == "withdrawn"
     assert old_row.withdrawn_by == "Clinic payment settlement"
     assert old_row.withdrawn_by_id == "job:payment-settlement"
+    assert old_row.replaces_request_id is None
     assert new_row.status == "sent"
+    assert new_row.replaces_request_id == old_id
 
     (withdraw_audit,) = audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW)
     assert withdraw_audit.actor_type == "system"
@@ -177,16 +208,19 @@ def test_a_request_paid_before_the_withdraw_stays_paid_and_the_answer_says_so() 
 
 def test_the_job_create_keeps_the_staff_create_rules() -> None:
     app, client = job_app()
-    client.post(PATH, headers=headers(), json=request_body(**OLD))
-    # The old request still stands for this invoice reference: a second request is refused.
-    clash = create(
-        client, request_body(operation_id="FAKE-op-other", invoice_ref=OLD["invoice_ref"])
-    )
+    old_id = withdrawn_old(client)
+    # The withdrawn request keeps its invoice reference: the replacement needs a new one.
+    clash = create(client, replacement(old_id, invoice_ref=OLD["invoice_ref"]))
     assert clash.status_code == 409
-    # The same operation with other values is refused, not replayed.
-    assert create(client, request_body(**OLD, amount_cents=999)).status_code == 409
+    # The withdrawn request's own operation is not replayed as its replacement.
+    assert create(client, replacement(old_id, **OLD)).status_code == 409
     # Under the portal's minimum is invalid here as for staff.
-    assert create(client, request_body(amount_cents=0, tax_cents=0, **NEW)).status_code == 422
+    assert create(client, replacement(old_id, amount_cents=0)).status_code == 422
+    # The job neither looks an operation up nor asks to confirm.
+    assert create(client, replacement(old_id, lookup_only=True)).status_code == 422
+    assert create(client, replacement(old_id, confirm_required=True)).status_code == 422
+    # Staff cannot name a request to replace.
+    assert client.post(PATH, headers=headers(), json=replacement(old_id)).status_code == 422
     assert len(stored_requests(app)) == 1
 
 
@@ -221,17 +255,159 @@ def test_a_withdraw_that_matches_nothing_is_a_uniform_404_with_an_audit_row() ->
 def test_only_the_settlement_job_with_the_right_permission_reaches_these_routes() -> None:
     app, client = job_app()
     client.post(PATH, headers=headers(), json=request_body(**OLD))
+    new = replacement(1)
     # A staff login holding the staff right cannot use the job's routes.
     assert client.post(WITHDRAW, headers=headers(), json=OLD).status_code == 403
-    assert client.post(CREATE, headers=headers(), json=request_body(**NEW)).status_code == 403
+    assert client.post(CREATE, headers=headers(), json=new).status_code == 403
     # The settlement job claiming another of its permissions is refused on each route.
     assert job_post(client, WITHDRAW, OLD, "portal.payment.report_paid").status_code == 403
-    assert (
-        job_post(client, CREATE, request_body(**NEW), "portal.payment.withdraw").status_code == 403
-    )
+    assert job_post(client, CREATE, new, "portal.payment.withdraw").status_code == 403
     # Another job, even with a valid key, is refused.
     assert job_post(
         client, WITHDRAW, OLD, "portal.booking_prompt.sync", job="booking-sync"
     ).status_code in (403, 404)
     (row,) = stored_requests(app)
     assert row.status == "sent"
+
+
+# --- the job may create only the replacement of a request it withdrew (Ben, 15 Dec 2026) -------
+
+
+def refused_creates(app) -> list:
+    return [
+        event
+        for event in audit_events(app, AUDIT_EVENT_PAYMENT_REQUEST_CREATE)
+        if event.outcome == "failure"
+    ]
+
+
+def assert_refused(app, answer, status_code: int, reason: str, *, stored: int) -> None:
+    """Refused with the uniform answer, nothing stored, and one failure row naming the job."""
+    assert answer.status_code == status_code, answer.text
+    detail = "payment request not found" if status_code == 404 else None
+    if detail:
+        assert answer.json()["detail"] == detail
+    assert len(stored_requests(app)) == stored
+    (event,) = refused_creates(app)
+    assert event.reason == reason
+    assert event.actor_type == "system"
+    assert event.actor_id == "job:payment-settlement"
+    assert event.assertion_key_id == "payment-settlement-test-2026"
+    assert event.assertion_id
+    assert event.resource_id == NEW["operation_id"]
+    assert OLD["invoice_ref"] not in (event.resource_id or "")
+    assert NEW["invoice_ref"] not in (event.resource_id or "")
+
+
+def test_a_create_naming_no_request_the_job_withdrew_is_refused() -> None:
+    # Nothing named at all is refused by the route's schema; the domain refuses it too.
+    app, client = job_app()
+    old_id = withdrawn_old(client)
+    no_replaces = {key: value for key, value in replacement(old_id).items() if key != "replaces"}
+    assert create(client, no_replaces).status_code == 422
+    for named in (
+        {"operation_id": "FAKE-op-none"},
+        {"request_id": old_id + 1},
+    ):
+        app, client = job_app()
+        old_id = withdrawn_old(client)
+        answer = create(
+            client, replacement(old_id, replaces={**OLD, "request_id": old_id, **named})
+        )
+        assert_refused(app, answer, 404, "replaces_no_withdrawn_request", stored=1)
+
+
+def test_a_create_naming_a_request_still_open_or_withdrawn_by_staff_is_refused() -> None:
+    # Still open: the job never withdrew it.
+    app, client = job_app()
+    old_id = client.post(
+        PATH, headers=headers(), json=request_body(amount_cents=11000, tax_cents=0, **OLD)
+    ).json()["id"]
+    answer = create(client, replacement(old_id))
+    assert_refused(app, answer, 404, "replaces_no_withdrawn_request", stored=1)
+    # Withdrawn, but by staff: not the job's to replace.
+    app, client = job_app()
+    old_id = client.post(
+        PATH, headers=headers(), json=request_body(amount_cents=11000, tax_cents=0, **OLD)
+    ).json()["id"]
+    staff_withdraw = client.post(
+        f"/internal/carlos/payment-requests/{old_id}/withdraw", headers=headers()
+    )
+    assert staff_withdraw.status_code == 200
+    answer = create(client, replacement(old_id))
+    assert_refused(app, answer, 404, "replaces_no_withdrawn_request", stored=1)
+
+
+def test_a_create_for_another_patient_is_refused() -> None:
+    app, client = job_app()
+    old_id = withdrawn_old(client)
+    other = CREATE.replace("1234", "1235")
+    answer = job_post(client, other, replacement(old_id), "portal.payment.request")
+    assert_refused(app, answer, 404, "replaces_other_patient", stored=1)
+    (event,) = refused_creates(app)
+    assert event.demographic_no == 1235
+
+
+def test_a_create_naming_another_invoice_is_refused() -> None:
+    app, client = job_app()
+    old_id = withdrawn_old(client)
+    named = {**OLD, "invoice_ref": "FAKE-ref-other", "request_id": old_id}
+    answer = create(client, replacement(old_id, replaces=named))
+    assert_refused(app, answer, 404, "replaces_other_invoice", stored=1)
+
+
+def test_a_create_asking_more_than_the_withdrawn_request_is_refused() -> None:
+    app, client = job_app()
+    old_id = withdrawn_old(client, amount_cents=11000)
+    answer = create(client, replacement(old_id, amount_cents=11001))
+    assert_refused(app, answer, 409, "replaces_amount_above", stored=1)
+    # The same amount is no higher: a balance that did not fall may be asked for again.
+    assert create(client, replacement(old_id, amount_cents=11000)).status_code == 201
+
+
+def test_a_create_in_another_category_or_due_later_is_refused() -> None:
+    old_due = request_body()["due_on"]
+    for changed in (
+        {"category": "missed_appointment"},
+        {"due_on": (date.fromisoformat(old_due) + timedelta(days=1)).isoformat()},
+    ):
+        app, client = job_app()
+        old_id = withdrawn_old(client)
+        answer = create(client, replacement(old_id, **changed))
+        assert_refused(app, answer, 409, "replaces_other_terms", stored=1)
+    # An earlier due date is the clinic's terms no worse for the patient.
+    app, client = job_app()
+    old_id = withdrawn_old(client)
+    earlier = (date.fromisoformat(old_due) - timedelta(days=1)).isoformat()
+    assert create(client, replacement(old_id, due_on=earlier)).status_code == 201
+
+
+def test_a_second_replacement_of_one_withdrawn_request_is_refused() -> None:
+    app, client = job_app()
+    old_id = withdrawn_old(client)
+    assert create(client, replacement(old_id)).status_code == 201
+    second = replacement(old_id, operation_id="FAKE-op-second", invoice_ref="FAKE-ref-second")
+    answer = create(client, second)
+    assert answer.status_code == 409
+    assert len(stored_requests(app)) == 2
+    (event,) = refused_creates(app)
+    assert event.reason == "replaces_already_replaced"
+    assert event.resource_id == "FAKE-op-second"
+
+
+def test_the_migration_downgrade_refuses_while_a_replacement_is_stored() -> None:
+    app, client = job_app()
+    old_id = withdrawn_old(client)
+    assert create(client, replacement(old_id)).status_code == 201
+    with pytest.raises(RuntimeError, match="names the one it replaces"):
+        migrate(app, "downgrade", "0033_blank_signup_card_hashes")
+    assert len(stored_requests(app)) == 2
+
+
+def test_the_migration_downgrades_and_upgrades_with_only_staff_requests() -> None:
+    app, client = job_app()
+    assert client.post(PATH, headers=headers(), json=request_body(**OLD)).status_code == 201
+    migrate(app, "downgrade", "0033_blank_signup_card_hashes")
+    migrate(app, "upgrade", "head")
+    (row,) = stored_requests(app)
+    assert row.replaces_request_id is None

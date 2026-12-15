@@ -31,8 +31,10 @@ text. The refusals' `detail` texts are part of the contract and carry no request
 
 When a payment saved in CARLOS changes an invoice's balance while a request still asks for the old
 amount, CARLOS's settlement job (not the clerk who saved the payment) withdraws that request and
-asks for the new balance: the last two routes. They follow the staff routes' rules exactly; only
-the audit row says it was the job.
+asks for the new balance: the last two routes. They follow the staff routes' rules, and the audit
+row says it was the job. The job's create is only ever that replacement: it names the request the
+job withdrew, for the same patient and invoice reference, and asks no more than it did; anything
+else is refused and audited (Ben, 15 Dec 2026).
 
 A request created with `confirm_required` is not shown to the patient until CARLOS confirms it saved
 its own record (Ben, 4 Dec 2026: "the portal waits to notify"); one never confirmed expires unseen.
@@ -65,16 +67,19 @@ from carlos_patient_portal.models import (
     PatientPortalPaymentRequest,
 )
 from carlos_patient_portal.payment_requests import (
+    PaymentReplacementRefusedError,
     PaymentRequestAccountUnavailableError,
     PaymentRequestNotFoundError,
     PaymentRequestOperationConflictError,
     PaymentRequestPastDueError,
     PaymentRequestStateConflictError,
+    ReplacedRequest,
     confirm_payment_request,
     create_payment_request,
     list_payment_requests,
     mark_payment_request_paid,
     payment_request_state,
+    record_refused_replacement,
     record_unmatched_settlement,
     report_confirmed_operation,
     report_paid_operation,
@@ -155,6 +160,24 @@ class InternalPaymentRequestRequest(PaymentOperationReferences):
     # CARLOS will confirm once it saved its own record; until then the patient does not see the
     # request. A CARLOS that leaves it out gets a request shown at once, as before.
     confirm_required: bool = Field(default=False, strict=True)
+
+
+class InternalReplacedRequest(PaymentOperationReferences):
+    """The request the settlement job withdrew, as its withdraw answer named it."""
+
+    request_id: int = Field(strict=True, gt=0, le=MAX_DATABASE_ID)
+
+
+class InternalJobPaymentRequestRequest(InternalPaymentRequestRequest):
+    """The settlement job's create: only ever the replacement of a request it withdrew.
+
+    The job neither looks an operation up nor asks to confirm: it sends the replacement shown at
+    once, and only with ``replaces``.
+    """
+
+    replaces: InternalReplacedRequest
+    lookup_only: Literal[False] = False
+    confirm_required: Literal[False] = False
 
 
 class InternalPaymentRequestResponse(BaseModel):
@@ -244,7 +267,7 @@ def register_internal_payment_request_routes(
     )
     def internal_job_create_payment_request(
         demographic_no: Annotated[int, Path(gt=0, le=MAX_DEMOGRAPHIC_NO)],
-        payload: InternalPaymentRequestRequest,
+        payload: InternalJobPaymentRequestRequest,
         principal: Annotated[
             JobPrincipal,
             Depends(
@@ -253,20 +276,48 @@ def register_internal_payment_request_routes(
         ],
         session: Annotated[Session, deps.session_dependency],
     ) -> dict[str, object]:
-        # The replacement after a payment changed the balance: the staff create's rules and
-        # answers, with the job as the audited actor. An invoice reference names one request
-        # whatever its state, so the replacement carries a new reference (CARLOS makes one);
-        # reusing the withdrawn request's reference is refused with a 409. Nothing here ties
-        # the create to a withdrawal: the settlement key can create a request for any patient.
-        return _create(
-            session,
-            demographic_no,
-            payload,
-            clinic_id=principal.clinic_id,
-            created_by=principal.display_name,
-            created_by_id=principal.actor_id,
-            job=principal,
-        )
+        # The replacement after a payment changed the balance, and nothing else (Ben, 15 Dec
+        # 2026): `replaces` names the request this job withdrew, which must be the same patient's
+        # and carry the invoice reference named, with no replacement yet, and the new request asks
+        # no more than it did (CARLOS sends the new balance). An invoice reference names one
+        # request whatever its state, so the replacement carries a new reference (CARLOS makes
+        # one) and the portal keeps the link. Every refusal leaves a failure audit row naming the
+        # job and why; the answer is the uniform 404 when the named request did not match.
+        replaces = payload.replaces
+        try:
+            return _create(
+                session,
+                demographic_no,
+                payload,
+                clinic_id=principal.clinic_id,
+                created_by=principal.display_name,
+                created_by_id=principal.actor_id,
+                job=principal,
+                replaces=ReplacedRequest(
+                    operation_id=replaces.operation_id,
+                    invoice_ref=replaces.invoice_ref,
+                    request_id=replaces.request_id,
+                ),
+            )
+        except PaymentReplacementRefusedError as exc:
+            # Nothing was written before the refusal (only the locking reads), so the audit row
+            # is the transaction's one write; it is committed before the refusal unwinds, as for
+            # a settlement report that matched nothing.
+            record_refused_replacement(
+                session,
+                principal,
+                demographic_no=demographic_no,
+                operation_id=payload.operation_id,
+                reason=exc.reason,
+            )
+            session.commit()
+            if exc.not_found:
+                raise HTTPException(
+                    status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL
+                ) from exc
+            raise HTTPException(
+                status_code=409, detail=PAYMENT_REQUEST_OPERATION_CONFLICT_DETAIL
+            ) from exc
 
     def _create(
         session: Session,
@@ -277,6 +328,7 @@ def register_internal_payment_request_routes(
         created_by: str,
         created_by_id: str | None,
         job: JobPrincipal | None = None,
+        replaces: ReplacedRequest | None = None,
     ) -> dict[str, object]:
         try:
             result = create_payment_request(
@@ -302,6 +354,7 @@ def register_internal_payment_request_routes(
                     else None
                 ),
                 job=job,
+                replaces=replaces,
             )
         except PaymentRequestNotFoundError as exc:
             raise HTTPException(status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL) from exc
