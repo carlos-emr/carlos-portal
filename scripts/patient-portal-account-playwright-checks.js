@@ -57,16 +57,19 @@
  *
  * The server must run with exactly the environment the seed ran with: the email-change token is
  * keyed by the session secret, and the seed records the lockout threshold, sign-in rate limit,
- * MFA email cooldown and whether a mail server is configured, which this script plans around.
+ * MFA email cooldown and how the portal sends mail, which this script plans around.
  *
- * Without PATIENT_PORTAL_SMTP_HOST the myCarlos MFA step-up cannot send its email code, so step 2
- * asserts that it refuses (409) and recovers by signing in again. With a capture-only SMTP host
- * (the devcontainer's Postfix) it completes the step-up instead.
+ * Without PATIENT_PORTAL_SMTP_HOST a development portal writes its mail to the outbox file
+ * (PATIENT_PORTAL_DEVELOPMENT_MAIL_OUTBOX_PATH, #135). The seed records that file and the codes are
+ * read from it, so step 2 completes the myCarlos MFA step-up with or without a mail server. Step 2
+ * asserts the 409 refusal only when the portal has no way to send mail at all.
  *
  * Optional environment:
- *   PORTAL_MAIL_COMMAND (default /scripts/mail): the codes are read from the test inbox the
- *     portal's SMTP settings point at, as the main check does (a portal prints no code, #135)
- *   PORTAL_CHROME_PATH=/path/to/chrome-or-chromium
+ *   PORTAL_BROWSER=chromium|firefox|webkit (default chromium)
+ *   PORTAL_MAIL_COMMAND (default /scripts/mail): with an SMTP host, the codes are read from the
+ *     test inbox it points at, as the main check does (a portal prints no code, #135). Setting it
+ *     also overrides the outbox.
+ *   PORTAL_CHROME_PATH=/path/to/chrome-or-chromium (chromium only)
  */
 
 const { execFileSync } = require('node:child_process');
@@ -75,7 +78,7 @@ const { mkdirSync, readFileSync, statSync } = require('node:fs');
 const { isIP } = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const playwright = require('playwright');
 const { assertNoSeriousAxeIssues } = require('./patient-portal-axe');
 const { mailRunner, readCapturedMfaCode } = require('./patient-portal-mail-capture');
 
@@ -85,6 +88,9 @@ const fixturePath = process.env.PORTAL_ACCOUNT_FIXTURE_FILE
 const mailCommand = process.env.PORTAL_MAIL_COMMAND || '/scripts/mail';
 const screenshotDir = path.resolve(process.env.PORTAL_SCREENSHOT_DIR || os.tmpdir());
 const chromePath = process.env.PORTAL_CHROME_PATH || process.env.CHROME_PATH || '';
+const engine = process.env.PORTAL_BROWSER || 'chromium';
+assert(['chromium', 'firefox', 'webkit'].includes(engine),
+  `PORTAL_BROWSER must be chromium, firefox or webkit, got ${engine}`);
 
 const fixtures = readFixtures(fixturePath);
 const settings = fixtures.settings;
@@ -217,8 +223,18 @@ function sleep(milliseconds) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
-// The mail command when there is one, else the development mail outbox file (#135).
-const runMailCommand = mailRunner({ mailCommand, execFileSync });
+// The development mail outbox (#135) when the seed found the portal writing to it, even where a mail
+// command exists: that command's inbox never receives this portal's mail. Otherwise the mail command.
+const runMailCommand = mailRunner({
+  mailCommand,
+  execFileSync,
+  ...(settings.mailOutboxPath && process.env.PORTAL_MAIL_COMMAND === undefined
+    ? {
+      useCommand: false,
+      outboxFile: process.env.PORTAL_DEVELOPMENT_MAIL_OUTBOX || settings.mailOutboxPath,
+    }
+    : {}),
+});
 
 // readBrowserMfaCode: copied from scripts/patient-portal-playwright-checks.js.
 async function readBrowserMfaCode(page, expectedRecipient) {
@@ -317,6 +333,10 @@ function watchPage(page, label) {
     if (message.type() !== 'error') {
       return;
     }
+    if (engine === 'webkit' && pagesBeingScreenshotted.has(page)
+      && message.text().startsWith('Refused to apply a stylesheet')) {
+      return;
+    }
     const statusMatch = message.text().match(
       /Failed to load resource: the server responded with a status of (\d{3})/
     );
@@ -330,6 +350,21 @@ function watchPage(page, label) {
   page.on('pageerror', (error) => {
     browserIssues.push(`${label} pageerror: ${error.stack || error.message}`);
   });
+}
+
+// WebKit's screenshot adds a style sheet to the page whatever the options, and the portal's
+// Content-Security-Policy refuses it: WebKit reports that as a console error. It is ignored while a
+// screenshot is being taken, and only then, so a real refusal at any other time still fails the run.
+const pagesBeingScreenshotted = new WeakSet();
+
+async function saveScreenshot(page, name) {
+  pagesBeingScreenshotted.add(page);
+  try {
+    await page.screenshot({ path: screenshotPath(name), fullPage: true });
+    await page.waitForTimeout(100);
+  } finally {
+    pagesBeingScreenshotted.delete(page);
+  }
 }
 
 function atPath(page, pathname) {
@@ -636,7 +671,7 @@ async function checkWrongPasswordsAndLockout(page, context) {
     'a locked sign-in must not receive a session cookie'
   );
   await assertAccessiblePage(page, 'locked page');
-  await page.screenshot({ path: screenshotPath('patient-portal-account-locked'), fullPage: true });
+  await saveScreenshot(page, 'patient-portal-account-locked');
 
   // A wrong password on the locked account gets the ordinary answer: only the right password
   // learns that the account is locked.
@@ -728,10 +763,7 @@ async function checkEmailChangeConfirmation(page, context, confirmPage) {
   await confirmPage.getByRole('status').filter({ hasText: t('email_change_success') }).waitFor();
   assert(!(await confirmPage.locator('body').innerText()).includes(emailAccount.token),
     'the confirmation result echoed the token');
-  await confirmPage.screenshot({
-    path: screenshotPath('patient-portal-account-email-confirmed'),
-    fullPage: true,
-  });
+  await saveScreenshot(confirmPage, 'patient-portal-account-email-confirmed');
 
   // The same link again is refused with the generic invalid-link message.
   await confirmPage.getByRole('link', { name: t('sign_in_button'), exact: true }).click();
@@ -877,10 +909,7 @@ async function checkLinkedDevices(page) {
     `only the other device should remain, got ${JSON.stringify(await listedNames())}`);
   assert(await removeLink(markupDevice).count() === 0, 'the removed device still has a link');
   assert(await removeLink(keptDevice).count() === 1, 'the remaining device lost its link');
-  await page.screenshot({
-    path: screenshotPath('patient-portal-account-device-removed'),
-    fullPage: true,
-  });
+  await saveScreenshot(page, 'patient-portal-account-device-removed');
 
   // The removed device is gone server-side: its old confirmation link now finds nothing.
   expectHttpError(404, removePath);
@@ -1003,7 +1032,7 @@ async function checkLinkCodes(page, context) {
   await assertNoCodeShown(page, 'the reopened linking page');
   assert(await createCodeButton(page, 'mycarlos_create').count() === 1,
     'the reopened linking page should offer Create a code again');
-  await page.screenshot({ path: screenshotPath('patient-portal-account-mycarlos'), fullPage: true });
+  await saveScreenshot(page, 'patient-portal-account-mycarlos');
 
   const secondCode = await createLinkCode(page, 'mycarlos_create');
   assert(secondCode !== firstCode
@@ -1119,7 +1148,7 @@ async function checkDeclineOfferedTimes(page) {
 
   await assertDeclinedPage('a declined offer');
   assert(await page.getByRole('alert').count() === 0, 'declining showed an error');
-  await page.screenshot({ path: screenshotPath('patient-portal-account-declined'), fullPage: true });
+  await saveScreenshot(page, 'patient-portal-account-declined');
 
   // Revisited from the list, the offer stays closed and is no longer new.
   await page.getByRole('link', { name: t('message_back'), exact: true }).click();
@@ -1212,7 +1241,14 @@ async function checkNonLatinPasswordAndCachedReveal(page, context) {
   const cookieHeaders = (await changed.headersArray()).filter(
     (header) => header.name.toLowerCase() === 'set-cookie'
   );
-  assert(cookieHeaders.length > 0 && cookieHeaders.every((header) => /^[\x00-\x7f]*$/.test(header.value)),
+  // WebKit gives Playwright no Set-Cookie header for a redirect. The replacement cookie the browser
+  // holds is still checked below, in every engine.
+  if (engine === 'webkit') {
+    console.log('skip (webkit): the redirect Set-Cookie headers are not exposed');
+  } else {
+    assert(cookieHeaders.length > 0, 'the password change sent no cookie');
+  }
+  assert(cookieHeaders.every((header) => /^[\x00-\x7f]*$/.test(header.value)),
     'the password-change cookie headers must be ASCII');
   const replacement = (await context.cookies()).find(
     (cookie) => cookie.name === settings.sessionCookieName
@@ -1241,7 +1277,7 @@ async function checkNonLatinPasswordAndCachedReveal(page, context) {
   assert(atPath(page, portalPathname('/portal')), 'the new password and MFA did not open the dashboard');
   await page.locator('.signed-in-user').filter({ hasText: linkAccount.username }).waitFor();
   await assertCookiePaths();
-  await page.screenshot({ path: screenshotPath('patient-portal-account-nonlatin-dashboard'), fullPage: true });
+  await saveScreenshot(page, 'patient-portal-account-nonlatin-dashboard');
 
   await open(page, '/portal/email-passwords');
   const revealPath = portalPathname('/portal/email-passwords/' + linkAccount.emailPasswordId + '/reveal');
@@ -1292,7 +1328,7 @@ async function checkNonLatinPasswordAndCachedReveal(page, context) {
   // this browser case follows the real redirect to the usable sign-in page.
   await page.waitForURL((url) => url.pathname === portalPathname('/'));
   await page.getByRole('heading', { name: t('sign_in_heading'), exact: true }).waitFor();
-  await page.screenshot({ path: screenshotPath('patient-portal-account-unicode-reveal-signin'), fullPage: true });
+  await saveScreenshot(page, 'patient-portal-account-unicode-reveal-signin');
   await popup.close();
 }
 
@@ -1351,10 +1387,14 @@ async function checkLateRevealResponse(page, context) {
   }
 
   async function settle(reveal) {
-    // Either the late response rendered, or the page dropped it and put the button back.
-    await page.waitForFunction((button) => button.hidden || (!button.disabled
-      && button.textContent.trim() !== ''), await reveal.elementHandle(), { timeout: 5000 })
-      .catch(() => {});
+    // Either the late response rendered, or the page dropped it and put the button back. A page that
+    // has already left for the sign-in screen has no button to wait on.
+    const handle = await reveal.elementHandle({ timeout: 2000 }).catch(() => null);
+    if (handle) {
+      await page.waitForFunction((button) => button.hidden || (!button.disabled
+        && button.textContent.trim() !== ''), handle, { timeout: 5000 })
+        .catch(() => {});
+    }
     await page.waitForTimeout(300);
   }
 
@@ -1443,13 +1483,36 @@ async function checkRevealThroughTabSwitch(page, context) {
     }, hidden);
   }
 
-  async function shown() {
-    return page.evaluate((value) => Array.from(document.querySelectorAll('[data-reveal-target]'))
-      .some((button) => {
-        const target = document.getElementById(button.dataset.revealTarget || '');
-        return Boolean(target) && (target.textContent || '').includes(value);
-      })
-      || document.documentElement.outerHTML.includes(value), marker);
+  // Is the password on the page? With `comingBack`, the page is made visible again in the same turn:
+  // the page's own handlers run first, and the answer is read before anything can replace it.
+  async function shown({ comingBack = false } = {}) {
+    return page.evaluate(([value, arrive]) => {
+      if (arrive) {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+      return Array.from(document.querySelectorAll('[data-reveal-target]'))
+        .some((button) => {
+          const target = document.getElementById(button.dataset.revealTarget || '');
+          return Boolean(target) && (target.textContent || '').includes(value);
+        })
+        || document.documentElement.outerHTML.includes(value);
+    }, [marker, comingBack]);
+  }
+
+  // Coming back past the limit, the page also fetches itself afresh (static/idle-session.js). Returns
+  // whether the old page still held the password as it came back, once the new page has loaded.
+  // The two waits are taken together, so that if the read throws, the load wait's later timeout is
+  // handled rather than surfacing as an unhandled rejection. The new page is read as well: a fresh
+  // copy must not bring the password back.
+  async function returnPastLimit() {
+    const [, stillShown] = await Promise.all([
+      page.waitForEvent('load'),
+      shown({ comingBack: true }),
+    ]);
+    assert(!(await shown()), 'the page fetched afresh after the limit shows the revealed password');
+    return stillShown;
   }
 
   async function revealNow() {
@@ -1486,8 +1549,7 @@ async function checkRevealThroughTabSwitch(page, context) {
   assert(await shown(), 'the password was cleared before the limit');
   await page.clock.runFor(10 * 1000);
   assert(!(await shown()), 'two minutes hidden did not clear the revealed password');
-  await setHidden(false);
-  assert(!(await shown()), 'the cleared password came back');
+  assert(!(await returnPastLimit()), 'the cleared password came back');
 
   // 7c. The timer ran late (the browser slowed it, or the computer slept): the wall clock moved
   // past the limit but no timer fired. On coming back the page clears it before it is seen.
@@ -1496,8 +1558,7 @@ async function checkRevealThroughTabSwitch(page, context) {
   const pageNow = await page.evaluate(() => Date.now());
   await page.clock.setSystemTime(pageNow + revealHiddenLimitMs + 60 * 1000);
   assert(await shown(), 'no timer has fired yet, so the password is still in the page');
-  await setHidden(false);
-  assert(!(await shown()), 'coming back after the limit, with a late timer, kept the password');
+  assert(!(await returnPastLimit()), 'coming back after the limit, with a late timer, kept the password');
 
   // 7e. The wall clock is set back while the page is hidden (so by it, no time passed), and no
   // timer fires; the page's own clock (performance.now) still moved past the limit. On coming
@@ -1506,9 +1567,9 @@ async function checkRevealThroughTabSwitch(page, context) {
   await setHidden(true);
   const wallBefore = await page.evaluate(() => Date.now());
   await page.clock.setSystemTime(wallBefore - 60 * 60 * 1000);
+  // The stand-in clock goes away with this document, which the return reloads: nothing to restore.
   await page.evaluate((jump) => {
     const pageClock = performance.now.bind(performance);
-    window.__checkRealPerformanceNow = pageClock;
     Object.defineProperty(performance, 'now', {
       configurable: true,
       writable: true,
@@ -1516,16 +1577,7 @@ async function checkRevealThroughTabSwitch(page, context) {
     });
   }, revealHiddenLimitMs + 60 * 1000);
   assert(await shown(), 'no timer has fired yet, so the password is still in the page');
-  await setHidden(false);
-  assert(!(await shown()), 'a wall clock set back while hidden kept the revealed password');
-  await page.evaluate(() => {
-    Object.defineProperty(performance, 'now', {
-      configurable: true,
-      writable: true,
-      value: window.__checkRealPerformanceNow,
-    });
-    delete window.__checkRealPerformanceNow;
-  });
+  assert(!(await returnPastLimit()), 'a wall clock set back while hidden kept the revealed password');
   await page.clock.setSystemTime(wallBefore);
 
   // 7d. The session ends in another tab while the password is shown: cleared at once.
@@ -1542,9 +1594,9 @@ async function checkRevealThroughTabSwitch(page, context) {
 }
 
 (async () => {
-  const browser = await chromium.launch({
+  const browser = await playwright[engine].launch({
     headless: true,
-    ...(chromePath ? { executablePath: chromePath } : {}),
+    ...(engine === 'chromium' && chromePath ? { executablePath: chromePath } : {}),
   });
   const contexts = [];
 
