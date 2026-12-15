@@ -109,6 +109,14 @@ DEFAULT_AUDIT_RETENTION_DAYS = 25 * 366
 # Not zero: a clinic acting on a deletion obligation still needs enough trail to investigate a
 # live incident, and a value under a month makes the security log useless for that.
 MIN_AUDIT_RETENTION_DAYS = 30
+# How long a paid, withdrawn or expired payment request is kept before the cleanup job deletes it.
+# CRA requires business records for 6 years after the end of the tax year they relate to, so a
+# request made on 1 January is needed until the end of that year plus 6; seven calendar years from
+# the date the request ended covers that with a year's margin. The floor is the default: a shorter
+# window could delete a record the clinic still has to produce, so it is not offered. Open
+# requests are never deleted, whatever their age.
+DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS = 7
+MAX_PAYMENT_REQUEST_RETENTION_YEARS = 50
 # Loopback only: a Host header an attacker could poison into a patient-visible link is useless if
 # it points back at the patient's own machine. Real deployments add pod IPs/service names here.
 # "[::1]" was listed here and could never match. Starlette's TrustedHostMiddleware derives the host
@@ -651,6 +659,13 @@ class Settings(BaseSettings):
         le=100 * 366,
     )
     allow_short_audit_retention: bool = False
+    # Whole calendar years, counted from the day a request was paid, withdrawn or expired. See
+    # DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS for why seven is both the default and the floor.
+    payment_request_retention_years: int = Field(
+        default=DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS,
+        ge=DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS,
+        le=MAX_PAYMENT_REQUEST_RETENTION_YEARS,
+    )
     maintenance_mode: bool = False
     maintenance_retry_after_seconds: int = Field(default=5 * 60, ge=60, le=24 * 60 * 60)
 
