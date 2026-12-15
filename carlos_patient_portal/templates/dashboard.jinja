@@ -63,7 +63,8 @@
               class="module-link{% if module.is_active %} selected{% endif %}"
               href="{{ module.href }}"
               {% if module.is_active %}aria-current="page"{% endif %}
-            >{{ module.label }}</a>
+              {% if module.short_label %}aria-label="{{ module.label }}" title="{{ module.label }}"{% endif %}
+            >{% if module.short_label %}<span class="module-label-full">{{ module.label }}</span><span class="module-label-short">{{ module.short_label }}</span>{% else %}{{ module.label }}{% endif %}</a>
           {% endfor %}
         </nav>
 

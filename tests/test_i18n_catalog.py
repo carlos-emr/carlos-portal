@@ -185,7 +185,7 @@ def test_complete_locales_define_every_key_and_plural_form(code: str) -> None:
 
 # Values a translation may share with English: brand names and codes in every language, plus the
 # few words a given language spells as English does.
-ENGLISH_ALLOWED_VERBATIM = frozenset({"CARLOS", "SMS", "OK", "MFA"})
+ENGLISH_ALLOWED_VERBATIM = frozenset({"CARLOS", "SMS", "OK", "MFA", "myCarlos"})
 ENGLISH_ALLOWED_VERBATIM_BY_LOCALE: dict[str, frozenset[str]] = {
     "fr": frozenset(
         {"Documents", "Messages", "Code", "Page", "{minutes} minute", "{minutes} minutes"}
@@ -244,7 +244,7 @@ def test_every_literal_key_a_template_or_route_reads_exists_in_english() -> None
         used |= set(
             re.findall(r'\b(?:heading_key|message_key|error_key)=\s*"([a-z0-9_]+)"', source)
         )
-        used |= set(re.findall(r'"label_key":\s*"([a-z0-9_]+)"', source))
+        used |= set(re.findall(r'"(?:short_)?label_key":\s*"([a-z0-9_]+)"', source))
         # A plural_text() base needs at least its `_other` form.
         plural_bases = re.findall(
             r'plural_text\(\s*[^,()]+(?:\([^()]*\))?,\s*"([a-z0-9_]+)"', source

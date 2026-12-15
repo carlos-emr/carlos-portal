@@ -298,6 +298,7 @@ TEXT: dict[str, str] = {
     "email_password_page_indicator": "Strona {page} z {total_pages}",
     "email_password_pages": "Strony haseł dokumentów",
     "email_passwords": "Hasła dokumentów",
+    "email_passwords_short": "Hasła",
     "email_passwords_region": "Hasła dokumentów",
     "forgot_username_password": "Problem z nazwą użytkownika lub hasłem?",
     "forgot_username_help": (
@@ -627,6 +628,7 @@ MYCARLOS_TEXT: dict[str, str] = {
         "Kod logowania został niedawno wysłany. Proszę odczekać przed poproszeniem o kolejny."
     ),
     "mycarlos_link": "Proszę połączyć myCarlos",
+    "mycarlos_link_short": "myCarlos",
     "mycarlos_devices": "Połączone urządzenia",
     "mycarlos_instruction": (
         "W myCarlos proszę wybrać opcję połączenia z portalem swojej przychodni, a następnie "

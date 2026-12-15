@@ -259,12 +259,17 @@ MFA_PENDING_COOKIE_PATH = "/auth"
 PORTAL_SESSION_COOKIE_PATH = PORTAL_ROOT_PATH
 
 
+# A section's `short_label_key` names the shorter tab label a phone shows ("Passwords"), where the
+# meaning survives without the rest. The short label must be part of the full one in every
+# language: the full label stays the link's accessible name, and a spoken command naming what is on
+# screen has to match it (WCAG 2.5.3).
 PORTAL_MODULES = (
     {"slug": "dashboard", "label_key": "dashboard", "route_name": "portal_dashboard"},
     {"slug": "account", "label_key": "account", "route_name": "portal_account"},
     {
         "slug": "email-passwords",
         "label_key": "email_passwords",
+        "short_label_key": "email_passwords_short",
         "route_name": "portal_email_passwords",
     },
     {"slug": "messages", "label_key": "messages", "route_name": "portal_messages"},
@@ -1234,13 +1239,21 @@ def portal_modules(
     modules = PORTAL_MODULES
     if mycarlos_enabled:
         modules += (
-            {"slug": "mycarlos", "label_key": "mycarlos_link", "route_name": "portal_mycarlos"},
+            {
+                "slug": "mycarlos",
+                "label_key": "mycarlos_link",
+                "short_label_key": "mycarlos_link_short",
+                "route_name": "portal_mycarlos",
+            },
         )
     return tuple(
         {
             **module,
             "href": request.url_for(str(module["route_name"])).path,
             "label": text[module["label_key"]],
+            "short_label": (
+                text[str(module["short_label_key"])] if "short_label_key" in module else None
+            ),
             "is_active": module["slug"] == active_module,
         }
         for module in modules
