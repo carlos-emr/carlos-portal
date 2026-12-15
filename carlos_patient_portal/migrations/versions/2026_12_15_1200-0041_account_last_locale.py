@@ -19,7 +19,8 @@ language to write them in. `last_locale` is set at each sign-in (password, or pa
 to the language the patient was using, and the notices are sent in it. Existing rows start empty:
 the default language, as before, until the patient next signs in. Nothing is rewritten.
 
-Downgrade drops the column; the notices go back to the default language.
+Downgrade drops the column in place (no table rebuild); the notices go back to the default
+language.
 
 Numbered 0041 after the open 0038-0040; it follows main's head (0033) for now. Renumber at merge:
 it must follow whichever of those merges last, so the line keeps one head.
@@ -51,5 +52,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table(_ACCOUNTS) as batch_op:
-        batch_op.drop_column("last_locale")
+    # Dropped in place, not in batch mode: on SQLite a batch drop rebuilds the accounts table, and
+    # dropping the old copy fails while other rows reference it and foreign keys are on (a caller
+    # migrating inside its own transaction, see env.py). SQLite (3.35 and later) and PostgreSQL both
+    # drop a plain column that no index or constraint names in place.
+    op.drop_column(_ACCOUNTS, "last_locale")
