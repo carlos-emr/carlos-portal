@@ -217,6 +217,7 @@ TEXT: dict[str, str] = {
     "dashboard_messages_description": (
         "Requests from your clinic, such as a reminder to book an appointment."
     ),
+    "dashboard_preferences_description": "Choose how the portal looks and its language.",
     "date_from": "From date",
     "date_format_error": "Enter valid from and to dates.",
     "filter_error": "Enter valid filters.",

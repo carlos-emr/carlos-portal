@@ -162,6 +162,7 @@
     .skip-link,
     .module-tile,
     .module-link,
+    .dashboard-return,
     .text-tab,
     .message-row
   ) {
@@ -970,6 +971,42 @@ a.module-tile:focus-visible {
   font-weight: bold;
 }
 
+/* Phone navigation (the max-width: 640px block below). The module tabs need 621 to 870px of width
+   in English, French, Spanish, Polish and Portuguese with default text, and twice that with 200%
+   text: more than the 640px at which the sidebar becomes a row, so on a phone the row would scroll
+   sideways in most languages. There the tabs are hidden; the dashboard's cards lead into every
+   section, and a "← Dashboard" link at the top of each section leads back. Both are hidden here,
+   at wider sizes, where the sidebar shows every tab. */
+.dashboard-return,
+.module-tile-phone-only {
+  display: none;
+}
+
+.dashboard-return {
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  margin-bottom: 0.75rem;
+  padding: 0 0.875rem 0 0.625rem;
+  color: var(--brand-text);
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  font-weight: bold;
+  text-decoration: none;
+}
+
+.dashboard-return:hover,
+.dashboard-return:focus-visible {
+  border-color: var(--carlos-blue);
+}
+
+.dashboard-return:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 /* Keep the fixed sidebar at tablet widths, but reduce the dashboard card grid before its three
    180px minimum columns can force the document wider than the viewport. */
 @media (min-width: 641px) and (max-width: 900px) {
@@ -1439,24 +1476,20 @@ a.module-tile:focus-visible {
 
   .dashboard-layout {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
+  /* No tab row on a phone: see "Phone navigation" above. */
   .module-nav {
-    align-items: center;
-    flex-direction: row;
-    gap: 4px;
-    overflow-x: auto;
-    padding: 8px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border-soft);
+    display: none;
   }
 
-  .module-link {
-    flex: 0 0 auto;
-    min-height: 34px;
-    padding: 8px 10px;
-    white-space: nowrap;
+  .dashboard-return {
+    display: inline-flex;
+  }
+
+  .module-tile-phone-only {
+    display: grid;
   }
 
   .module-workspace {
