@@ -228,6 +228,10 @@ python tests/seed_browser_account.py
 npm run test:patient-portal-account-playwright
 ```
 
+It runs in Chromium unless `PORTAL_BROWSER=firefox` or `PORTAL_BROWSER=webkit` says otherwise. With no
+SMTP host the portal writes its mail to the development outbox, and the check reads its codes from
+there.
+
 A third live check covers the sign-in and session flows the smoke test does not drive: a code sent
 by SMS (captured by `scripts/patient-portal-sms-capture.js`, a loopback webhook the portal posts to,
 so no SMS provider is needed), Resend after the cooldown, a phone change confirmed by SMS, the
