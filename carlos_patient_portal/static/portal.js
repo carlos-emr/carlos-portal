@@ -681,3 +681,16 @@ const showCurrentModuleTab = () => {
   }
 };
 showCurrentModuleTab();
+// Turning a phone from landscape to portrait narrows the row after load, and the current tab can
+// fall past its edge again: the same scroll runs once the width has settled. A change of height
+// alone (a phone's address bar showing or hiding) leaves the row as the reader scrolled it.
+let moduleNavWidth = window.innerWidth;
+let moduleNavTimer = 0;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === moduleNavWidth) {
+    return;
+  }
+  moduleNavWidth = window.innerWidth;
+  window.clearTimeout(moduleNavTimer);
+  moduleNavTimer = window.setTimeout(showCurrentModuleTab, 150);
+});
