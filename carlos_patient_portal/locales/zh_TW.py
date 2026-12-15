@@ -261,6 +261,8 @@ TEXT: dict[str, str] = {
     "mfa_settings": "兩步驟驗證設定",
     "mfa_sms": "簡訊",
     "mfa_sms_rate": "簡訊驗證碼每五分鐘最多可重新傳送一次。",
+    "mfa_sms_unavailable_no_phone": "請先新增並確認電話號碼。",
+    "mfa_sms_unavailable_off": "無法使用簡訊驗證碼。",
     "mfa_verify": "驗證",
     "mfa_verification_failed": "無法完成兩步驟驗證。",
     "modal_close": "確定",

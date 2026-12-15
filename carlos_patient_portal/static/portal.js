@@ -694,3 +694,22 @@ window.addEventListener("resize", () => {
   window.clearTimeout(moduleNavTimer);
   moduleNavTimer = window.setTimeout(showCurrentModuleTab, 150);
 });
+
+// After an Account form, the page opens at the section that shows the result (the redirect's
+// fragment). A message already in the page when it loads is not announced, so the focus moves to
+// it: a screen reader then reads it, and the next Tab continues from that section's form.
+// The browser goes to the fragment's section when the page has loaded, and that takes the focus
+// away from whatever held it. So the focus moves only after the load, one turn later.
+const focusSectionNotice = () => {
+  const notice = document.querySelector("[data-focus-on-load]");
+  if (!(notice instanceof HTMLElement)) {
+    return;
+  }
+  const focusNotice = () => window.setTimeout(() => notice.focus(), 0);
+  if (document.readyState === "complete") {
+    focusNotice();
+  } else {
+    window.addEventListener("load", focusNotice, { once: true });
+  }
+};
+focusSectionNotice();

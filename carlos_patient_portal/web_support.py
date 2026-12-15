@@ -26,6 +26,7 @@ database session, or performs I/O beyond rendering a template.
 import json
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import date, timedelta
 from hashlib import sha256
 from hmac import new as new_hmac
@@ -287,6 +288,106 @@ ACCOUNT_NOTICE_MESSAGE_KEYS = {
     "no-change": "account_status_no_change",
     "password-updated": "account_status_password_updated",
 }
+
+# Where each Account result is shown (#251): in the section whose form produced it, never at the
+# top of the page. A value is the section's id on the page and the redirect's fragment.
+ACCOUNT_SECTION_PASSWORD = "password"
+ACCOUNT_SECTION_CONTACT = "contact"
+ACCOUNT_SECTION_PHONE_CONFIRMATION = "phone-confirmation"
+ACCOUNT_SECTION_MFA = "mfa"
+# The two "contact-updated" results are kept for links made before a finished contact change
+# signed the patient out: no route sends the Account page there now, but an old link still
+# shows its text in the Contact section.
+ACCOUNT_NOTICE_SECTIONS = {
+    "password-updated": ACCOUNT_SECTION_PASSWORD,
+    "contact-updated": ACCOUNT_SECTION_CONTACT,
+    "contact-updated-notice-failed": ACCOUNT_SECTION_CONTACT,
+    "contact-confirmation-required": ACCOUNT_SECTION_CONTACT,
+    "email-confirmation-required": ACCOUNT_SECTION_CONTACT,
+    "email-confirmation-notice-failed": ACCOUNT_SECTION_CONTACT,
+    "phone-confirmation-required": ACCOUNT_SECTION_PHONE_CONFIRMATION,
+    "phone-confirmation-invalid": ACCOUNT_SECTION_PHONE_CONFIRMATION,
+    "phone-confirmation-notice-failed": ACCOUNT_SECTION_PHONE_CONFIRMATION,
+    "phone-confirmation-rate-limited": ACCOUNT_SECTION_PHONE_CONFIRMATION,
+    "mfa-updated": ACCOUNT_SECTION_MFA,
+}
+# "no-change" belongs to whichever form was submitted, which the redirect names.
+ACCOUNT_NO_CHANGE_STATUS = "no-change"
+ACCOUNT_NO_CHANGE_SECTIONS = frozenset(
+    {ACCOUNT_SECTION_PASSWORD, ACCOUNT_SECTION_CONTACT, ACCOUNT_SECTION_MFA}
+)
+# Results that say something did not happen: announced as an alert and styled as an error.
+ACCOUNT_ERROR_STATUSES = frozenset(
+    {
+        "contact-updated-notice-failed",
+        "email-confirmation-notice-failed",
+        "phone-confirmation-invalid",
+        "phone-confirmation-notice-failed",
+        "phone-confirmation-rate-limited",
+    }
+)
+
+
+@dataclass(frozen=True)
+class AccountSectionNotice:
+    """One Account form's result, and the section of the page that shows it."""
+
+    message: str
+    section: str
+    is_error: bool
+
+
+def account_notice_section(status_key: str, submitted_section: str | None = None) -> str | None:
+    """The section that shows this status, or None for a status the Account page does not show.
+
+    ``submitted_section`` matters only for "no-change"; a missing or unknown one falls back to
+    Contact information, the form that reports no change today.
+    """
+    if status_key == ACCOUNT_NO_CHANGE_STATUS:
+        if submitted_section in ACCOUNT_NO_CHANGE_SECTIONS:
+            return submitted_section
+        return ACCOUNT_SECTION_CONTACT
+    return ACCOUNT_NOTICE_SECTIONS.get(status_key)
+
+
+def account_section_notice(
+    text: Mapping[str, str], status_key: str | None, submitted_section: str | None = None
+) -> AccountSectionNotice | None:
+    """The notice for ``?status=`` on the Account page, placed in its section."""
+    if not status_key:
+        return None
+    section = account_notice_section(status_key, submitted_section)
+    message = text.get(ACCOUNT_NOTICE_MESSAGE_KEYS.get(status_key, ""))
+    if section is None or not message:
+        return None
+    return AccountSectionNotice(
+        message=message, section=section, is_error=status_key in ACCOUNT_ERROR_STATUSES
+    )
+
+
+def account_form_error_notice(message: str, form_path: str) -> AccountSectionNotice | None:
+    """A refused Account form's error, placed in the section of the form that was sent.
+
+    A refused form is answered in place (400 or 403), with no redirect, so the section comes from
+    the form's own address. ``None`` for an address that is not one of the three forms.
+    """
+    section = {
+        "password": ACCOUNT_SECTION_PASSWORD,
+        "contact": ACCOUNT_SECTION_CONTACT,
+        "mfa": ACCOUNT_SECTION_MFA,
+    }.get(form_path.rstrip("/").rsplit("/", 1)[-1])
+    if section is None:
+        return None
+    return AccountSectionNotice(message=message, section=section, is_error=True)
+
+
+def account_status_location(account_path: str, status_key: str, section: str | None = None) -> str:
+    """The Account address a form redirects to: the status, and its section as the fragment."""
+    target = account_notice_section(status_key, section)
+    query = f"?status={status_key}"
+    if status_key == ACCOUNT_NO_CHANGE_STATUS and target is not None:
+        query += f"&section={target}"
+    return f"{account_path}{query}" + (f"#{target}" if target else "")
 
 
 VALIDATION_ERROR_PRIVATE_FIELDS = {"ctx", "input"}
@@ -1155,6 +1256,7 @@ def portal_template_context(
     csrf_token: str,
     sms_mfa_available: bool,
     account_notice: str | None = None,
+    account_section_notice: AccountSectionNotice | None = None,
     account_error: str | None = None,
     email_passwords: EmailPasswordDashboardViewModel | None = None,
     messages: MessagesViewModel | None = None,
@@ -1191,6 +1293,7 @@ def portal_template_context(
         "modules": modules,
         "csrf_token": csrf_token,
         "account_notice": account_notice,
+        "account_section_notice": account_section_notice,
         "account_error": account_error,
         "sms_mfa_available": sms_mfa_available and account.phone_number is not None,
         "email_mfa_available": settings.is_development,

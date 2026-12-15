@@ -607,11 +607,19 @@ The routes:
 - `POST /api/mycarlos/availability/waiting`, body exactly `{"key_id"}` (the assertion's `kid`).
   - **200**, with exactly `{"waiting": true}` or `{"waiting":false}`. Both are 17 bytes, so their
     size never tells them apart. True while a not-expired copy is `waiting` for the device.
+  - **With `X-MyCarlos-Waiting-Expiry: 1`** (mycarlos#726), the answer also says when the earliest
+    of those copies expires, so the app can name the date by which to unlock:
+    `{"waiting": true,"expires_at":1800000000}`, Unix seconds. With nothing waiting it is
+    `{"waiting":false}`, with no `expires_at`, padded with spaces to the same 41 bytes. Any other
+    header value gets the answer above. It is a header, not a query or a body field, because a
+    Portal without it ignores it, while either of those gets a 404, which the app reads as its
+    key being gone.
   - **429** `{"detail": "too soon"}` with `Retry-After`, less than 120 seconds after the key's
     last answer. It still uses up the assertion.
   - **404** `{"detail": "not found"}` for every other refusal: a bad, expired or replayed
     assertion, an unknown or revoked key, or a removed device.
-  - The answer carries no count, no delivery id, no name, date or clinic name.
+  - The answer carries no count, no delivery id, no name or clinic name, and no date but the
+    opt-in `expires_at` above: a time only, which names no document.
 - `DELETE /api/mycarlos/availability/waiting`, body exactly `{"key_id"}`: the key gives itself up
   (a locked app turning its tray notices off). 200 `{"revoked": true}`; afterwards, only 404.
 

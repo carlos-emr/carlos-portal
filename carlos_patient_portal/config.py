@@ -1463,17 +1463,24 @@ class Settings(BaseSettings):
         """Where the clinic footer audit is kept: the configured directory, if any.
 
         Unconfigured, only a development portal whose mail goes to the development outbox (no SMTP
-        host) has a default, `patient-portal-development-footer-audit` in the system temp
-        directory, so its sign-in codes still reach the outbox with their audit record. Mail that
-        leaves the machine never uses it: a development SMTP sender, like production, needs the
-        configured directory.
+        host) has a default, `patient-portal-development-footer-audit-<clinic id>` in the system
+        temp directory, so its sign-in codes still reach the outbox with their audit record. Mail
+        that leaves the machine never uses it: a development SMTP sender, like production, needs
+        the configured directory.
+
+        The default is one folder per clinic id. The audit store claims a folder for the first
+        clinic that writes to it and refuses any other, so one shared folder would stop every
+        email, sign-in codes included, of a second development portal run under another clinic id
+        (#257). A clinic id is letters, digits, dots, underscores and hyphens, so it is one path
+        segment as it stands.
         """
         if self.email_footer_audit_directory is not None:
             return self.email_footer_audit_directory
         if self.is_development and self.smtp_host is None and self.development_mail_outbox:
             # Resolved, because the audit store refuses a directory reached through a link.
             return str(
-                Path(tempfile.gettempdir()).resolve() / "patient-portal-development-footer-audit"
+                Path(tempfile.gettempdir()).resolve()
+                / f"patient-portal-development-footer-audit-{self.clinic_id}"
             )
         return None
 

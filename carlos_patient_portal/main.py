@@ -137,6 +137,8 @@ from carlos_patient_portal.web_support import (
     PORTAL_SESSION_COOKIE_PATH,
     SECURITY_HEADERS,
     SERVICE_UNAVAILABLE_DETAIL,
+    AccountSectionNotice,
+    account_form_error_notice,
     clear_portal_session_cookie,
     constant_time_text_equals,
     create_csrf_token,
@@ -972,6 +974,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         active_module: str,
         status_code: int = status.HTTP_200_OK,
         account_notice: str | None = None,
+        account_section_notice: AccountSectionNotice | None = None,
         account_error: str | None = None,
         email_password_search: str | None = None,
         email_password_provider: str | None = None,
@@ -1105,6 +1108,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 csrf_token=csrf_token,
                 sms_mfa_available=runtime.sms_sender is not None,
                 account_notice=account_notice,
+                account_section_notice=account_section_notice,
                 account_error=account_error,
                 email_passwords=email_passwords,
                 messages=messages,
@@ -1162,12 +1166,17 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         *,
         status_code: int,
     ) -> Response:
+        # The error goes in the section of the form that was refused (#251). The line at the top
+        # of the page is kept only for an address that is none of the three forms.
+        message = portal_text(request_locale(request))["account_change_error"]
+        notice = account_form_error_notice(message, request.url.path)
         return render_portal_page(
             request,
             session,
             active_module="account",
             status_code=status_code,
-            account_error=portal_text(request_locale(request))["account_change_error"],
+            account_section_notice=notice,
+            account_error=None if notice else message,
         )
 
     return RouteDependencies(

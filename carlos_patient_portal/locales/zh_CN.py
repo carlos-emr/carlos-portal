@@ -258,6 +258,8 @@ TEXT: dict[str, str] = {
     "mfa_settings": "两步验证设置",
     "mfa_sms": "短信",
     "mfa_sms_rate": "短信验证码每五分钟最多可重新发送一次。",
+    "mfa_sms_unavailable_no_phone": "请先添加并确认电话号码。",
+    "mfa_sms_unavailable_off": "无法使用短信验证码。",
     "mfa_verify": "验证",
     "mfa_verification_failed": "无法完成两步验证。",
     "modal_close": "确定",
