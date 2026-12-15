@@ -361,7 +361,8 @@ async function assertLargeWorkspaceFits(page, surface, themeChoices = 0) {
 // fourth) began past its right edge (#266). Every module page, loaded at 390px with the default
 // text and again with 200% text, shows its whole current tab inside the row's visible box,
 // without the page itself having moved; so does the last tab when the screen narrows from 844px
-// to 390px after its page loaded, as a phone turned to portrait does.
+// to 390px after its page loaded, as a phone turned to portrait does; and a change of height alone
+// leaves the row where the reader scrolled it.
 // Where the module row's current tab is, against the row's visible box, and whether the page moved.
 async function currentModuleTabView(page) {
   return page.evaluate(() => {
@@ -438,6 +439,14 @@ async function assertCurrentModuleTabInView(page) {
       `${modules[last].label} loaded at 844px, then turned to 390px`,
     );
     await page.screenshot({ path: screenshotPath('patient-portal-current-tab-844-to-390') });
+    // A change of height alone (a phone's address bar showing or hiding) leaves the row where the
+    // reader scrolled it: back to its start here, and it stays there.
+    await page.locator('.module-nav').evaluate((nav) => { nav.scrollLeft = 0; });
+    await page.setViewportSize({ width: 390, height: viewport.height - 120 });
+    await page.waitForTimeout(400);
+    const keptScroll = await page.locator('.module-nav').evaluate((nav) => nav.scrollLeft);
+    assert(keptScroll === 0,
+      `a change of height alone scrolled the tab row the reader had put back (scrollLeft ${keptScroll})`);
   } finally {
     await session.send('Page.setFontSizes', { fontSizes: { standard: defaultTextSize } });
     await session.detach();
