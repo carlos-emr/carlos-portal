@@ -49,6 +49,7 @@ from carlos_patient_portal.credentials import (
     validate_username,
     verify_password,
 )
+from carlos_patient_portal.i18n import normalize_locale
 from carlos_patient_portal.identity import normalize_email
 from carlos_patient_portal.invites import normalize_clinic_id, normalize_staff_actor
 from carlos_patient_portal.models import (
@@ -638,6 +639,18 @@ def lock_account(
         )
 
 
+def remember_sign_in_locale(account: PatientPortalAccount, locale: str | None) -> None:
+    """Keep the display language the patient signed in with, for notices queued while away.
+
+    Only at a completed sign-in: the language links are CSRF-free GETs that change only a cookie,
+    so a forged one can never reach what is stored on the account. A missing or unsupported value
+    leaves the language kept before.
+    """
+    supported = normalize_locale(locale)
+    if supported is not None:
+        account.last_locale = supported
+
+
 def create_patient_session(
     session: Session,
     account: PatientPortalAccount,
@@ -800,6 +813,7 @@ def start_login(
     clinic_id: str,
     delivery_method: str | None = None,
     resume_challenge_token: str | None = None,
+    locale: str | None = None,
 ) -> LoginResult:
     now = utc_now()
     try:
@@ -999,6 +1013,7 @@ def start_login(
         now=now,
     )
     account.last_login_at = now
+    remember_sign_in_locale(account, locale)
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_LOGIN,
@@ -1465,6 +1480,7 @@ def verify_mfa_challenge(
     challenge_token_secret: str,
     session_token_secret: str,
     code_secret: str,
+    locale: str | None = None,
 ) -> str:
     now = utc_now()
     challenge = get_mfa_challenge_for_token(
@@ -1565,6 +1581,7 @@ def verify_mfa_challenge(
         now=now,
     )
     account.last_login_at = now
+    remember_sign_in_locale(account, locale)
     account.failed_login_count = 0
     account.failed_mfa_count = 0
     account.updated_at = now

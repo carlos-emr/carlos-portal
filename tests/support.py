@@ -561,7 +561,12 @@ class RecordingPortalEmailSender:
             raise PortalEmailDeliveryError("simulated delivery failure")
 
     def send_booking_prompt_notice(
-        self, *, recipient: str, sign_in_url: str, message_id: str | None = None
+        self,
+        *,
+        recipient: str,
+        sign_in_url: str,
+        message_id: str | None = None,
+        locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
         message: dict[str, object] = {
             "recipient": recipient,
@@ -570,12 +575,19 @@ class RecordingPortalEmailSender:
         }
         if message_id is not None:
             message["message_id"] = message_id
+        if locale != DEFAULT_OUTBOUND_LOCALE:
+            message["locale"] = locale
         self.messages.append(message)
         if self.fail:
             raise PortalEmailDeliveryError("simulated delivery failure")
 
     def send_booking_prompt_update_notice(
-        self, *, recipient: str, sign_in_url: str, message_id: str | None = None
+        self,
+        *,
+        recipient: str,
+        sign_in_url: str,
+        message_id: str | None = None,
+        locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
         message: dict[str, object] = {
             "recipient": recipient,
@@ -584,6 +596,8 @@ class RecordingPortalEmailSender:
         }
         if message_id is not None:
             message["message_id"] = message_id
+        if locale != DEFAULT_OUTBOUND_LOCALE:
+            message["locale"] = locale
         self.messages.append(message)
         if self.fail:
             raise PortalEmailDeliveryError("simulated delivery failure")

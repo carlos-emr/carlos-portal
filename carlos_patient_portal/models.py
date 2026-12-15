@@ -421,6 +421,10 @@ class PatientPortalAccount(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    # The display language the patient last signed in with, one of SUPPORTED_LOCALES' codes: the
+    # clinic queues booking notices while the patient is away, and they are written in it. None
+    # until the patient's first sign-in that records it: the default language.
+    last_locale: Mapped[str | None] = mapped_column(String(16), nullable=True)
     last_mfa_email_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,

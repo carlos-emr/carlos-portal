@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 CARLOS Contributors. All Rights Reserved.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU Affero General Public License as published by the Free Software Foundation, either version 3
+# of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""Each account keeps the display language its patient last signed in with.
+
+Booking notices are queued by the clinic while the patient is away, so no request says which
+language to write them in. `last_locale` is set at each sign-in (password, or password and code)
+to the language the patient was using, and the notices are sent in it. Existing rows start empty:
+the default language, as before, until the patient next signs in. Nothing is rewritten.
+
+Downgrade drops the column; the notices go back to the default language.
+
+Numbered 0041 after the open 0038-0040; it follows main's head (0033) for now. Renumber at merge:
+it must follow whichever of those merges last, so the line keeps one head.
+
+Revision ID: 0041_account_last_locale
+Revises: 0033_blank_signup_card_hashes
+Create Date: 2026-12-15 12:00:00+00:00
+"""
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+
+_ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
+    "revision": "0041_account_last_locale",
+    "down_revision": "0033_blank_signup_card_hashes",
+    "branch_labels": None,
+    "depends_on": None,
+}
+globals().update(_ALEMBIC_REVISION_IDENTIFIERS)
+
+_ACCOUNTS = "patient_portal_accounts"
+
+
+def upgrade() -> None:
+    with op.batch_alter_table(_ACCOUNTS) as batch_op:
+        batch_op.add_column(sa.Column("last_locale", sa.String(length=16), nullable=True))
+
+
+def downgrade() -> None:
+    with op.batch_alter_table(_ACCOUNTS) as batch_op:
+        batch_op.drop_column("last_locale")
