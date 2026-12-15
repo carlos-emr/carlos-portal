@@ -254,7 +254,10 @@ def register_internal_payment_request_routes(
         session: Annotated[Session, deps.session_dependency],
     ) -> dict[str, object]:
         # The replacement after a payment changed the balance: the staff create's rules and
-        # answers, with the job as the audited actor.
+        # answers, with the job as the audited actor. An invoice reference names one request
+        # whatever its state, so the replacement carries a new reference (CARLOS makes one);
+        # reusing the withdrawn request's reference is refused with a 409. Nothing here ties
+        # the create to a withdrawal: the settlement key can create a request for any patient.
         return _create(
             session,
             demographic_no,
