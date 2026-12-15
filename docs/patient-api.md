@@ -369,7 +369,8 @@ any other: each line carries the current clinic footer (`footer`), or, for a sig
 password reset during a footer outage, why it has none (`footer_skipped`), and takes the same
 footer audit record as SMTP ([clinic email footer](clinic-email-footer.md)). Its audit record is
 kept in `PATIENT_PORTAL_EMAIL_FOOTER_AUDIT_DIRECTORY`, or, unset, in a private
-`patient-portal-development-footer-audit` folder in the system temp directory. With no footer source
+`patient-portal-development-footer-audit-<clinic id>` folder in the system temp directory (one per
+clinic id, so two development portals with different clinic ids do not share it). With no footer source
 configured, sign-in codes and resets still reach the outbox (`footer_skipped: "config"`) and every
 other email is refused, as over SMTP. The database
 stores keyed hashes of MFA codes, reset tokens, and session tokens. Sign-in, MFA, reset, lockout,
