@@ -530,7 +530,7 @@ async function checkWrongPasswordsAndLockout(page, context) {
   }
 
   // Each refusal re-renders the account page in place (portal.py render_account_change_error):
-  // same URL as the form's action, the generic error, nothing typed echoed back, still signed in,
+  // same URL as the form's action, the wrong-password error, nothing typed echoed back, still signed in,
   // and the stored address unchanged.
   async function assertStepUpRefused(response, actionPath, surface) {
     assert(response.status() === 403,
@@ -538,9 +538,10 @@ async function checkWrongPasswordsAndLockout(page, context) {
     assert(atPath(page, portalPathname(actionPath)), `${surface} refusal left ${page.url()}`);
     await page.getByRole('heading', { name: t('account'), exact: true }).waitFor();
     const alerts = page.locator('.module-workspace [role="alert"]');
+    // A wrong current password that did not lock the account is named as such (#262).
     assert(await alerts.count() === 1
-      && (await alerts.innerText()).trim() === t('account_change_error'),
-    `${surface} refusal should show exactly the account-change error`);
+      && (await alerts.innerText()).trim() === t('account_current_password_wrong'),
+    `${surface} refusal should say to check the current password`);
     assert(await page.locator('.module-workspace [role="status"]').count() === 0,
       `${surface} refusal must not show a success notice`);
     const typedPasswords = await page.locator('input[type="password"]').evaluateAll(

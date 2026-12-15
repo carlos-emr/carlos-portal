@@ -203,12 +203,36 @@ def _password_skeleton(value: str) -> str:
     return PASSWORD_SKELETON_PATTERN.sub("", normalized)
 
 
+PASSWORD_RULE_TOO_SHORT = "too_short"
+PASSWORD_RULE_TOO_LONG = "too_long"
+PASSWORD_RULE_TOO_COMMON = "too_common"
+PASSWORD_RULE_ACCOUNT_INFORMATION = "account_information"
+
+
+class PasswordPolicyError(ValueError):
+    """A new password failed one of the published password rules.
+
+    `rule` names which one, so a page can say what to change (#262). It is still a ValueError,
+    with the same message as before, for callers that only need to know it was refused.
+    """
+
+    def __init__(self, rule: str, message: str) -> None:
+        super().__init__(message)
+        self.rule = rule
+
+
 def validate_password(password: str, *, context_values: tuple[str, ...] = ()) -> str:
     """Apply NIST-style length and offline blocklist checks without composition rules."""
     if len(password) < MIN_PASSWORD_LENGTH:
-        raise ValueError(f"password must be at least {MIN_PASSWORD_LENGTH} characters")
+        raise PasswordPolicyError(
+            PASSWORD_RULE_TOO_SHORT,
+            f"password must be at least {MIN_PASSWORD_LENGTH} characters",
+        )
     if len(password) > MAX_PASSWORD_LENGTH:
-        raise ValueError(f"password must be {MAX_PASSWORD_LENGTH} characters or fewer")
+        raise PasswordPolicyError(
+            PASSWORD_RULE_TOO_LONG,
+            f"password must be {MAX_PASSWORD_LENGTH} characters or fewer",
+        )
     compact = _password_compact(password)
     skeleton = _password_skeleton(password)
     repeated_short_unit = any(
@@ -232,11 +256,16 @@ def validate_password(password: str, *, context_values: tuple[str, ...] = ()) ->
         or repeated_short_unit
         or (bool(compact) and any(compact in sequence for sequence in predictable_sequences))
     ):
-        raise ValueError("password is too common or easily guessed")
+        raise PasswordPolicyError(
+            PASSWORD_RULE_TOO_COMMON, "password is too common or easily guessed"
+        )
     for context_value in context_values:
         context_skeleton = _password_skeleton(context_value)
         if len(context_skeleton) >= 4 and context_skeleton in skeleton:
-            raise ValueError("password must not contain account or clinic information")
+            raise PasswordPolicyError(
+                PASSWORD_RULE_ACCOUNT_INFORMATION,
+                "password must not contain account or clinic information",
+            )
     # The small explicit set above catches service-specific derivatives efficiently; zxcvbn adds
     # an offline corpus of common passwords, names and English words plus spatial/repeat/sequence
     # matching. A score below 3 represents a pattern an online attacker is likely to reach within
@@ -244,5 +273,7 @@ def validate_password(password: str, *, context_values: tuple[str, ...] = ()) ->
     # passphrases remain valid without requiring capitals, digits, or punctuation.
     strength_sample = password[:PASSWORD_STRENGTH_ANALYSIS_LENGTH]
     if int(zxcvbn(strength_sample)["score"]) < MIN_PASSWORD_STRENGTH_SCORE:
-        raise ValueError("password is too common or easily guessed")
+        raise PasswordPolicyError(
+            PASSWORD_RULE_TOO_COMMON, "password is too common or easily guessed"
+        )
     return password
