@@ -13,6 +13,23 @@ const announce = (message) => {
   }, 60);
 };
 
+// The Messages search reloads the page, and a polite live region that already holds its words when
+// the page loads is often not read out. Its own region (the status line under the search box) is
+// emptied and refilled once after load, as `announce` does, so the new result count is read. Without
+// this script the count is still on the page.
+const refreshSearchStatus = () => {
+  const status = document.getElementById("message-search-status");
+  const words = status ? status.textContent : "";
+  if (!status || !words) {
+    return;
+  }
+  status.textContent = "";
+  window.setTimeout(() => {
+    status.textContent = words;
+  }, 60);
+};
+refreshSearchStatus();
+
 // A revealed password must not outlive the page's session, nor stay on a page left hidden
 // (carlos-emr/mycarlos#194). It is cleared at once when the session ends (signing out here or in
 // another tab of this browser) and when the page itself goes (it is left, or put in the

@@ -122,6 +122,10 @@ class BookingPromptViewModel:
     sent_at: str
     is_new: bool
     booking: BookingOfferViewModel | None = None
+    # The sent time for a <time datetime> (UTC, ISO 8601); `sent_at` is the words.
+    sent_iso: str = ""
+    # Not answered yet: no time picked or declined (the list's "Needs action").
+    needs_action: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,24 +148,58 @@ class PaymentRequestViewModel:
     sent_at: str
     is_new: bool
     instructions: str | None = None
+    # The sent time for a <time datetime> (UTC, ISO 8601); `sent_at` is the words.
+    sent_iso: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MessageListItemViewModel:
+    """One row of the Messages list: a clinic message (``prompt``) or a payment request."""
+
+    prompt: BookingPromptViewModel | None = None
+    payment: PaymentRequestViewModel | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MessageFilterViewModel:
+    key: str
+    label: str
+    href: str
+    selected: bool
 
 
 @dataclass(frozen=True, slots=True)
 class MessagesViewModel:
     """View state for the messages module of `dashboard.jinja`.
 
+    ``items`` is one page of the list: clinic messages and payment requests together, newest first.
     ``selected`` is the booking prompt being read and ``selected_payment`` the payment request, or
     None on the list. ``not_found`` reports a link to a message that was withdrawn, expired, or is
     not the patient's. ``error`` reports a pick or decline that could not be saved.
     """
 
-    prompts: tuple[BookingPromptViewModel, ...] = ()
+    items: tuple[MessageListItemViewModel, ...] = ()
     selected: BookingPromptViewModel | None = None
     not_found: bool = False
     no_online_booking: str = ""
     error: str | None = None
-    payment_requests: tuple[PaymentRequestViewModel, ...] = ()
     selected_payment: PaymentRequestViewModel | None = None
+    filters: tuple[MessageFilterViewModel, ...] = ()
+    # The filter shown, and whether it narrows the list (an empty narrowed list says so).
+    filter: str = "all"
+    filtered: bool = False
+    # The search box: the words typed (trimmed and limited), whether they narrow the list, whether
+    # they were too short to, the result total across pages, and what its polite live region says.
+    search: str = ""
+    clear_search_href: str = ""
+    searching: bool = False
+    search_too_short: bool = False
+    total: int = 0
+    search_status: str = ""
+    page: int = 1
+    total_pages: int = 1
+    previous_href: str | None = None
+    next_href: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

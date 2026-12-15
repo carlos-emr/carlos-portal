@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session
 from carlos_patient_portal.account_settings import current_contact_proposal
 from carlos_patient_portal.booking_choices import latest_choice
 from carlos_patient_portal.booking_offers import as_utc, current_offered_slots
-from carlos_patient_portal.booking_prompts import list_active_prompts_for_account
 from carlos_patient_portal.config import DEFAULT_BOOKING_CHOICE_WAIT_MINUTES
 from carlos_patient_portal.i18n import (
     DEFAULT_LOCALE,
@@ -41,6 +40,19 @@ from carlos_patient_portal.i18n import (
     format_portal_datetime,
     plural_text,
     portal_text,
+)
+from carlos_patient_portal.message_list import (
+    KIND_PROMPT,
+    MESSAGE_FILTER_ALL,
+    MESSAGE_FILTERS,
+    list_message_page,
+    normalize_message_filter,
+)
+from carlos_patient_portal.message_search import (
+    MessageSearch,
+    parse_search_query,
+    prompt_contact_text,
+    prompt_suggested_by_text,
 )
 from carlos_patient_portal.models import (
     BOOKING_CHOICE_STATE_BOOKED,
@@ -65,7 +77,6 @@ from carlos_patient_portal.models import (
     utc_now,
 )
 from carlos_patient_portal.mycarlos_devices import devices_for_account
-from carlos_patient_portal.payment_requests import list_visible_requests_for_account
 from carlos_patient_portal.runtime import MAX_DATABASE_ID
 from carlos_patient_portal.unlock_secrets import (
     DEFAULT_UNLOCK_SECRET_LIST_LIMIT,
@@ -84,6 +95,8 @@ from carlos_patient_portal.view_models import (
     BookingSlotViewModel,
     EmailPasswordDashboardViewModel,
     EmailPasswordRowViewModel,
+    MessageFilterViewModel,
+    MessageListItemViewModel,
     MessagesViewModel,
     MyCarlosDeviceRowViewModel,
     MyCarlosViewModel,
@@ -460,6 +473,7 @@ def _booking_prompt_view(
     booking_phone: str | None,
     timezone_name: str,
     locale: str,
+    needs_action: bool,
     booking: BookingOfferViewModel | None = None,
 ) -> BookingPromptViewModel:
     # Every sentence comes from the catalog; the provider name is the only variable text, and it
@@ -469,23 +483,21 @@ def _booking_prompt_view(
         href=href,
         title=text[f"booking_prompt_title_{prompt.appointment_type}"],
         urgency=text[f"booking_prompt_urgency_{prompt.urgency}"],
-        suggested_by=(
-            text["booking_prompt_suggested_by"].format(provider=prompt.suggested_by)
-            if prompt.suggested_by
-            else text["booking_prompt_suggested_by_clinic"]
-        ),
-        contact=(
-            text["booking_prompt_contact_phone"].format(
-                clinic_name=clinic_name,
-                phone=booking_phone,
-            )
-            if booking_phone
-            else text["booking_prompt_contact"].format(clinic_name=clinic_name)
-        ),
+        # The same two sentences the Messages search compares with (`message_search`).
+        suggested_by=prompt_suggested_by_text(text, prompt.suggested_by),
+        contact=prompt_contact_text(text, clinic_name, booking_phone),
         sent_at=format_portal_datetime(prompt.created_at, locale, timezone_name),
         is_new=prompt.status == BOOKING_PROMPT_STATUS_SENT,
         booking=booking,
+        sent_iso=_iso_utc(prompt.created_at),
+        needs_action=needs_action,
     )
+
+
+def _iso_utc(value: datetime) -> str:
+    """A stored time as ISO 8601 in UTC (SQLite hands timestamps back without their zone)."""
+    aware = value if value.tzinfo else value.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def _payment_request_view(
@@ -520,6 +532,7 @@ def _payment_request_view(
         status=text["payment_request_status_paid" if paid else "payment_request_status_open"],
         state="paid" if paid else "open",
         sent_at=format_portal_datetime(request.created_at, locale, timezone_name),
+        sent_iso=_iso_utc(request.created_at),
         is_new=request.status == PAYMENT_REQUEST_STATUS_SENT,
         instructions=(
             None
@@ -552,20 +565,31 @@ def assemble_messages(
     messages_on: bool = True,
     payment_requests_on: bool = True,
     self_booking_on: bool = True,
+    message_filter: str | None = None,
+    page: int = 1,
+    message_search: str | None = None,
 ) -> MessagesViewModel:
     """Build the messages view state for `dashboard.jinja`. Read-only: opening is the route's.
 
     The booking prompts (the clinic messages module) and the payment requests (their own module)
-    share this page. Each list is built only while its own module is on, so a billing-only portal
-    never lists a prompt whose link is switched off, and a portal with payments off never lists
-    an amount or the clinic's payment instructions."""
+    share one list, newest first, a page at a time (`message_list.list_message_page`). Each kind
+    is listed only while its own module is on, so a billing-only portal never lists a prompt whose
+    link is switched off, and a portal with payments off never lists an amount or the clinic's
+    payment instructions. The list is not built while a message is open: the page shows only it.
+    """
     text = portal_text(locale)
+    message_filter = normalize_message_filter(message_filter)
+    query = parse_search_query(message_search)
+    # One time for the page: the list's filter and each row's badge judge expiry at the same moment.
+    now = utc_now()
 
     def href(prompt: PatientPortalBookingPrompt) -> str:
         return f"{base_path.rstrip('/')}/{prompt.id}"
 
     def view(
         prompt: PatientPortalBookingPrompt,
+        *,
+        needs_action: bool,
         booking: BookingOfferViewModel | None = None,
     ) -> BookingPromptViewModel:
         return _booking_prompt_view(
@@ -576,34 +600,37 @@ def assemble_messages(
             booking_phone=booking_phone,
             timezone_name=timezone_name,
             locale=locale,
+            needs_action=needs_action,
             booking=booking,
         )
 
-    prompts = (
-        tuple(view(prompt) for prompt in list_active_prompts_for_account(session, account.id))
-        if messages_on
-        else ()
-    )
-    # Built from the prompt the route opened, not looked up in the capped list above. The route
-    # that opens one is gated with its module, so a selected prompt means the messages are on.
-    selected = (
-        view(
+    # Built from the prompt the route opened, not looked up in the list. The route that opens one
+    # is gated with its module, so a selected prompt means the messages are on.
+    selected_booking = (
+        assemble_booking_offer(
+            session,
             selected_prompt,
-            assemble_booking_offer(
-                session,
-                selected_prompt,
-                text=text,
-                href=href(selected_prompt),
-                now=utc_now(),
-                wait_minutes=wait_minutes,
-                booking_locations=booking_locations or {},
-                timezone_name=timezone_name,
-                locale=locale,
-                booking_phone=booking_phone,
-                self_booking_on=self_booking_on,
-            ),
+            text=text,
+            href=href(selected_prompt),
+            now=now,
+            wait_minutes=wait_minutes,
+            booking_locations=booking_locations or {},
+            timezone_name=timezone_name,
+            locale=locale,
+            booking_phone=booking_phone,
+            self_booking_on=self_booking_on,
         )
         if selected_prompt is not None
+        else None
+    )
+    selected = (
+        # An opened prompt needs action exactly when it shows times to pick: the list's rule.
+        view(
+            selected_prompt,
+            needs_action=selected_booking.state == BOOKING_VIEW_CHOOSE,
+            booking=selected_booking,
+        )
+        if selected_prompt is not None and selected_booking is not None
         else None
     )
 
@@ -621,23 +648,110 @@ def assemble_messages(
             opened=opened,
         )
 
+    list_path = base_path.rstrip("/") or "/"
+
+    def list_href(*, filter_key: str, page_number: int = 1, keep_search: bool = True) -> str:
+        # The search travels with every filter and page link, so narrowing by a filter or turning
+        # a page keeps the words the patient searched for (a search too short to apply is dropped).
+        params = {
+            key: value
+            for key, value in (
+                ("filter", filter_key if filter_key != MESSAGE_FILTER_ALL else None),
+                ("q", query.shown if query.folded and keep_search else None),
+                ("page", str(page_number) if page_number > 1 else None),
+            )
+            if value
+        }
+        return f"{list_path}?{urlencode(params)}" if params else list_path
+
+    # Only the filters for kinds the portal lists: with payments off, no "Payments" button.
+    offered = tuple(
+        key
+        for key in MESSAGE_FILTERS
+        if (key != "bookings" or messages_on) and (key != "payments" or payment_requests_on)
+    )
+    if message_filter not in offered:
+        message_filter = MESSAGE_FILTER_ALL
+    items: tuple[MessageListItemViewModel, ...] = ()
+    page_number, total_pages, total = 1, 1, 0
+    if selected_prompt is None and selected_payment_request is None:
+        listed = list_message_page(
+            session,
+            account.id,
+            now=now,
+            message_filter=message_filter,
+            page=page,
+            prompts_on=messages_on,
+            payment_requests_on=payment_requests_on,
+            self_booking_on=self_booking_on,
+            search=(
+                MessageSearch(query.folded, text, clinic_name, booking_phone)
+                if query.folded
+                else None
+            ),
+        )
+        page_number, total_pages, total = listed.page, listed.total_pages, listed.total
+        items = tuple(
+            MessageListItemViewModel(
+                prompt=view(listed.prompts[row_id], needs_action=row_id in listed.awaiting)
+            )
+            if kind == KIND_PROMPT
+            else MessageListItemViewModel(
+                payment=payment_view(listed.payment_requests[row_id], opened=False)
+            )
+            for kind, row_id in listed.order
+            # A row withdrawn between the two reads is left out rather than failing the page.
+            if row_id in (listed.prompts if kind == KIND_PROMPT else listed.payment_requests)
+        )
+
     return MessagesViewModel(
-        prompts=prompts,
+        items=items,
         selected=selected,
         not_found=not_found,
         no_online_booking=text["booking_prompt_no_online_booking"],
         error=error,
-        payment_requests=(
-            tuple(
-                payment_view(request, opened=False)
-                for request in list_visible_requests_for_account(session, account.id)
-            )
-            if payment_requests_on
-            else ()
-        ),
         selected_payment=(
             payment_view(selected_payment_request, opened=True)
             if selected_payment_request is not None
+            else None
+        ),
+        filters=tuple(
+            MessageFilterViewModel(
+                key=key,
+                label=text[f"messages_filter_{key}"],
+                href=list_href(filter_key=key),
+                selected=key == message_filter,
+            )
+            for key in offered
+        ),
+        filter=message_filter,
+        # A search narrows the list like a filter does: an empty result says so, and keeps the box.
+        filtered=message_filter != MESSAGE_FILTER_ALL or query.folded is not None,
+        search=query.shown,
+        # Back to the same filter without the words.
+        clear_search_href=list_href(filter_key=message_filter, keep_search=False),
+        searching=query.folded is not None,
+        search_too_short=query.too_short,
+        total=total,
+        # What the search box's polite live region says: the result count while a search is
+        # applied, or why a search too short to apply narrowed nothing.
+        search_status=(
+            plural_text(text, "messages_search_count", total, locale).format(count=total)
+            if query.folded
+            else text["messages_search_too_short"]
+            if query.too_short
+            else ""
+        ),
+        page=page_number,
+        total_pages=total_pages,
+        previous_href=(
+            list_href(filter_key=message_filter, page_number=page_number - 1)
+            if page_number > 1
+            else None
+        ),
+        next_href=(
+            list_href(filter_key=message_filter, page_number=page_number + 1)
+            if page_number < total_pages
             else None
         ),
     )
