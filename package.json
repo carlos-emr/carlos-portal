@@ -6,6 +6,7 @@
     "node": ">=18"
   },
   "scripts": {
+    "test:patient-portal-account-notices-playwright": "node scripts/patient-portal-account-notices-playwright-checks.js",
     "test:patient-portal-account-playwright": "node scripts/patient-portal-account-playwright-checks.js",
     "test:patient-portal-document-passwords-playwright": "node scripts/patient-portal-document-passwords-playwright-checks.js",
     "test:patient-portal-large-data-playwright": "node scripts/patient-portal-large-data-playwright-checks.js",

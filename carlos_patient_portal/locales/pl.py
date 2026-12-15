@@ -354,6 +354,8 @@ TEXT: dict[str, str] = {
     "mfa_settings": "Ustawienia weryfikacji dwuetapowej",
     "mfa_sms": "SMS",
     "mfa_sms_rate": "Kody SMS można wysłać ponownie raz na pięć minut.",
+    "mfa_sms_unavailable_no_phone": "Proszę najpierw dodać i potwierdzić numer telefonu.",
+    "mfa_sms_unavailable_off": "Kody SMS nie są dostępne.",
     "mfa_verify": "Proszę zweryfikować",
     "mfa_verification_failed": "Nie udało się ukończyć weryfikacji dwuetapowej.",
     "modal_close": "OK",

@@ -123,6 +123,15 @@ def test_account_settings_step_up_failures_lock_and_revoke_session() -> None:
         assert portal_session.revoked_reason == "password_failures"
 
 
+def sms_method_radio(page: str) -> str:
+    """The opening tag of the text message choice on the Account page; it must be there."""
+    tags = re.findall(
+        r'<input\s+type="radio"\s+name="preferred_mfa_method"\s+value="sms"[^>]*>', page
+    )
+    assert len(tags) == 1, tags
+    return tags[0]
+
+
 def test_account_mfa_settings_require_phone_then_allow_sms() -> None:
     sms_sender = RecordingPortalSmsSender()
     app = migrated_development_app(sms_sender=sms_sender)
@@ -131,7 +140,11 @@ def test_account_mfa_settings_require_phone_then_allow_sms() -> None:
     account_response = client.get("/portal/account")
     csrf_token_match = CSRF_TOKEN_PATTERN.search(account_response.text)
     assert csrf_token_match is not None
-    assert re.search(r'<option\s+value="sms"[^>]*disabled', account_response.text)
+    # The method is a pair of radio cards (issue 252): without a phone, the text message one is
+    # disabled and names its reason.
+    no_phone_radio = sms_method_radio(account_response.text)
+    assert re.search(r"\sdisabled[\s>]", no_phone_radio)
+    assert 'aria-describedby="mfa-sms-unavailable"' in no_phone_radio
 
     unavailable_response = client.post(
         "/portal/account/mfa",
@@ -149,10 +162,10 @@ def test_account_mfa_settings_require_phone_then_allow_sms() -> None:
     fresh_account_response = client.get("/portal/account")
     fresh_csrf_token_match = CSRF_TOKEN_PATTERN.search(fresh_account_response.text)
     assert fresh_csrf_token_match is not None
-    assert not re.search(
-        r'<option\s+value="sms"[^>]*disabled',
-        fresh_account_response.text,
-    )
+    with_phone_radio = sms_method_radio(fresh_account_response.text)
+    assert not re.search(r"\sdisabled[\s>]", with_phone_radio)
+    assert "aria-describedby" not in with_phone_radio
+    assert "mfa-sms-unavailable" not in fresh_account_response.text
     updated_response = client.post(
         "/portal/account/mfa",
         data={
@@ -466,6 +479,10 @@ def test_outbox_settings_need_no_web_only_secrets() -> None:
         smtp_host="mail.internal",
         smtp_from_address="portal@example.test",
         smtp_starttls=True,
+        email_footer_url="https://carlos.example.test/ws/portal/email-footer",
+        email_footer_read_token="d" * 64,
+        email_footer_audit_directory="/FAKE/footer-audit",
+        internal_staff_assertion_public_keyring=TEST_STAFF_ASSERTION_PUBLIC_KEYRING,
     )
 
     assert settings.identity_proof_secret is None
@@ -544,6 +561,45 @@ def test_outbox_settings_reject_reused_session_and_encryption_secrets() -> None:
             smtp_from_address="portal@example.test",
             smtp_starttls=True,
         )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "environment_name"),
+    [
+        ("session_secret", "PATIENT_PORTAL_SESSION_SECRET"),
+        # The outbox secret is checked as its resolved keyring entry.
+        ("outbox_encryption_secret", "PATIENT_PORTAL_OUTBOX_ENCRYPTION"),
+    ],
+)
+def test_outbox_settings_reject_a_footer_read_token_reused_as_another_secret(
+    field_name: str, environment_name: str
+) -> None:
+    shared_secret = "d" * 64
+    values = {
+        "session_secret": "s" * 32,
+        "outbox_encryption_secret": "o" * 32,
+        field_name: shared_secret,
+    }
+
+    with pytest.raises(ValidationError, match="must not reuse") as refused:
+        OutboxSettings(
+            environment="production",
+            clinic_id="clinic-a",
+            clinic_name="Clinic A",
+            public_base_url="https://portal.example.test",
+            database_url="postgresql+psycopg://portal_runtime@localhost/carlos_portal",
+            smtp_host="mail.internal",
+            smtp_from_address="portal@example.test",
+            smtp_starttls=True,
+            email_footer_url="https://carlos.example.test/ws/portal/email-footer",
+            email_footer_read_token=shared_secret,
+            email_footer_audit_directory="/FAKE/footer-audit",
+            internal_staff_assertion_public_keyring=TEST_STAFF_ASSERTION_PUBLIC_KEYRING,
+            **values,
+        )
+    message = str(refused.value)
+    assert "PATIENT_PORTAL_EMAIL_FOOTER_READ_TOKEN" in message
+    assert environment_name in message
 
 
 def test_outbox_settings_reject_a_blank_session_secret_at_startup() -> None:

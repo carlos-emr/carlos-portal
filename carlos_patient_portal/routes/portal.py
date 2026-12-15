@@ -139,7 +139,7 @@ from carlos_patient_portal.unlock_secrets import (
     read_unlock_secret,
 )
 from carlos_patient_portal.web_support import (
-    ACCOUNT_NOTICE_MESSAGE_KEYS,
+    ACCOUNT_SECTION_CONTACT,
     AUTHENTICATION_REQUIRED_DETAIL,
     CSRF_COOKIE_NAME,
     CSRF_FORM_FIELD,
@@ -148,6 +148,8 @@ from carlos_patient_portal.web_support import (
     PORTAL_LOGOUT_RESPONSES,
     PORTAL_ROOT_PATH,
     PORTAL_SESSION_COOKIE_NAME,
+    account_section_notice,
+    account_status_location,
     clear_portal_session_cookie,
     email_password_record_response_payload,
     email_password_secret_response_payload,
@@ -362,13 +364,19 @@ def register_portal_routes(
             str | None,
             Query(alias="status", max_length=32),
         ] = None,
+        submitted_section: Annotated[
+            str | None,
+            Query(alias="section", max_length=32),
+        ] = None,
     ) -> Response:
+        # Each form's result shows in its own section (#251). Both values only choose among fixed
+        # texts and fixed places; an unknown one shows nothing.
         return render_portal_page(
             request,
             session,
             active_module="account",
-            account_notice=portal_text(request_locale(request)).get(
-                ACCOUNT_NOTICE_MESSAGE_KEYS.get(account_status or "", ""),
+            account_section_notice=account_section_notice(
+                portal_text(request_locale(request)), account_status, submitted_section
             ),
         )
 
@@ -422,7 +430,7 @@ def register_portal_routes(
         # URLPath.path cannot contain the scheme or authority from the request.
         response = RedirectResponse(
             # nosemgrep: python.fastapi.web.tainted-redirect-fastapi.tainted-redirect-fastapi
-            f"{request.url_for('portal_account').path}?status=password-updated",
+            account_status_location(request.url_for("portal_account").path, "password-updated"),
             status_code=status.HTTP_303_SEE_OTHER,
         )
         set_portal_session_cookie(
@@ -472,7 +480,7 @@ def register_portal_routes(
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         if contact_update.outcome == CONTACT_UPDATE_OUTCOME_NO_CHANGE:
-            return redirect_to_account_status(request, "no-change")
+            return redirect_to_account_status(request, "no-change", section=ACCOUNT_SECTION_CONTACT)
         if contact_update.outcome == CONTACT_UPDATE_OUTCOME_CONFIRMATION_REQUIRED:
             await run_in_threadpool(session.commit)
             return await deliver_email_change_request(
@@ -489,11 +497,14 @@ def register_portal_routes(
             recipients=contact_update.notice_recipients,
         )
 
-    def redirect_to_account_status(request: Request, status_key: str) -> RedirectResponse:
-        # The route path is local and status_key is selected only by server code.
+    def redirect_to_account_status(
+        request: Request, status_key: str, *, section: str | None = None
+    ) -> RedirectResponse:
+        # The route path is local; status_key and section are selected only by server code. The
+        # fragment opens the page at the section that shows the result (#251).
         return RedirectResponse(
             # nosemgrep: python.fastapi.web.tainted-redirect-fastapi.tainted-redirect-fastapi
-            f"{request.url_for('portal_account').path}?status={status_key}",
+            account_status_location(request.url_for("portal_account").path, status_key, section),
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
@@ -794,7 +805,7 @@ def register_portal_routes(
         # URLPath.path cannot contain the scheme or authority from the request.
         return RedirectResponse(
             # nosemgrep: python.fastapi.web.tainted-redirect-fastapi.tainted-redirect-fastapi
-            f"{request.url_for('portal_account').path}?status=mfa-updated",
+            account_status_location(request.url_for("portal_account").path, "mfa-updated"),
             status_code=status.HTTP_303_SEE_OTHER,
         )
 

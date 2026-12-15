@@ -110,7 +110,7 @@ def test_public_email_confirmation_commits_both_durable_notices_before_dispatch(
         requested = submit_contact_change(app, patient, email=new_email, phone_number=old_phone)
         assert requested.status_code == 303
         assert requested.headers["location"] == (
-            "/portal/account?status=email-confirmation-required"
+            "/portal/account?status=email-confirmation-required#contact"
         )
         confirmation_mail = next(
             message

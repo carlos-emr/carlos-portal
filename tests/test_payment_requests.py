@@ -710,9 +710,22 @@ def test_a_patient_opening_another_patients_live_request_gets_the_same_page_as_a
         html = re.sub(r"/portal/messages/payment/\d+", "/portal/messages/payment/<id>", html)
         html = re.sub(r'(name="csrf_token" value=")[^"]*', r"\1", html)
         # The idle sign-out script is given the same per-page token (#149).
-        return re.sub(r'(data-idle-csrf-token=")[^"]*', r"\1", html)
+        html = re.sub(r'(data-idle-csrf-token=")[^"]*', r"\1", html)
+        # And the seconds this session has left, counted from when the server last saw it: two
+        # requests a moment apart can differ by a second or two whatever they asked for.
+        return re.sub(r'(data-idle-remaining-seconds=")\d+', r"\1", html)
+
+    def idle_seconds(html: str) -> int:
+        found = re.findall(r'data-idle-remaining-seconds="(\d+)"', html)
+        assert len(found) == 1
+        return int(found[0])
 
     assert live.status_code == unknown.status_code == 404
+    # The one value masked above is the session's own countdown on both pages, nothing else.
+    idle_limit = int(re.findall(r'data-idle-limit-seconds="(\d+)"', live.text)[0])
+    for page in (live.text, unknown.text):
+        assert 0 < idle_seconds(page) <= idle_limit
+    assert abs(idle_seconds(live.text) - idle_seconds(unknown.text)) <= 30
     # Nothing tells the two apart: not the status, the page, or any amount, title or reference.
     assert without_tokens(live.text) == without_tokens(unknown.text)
     assert "45.00 CAD" not in live.text
