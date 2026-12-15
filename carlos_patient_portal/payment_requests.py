@@ -70,10 +70,9 @@ from carlos_patient_portal.models import (
     utc_now,
 )
 
-# The staff list and the patient's messages are capped rather than paginated, as for booking
-# prompts.
+# The staff list is capped rather than paginated, as for booking prompts. The patient's Messages
+# list is paged (message_list.py).
 MAX_STAFF_PAYMENT_REQUEST_LIST = 100
-MAX_PATIENT_PAYMENT_REQUEST_LIST = 50
 # A due date is a plain date a person reads: today up to a year ahead.
 MAX_DUE_DAYS_AHEAD = 365
 
@@ -916,23 +915,6 @@ def _visible_to_account(account_id: int, now: datetime) -> tuple[ColumnElement[b
             )
             & (PatientPortalPaymentRequest.expires_at > now)
         ),
-    )
-
-
-def list_visible_requests_for_account(
-    session: Session, account_id: int
-) -> list[PatientPortalPaymentRequest]:
-    """The patient's requests, newest first."""
-    return list(
-        session.scalars(
-            select(PatientPortalPaymentRequest)
-            .where(*_visible_to_account(account_id, utc_now()))
-            .order_by(
-                PatientPortalPaymentRequest.created_at.desc(),
-                PatientPortalPaymentRequest.id.desc(),
-            )
-            .limit(MAX_PATIENT_PAYMENT_REQUEST_LIST)
-        )
     )
 
 
