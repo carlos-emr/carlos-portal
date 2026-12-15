@@ -155,13 +155,18 @@ value is refused at startup. A clinic whose own records policy is longer raises 
 
 - A request that is still open (sent or read and not yet past its expiry) is never deleted, however
   old, and neither is one that ended inside the window.
-- Each run deletes at most `--batch-size` requests (default 1000), oldest first, so a first run
-  over a large backlog takes several scheduled runs. A run with nothing to delete changes nothing
-  and writes nothing, so repeating it is safe.
+- Each run deletes at most `--batch-size` requests (default 1000), lowest id first, which is the
+  order they were created in, not the order they ended in, so a first run over a large backlog
+  takes several scheduled runs. A run with nothing to delete changes nothing and writes nothing,
+  so repeating it is safe.
+- A withdrawn request that the settlement job replaced is deleted on its own date, like any other.
+  Its replacement is untouched and keeps working: the replacement's link to the deleted request is
+  cleared (the database sets it to empty). Only a retry of that replacement's create, years later,
+  is refused as naming no withdrawn request, as for any request the portal no longer holds.
 - A run that deletes any writes one `payment_request.purge` audit event with only the counts by
   state (`paid=`, `withdrawn=`, `expired=`), never an invoice reference, a patient number or an
-  amount. `cleanup-transient-auth --dry-run` reports `payment_requests=` as what a live run would
-  delete and writes nothing. The audit events of the requests themselves are pruned separately by
+  amount. `cleanup-transient-auth --dry-run` reports `payment_requests=` as what one live run would
+  delete now, so at most `--batch-size`, and writes nothing. The audit events of the requests themselves are pruned separately by
   `prune-audit`.
 - A report that a deleted request was paid, or a create retried after its row went, answers
   "not found", like any request the portal never held. CARLOS keeps the stored operation to

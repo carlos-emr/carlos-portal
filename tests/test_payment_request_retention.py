@@ -89,8 +89,12 @@ def add_request(
     serial: int,
     status: str,
     ended: datetime,
+    *,
+    replaces_request_id: int | None = None,
 ) -> int:
-    """A request in `status` that ended at `ended`: paid, withdrawn or (sent/read) expired then."""
+    """A request in `status` that ended at `ended`: paid, withdrawn or (sent/read) expired then.
+
+    `replaces_request_id` names the withdrawn request the settlement job replaced with this one."""
     created = ended - timedelta(days=30)
     values: dict[str, object] = {
         "clinic_id": "clinic-a",
@@ -109,6 +113,7 @@ def add_request(
         "due_on": created.date(),
         "expires_at": created + timedelta(days=90),
         "confirmed_at": created,
+        "replaces_request_id": replaces_request_id,
     }
     if status == "paid":
         values["paid_at"] = ended
@@ -271,10 +276,44 @@ def test_each_state_is_counted_under_its_own_name(portal) -> None:
     assert remaining_ids(engine) == set()
 
 
+# --- a replaced request -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "ended"),
+    [
+        pytest.param("sent", NOW + 30 * DAY, id="open-replacement"),
+        pytest.param("paid", NOW - DAY, id="recently-paid-replacement"),
+    ],
+)
+def test_a_withdrawn_request_the_job_replaced_is_deleted_and_its_replacement_kept(
+    portal, status: str, ended: datetime
+) -> None:
+    engine, _, account_id = portal
+    with Session(engine) as session, session.begin():
+        predecessor = add_request(session, account_id, 1, "withdrawn", CUTOFF - 10 * DAY)
+        replacement = add_request(
+            session, account_id, 2, status, ended, replaces_request_id=predecessor
+        )
+
+    result = purge(engine)
+
+    assert (result.paid, result.withdrawn, result.expired) == (0, 1, 0)
+    assert remaining_ids(engine) == {replacement}
+    with Session(engine) as session:
+        kept = session.get(PatientPortalPaymentRequest, replacement)
+        assert kept is not None
+        assert kept.status == status
+        # The database cleared the link to the deleted request (ON DELETE SET NULL).
+        assert kept.replaces_request_id is None
+    assert purge(engine).total == 0
+
+
 # --- batches ------------------------------------------------------------------------------------
 
 
-def test_a_run_deletes_at_most_one_batch_oldest_first(portal) -> None:
+def test_a_run_deletes_at_most_one_batch_lowest_id_first(portal) -> None:
+    # Lowest id first is creation order, not the order the requests ended in.
     engine, _, account_id = portal
     with Session(engine) as session, session.begin():
         ids = [
