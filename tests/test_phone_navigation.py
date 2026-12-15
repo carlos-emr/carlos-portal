@@ -205,6 +205,10 @@ def test_a_phone_hides_the_tabs_and_shows_the_way_back_and_the_extra_card() -> N
     assert "display: grid;" in _rule(phone, ".module-tile-phone-only")
     # With the tab row gone, the workspace is the layout's only row.
     assert "grid-template-rows: minmax(0, 1fr);" in _rule(phone, ".dashboard-layout")
+    # A search box takes its field's width, not its default 20 characters, which at 200% text
+    # are wider than a 360px phone.
+    search_box = _rule(phone, ".module-toolbar .search-field input")
+    assert "width: 100%;" in search_box and "min-width: 0;" in search_box
 
 
 def test_wider_screens_keep_the_tabs_and_hide_the_phone_only_parts() -> None:

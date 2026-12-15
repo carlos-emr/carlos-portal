@@ -1657,6 +1657,14 @@ a.module-tile:focus-visible {
     min-width: 0;
   }
 
+  /* A text box is as wide as its default 20 characters unless told otherwise: at 200% text that
+     is wider than a 360px phone, and the Messages search box pushed the page sideways. It takes
+     the field's width instead, as the selects do (issue 254). */
+  .module-toolbar .search-field input {
+    width: 100%;
+    min-width: 0;
+  }
+
   .module-toolbar .filter-field {
     width: 100%;
     min-width: 0;
