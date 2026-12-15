@@ -95,6 +95,11 @@ AUDIT_EVENT_MYCARLOS_DEVICE_LIST = "mycarlos.device_list"
 AUDIT_EVENT_MYCARLOS_DEVICE_REMOVE = "mycarlos.device_remove"
 AUDIT_EVENT_MYCARLOS_LINK = "mycarlos.link"
 AUDIT_EVENT_MYCARLOS_LINK_CODE_CREATE = "mycarlos.link_code_create"
+# Sending to the clinic (mycarlos-send/1, carlos-portal#282): the clinic's inbox key statement as
+# CARLOS's key-publish job stored it, and staff upload requests made and listed.
+AUDIT_EVENT_MYCARLOS_INBOX_KEY_PUBLISH = "mycarlos.inbox_key_publish"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_CREATE = "mycarlos.upload_request_create"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_LIST = "mycarlos.upload_request_list"
 AUDIT_EVENT_MFA_CHALLENGE = "mfa.challenge"
 AUDIT_EVENT_MFA_DELIVERY = "mfa.delivery"
 AUDIT_EVENT_MFA_RESEND = "mfa.resend"
@@ -2017,6 +2022,8 @@ class PatientPortalAuditEvent(Base):
                 "'job.auth_refused', "
                 "'mycarlos.clinic_keys_publish', 'mycarlos.device_list', "
                 "'mycarlos.device_remove', 'mycarlos.link', 'mycarlos.link_code_create', "
+                "'mycarlos.inbox_key_publish', 'mycarlos.upload_request_create', "
+                "'mycarlos.upload_request_list', "
                 "'login', 'mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
                 "'password_reset.complete', 'password_reset.delivery', "
                 "'password_reset.request', 'retention.policy_override', 'session.logout', "
@@ -2450,6 +2457,181 @@ class PatientPortalClinicKey(Base):
         LargeBinary(MAX_CLINIC_KEY_REPLACEMENT_SIGNATURE_LENGTH),
         nullable=True,
     )
+
+
+# Sending to the clinic (mycarlos-send/1, docs/architecture/mycarlos-send.md). Unused while
+# PATIENT_PORTAL_MYCARLOS_SEND_ENABLED is off.
+UPLOAD_REQUEST_REF_LENGTH = 22
+UPLOAD_REQUEST_STATES = ("open", "reserved", "submitted", "withdrawn", "expired", "declined")
+UPLOAD_REQUEST_STATE_OPEN = "open"
+UPLOAD_REQUEST_STATE_EXPIRED = "expired"
+UPLOAD_REQUEST_MAX_FILES = 10
+# The phase 1 message limit (64 MiB): a request's `max_bytes` is at most the phase's message limit.
+UPLOAD_REQUEST_MAX_BYTES = 64 * 1024 * 1024
+UPLOAD_REQUEST_MAX_DAYS = 30
+# A sealed copy: `enc` (32 bytes), then the compact signed request (its canonical payload at most
+# 2 KiB, so under 2,900 ASCII bytes once encoded and signed) and the 16-byte tag.
+UPLOAD_REQUEST_MIN_SEALED_LENGTH = 32 + 16 + 1
+UPLOAD_REQUEST_MAX_SEALED_LENGTH = 4096
+# The compact signed inbox key statement: a 2 KiB canonical payload, encoded, and its signature.
+MAX_INBOX_KEY_STATEMENT_LENGTH = 4096
+
+
+class PatientPortalMyCarlosUploadRequest(Base):
+    """A clinic's request that a patient send something (an upload request window).
+
+    The portal holds only the opaque fields: the 22-character random `request_ref` CARLOS made,
+    the times, the limits and the state. The words (who asks, what is needed and why) are in the
+    clinic-signed request, which reaches the portal only sealed to each device. `created_at` and
+    `expires_at` are the signed request's own Unix seconds. `body_sha256` is the digest of the
+    create call's values, so the same create again is told apart from a different one
+    (`request_conflict`). A request is fixed once made: never extended (Q15).
+    """
+
+    __tablename__ = "patient_portal_mycarlos_upload_requests"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_upload_requests_clinic_id_length",
+        ),
+        CheckConstraint(
+            DEMOGRAPHIC_NO_POSITIVE_SQL,
+            name="ck_pp_upload_requests_demographic_no_positive",
+        ),
+        CheckConstraint(
+            f"length(request_ref) = {UPLOAD_REQUEST_REF_LENGTH}",
+            name="ck_pp_upload_requests_request_ref_length",
+        ),
+        CheckConstraint("length(body_sha256) = 64", name="ck_pp_upload_requests_body_sha256"),
+        CheckConstraint(
+            "state in ('open', 'reserved', 'submitted', 'withdrawn', 'expired', 'declined')",
+            name="ck_pp_upload_requests_state",
+        ),
+        CheckConstraint(
+            f"max_files between 1 and {UPLOAD_REQUEST_MAX_FILES}",
+            name="ck_pp_upload_requests_max_files",
+        ),
+        CheckConstraint(
+            f"max_bytes between 1 and {UPLOAD_REQUEST_MAX_BYTES}",
+            name="ck_pp_upload_requests_max_bytes",
+        ),
+        CheckConstraint(
+            "expires_at > created_at and "
+            f"expires_at - created_at <= {UPLOAD_REQUEST_MAX_DAYS * 86400}",
+            name="ck_pp_upload_requests_window",
+        ),
+        CheckConstraint(
+            f"length(created_by) between 1 and {MAX_BOOKING_PROMPT_ACTOR_LENGTH}",
+            name="ck_pp_upload_requests_created_by_length",
+        ),
+        Index(
+            "ux_pp_upload_requests_clinic_request_ref",
+            "clinic_id",
+            "request_ref",
+            unique=True,
+        ),
+        Index(
+            "ix_pp_upload_requests_clinic_patient_stored",
+            "clinic_id",
+            "demographic_no",
+            "stored_at",
+        ),
+        Index("ix_pp_upload_requests_account_state", "account_id", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), nullable=False)
+    demographic_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    account_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(ACCOUNT_FOREIGN_KEY_TARGET, ondelete="CASCADE"),
+        nullable=False,
+    )
+    request_ref: Mapped[str] = mapped_column(String(UPLOAD_REQUEST_REF_LENGTH), nullable=False)
+    body_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    max_files: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(MAX_BOOKING_PROMPT_ACTOR_LENGTH), nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(
+        String(MAX_BOOKING_PROMPT_ACTOR_LENGTH), nullable=True
+    )
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class PatientPortalMyCarlosUploadRequestCopy(Base):
+    """One device's sealed copy of a clinic-signed upload request.
+
+    CARLOS seals the same signed request once to each of the patient's accepted devices; the
+    portal stores each copy as it came and hands it only to that device, which opens it, checks
+    the clinic's signature and then shows it. The portal cannot open a copy.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_upload_request_copies"
+    __table_args__ = (
+        CheckConstraint(
+            "length(sealed) between "
+            f"{UPLOAD_REQUEST_MIN_SEALED_LENGTH} and {UPLOAD_REQUEST_MAX_SEALED_LENGTH}",
+            name="ck_pp_upload_request_copies_sealed_length",
+        ),
+        Index(
+            "ux_pp_upload_request_copies_request_device",
+            "request_id",
+            "device_id",
+            unique=True,
+        ),
+        Index("ix_pp_upload_request_copies_device_request", "device_id", "request_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patient_portal_mycarlos_upload_requests.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    device_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patient_portal_mycarlos_devices.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    sealed: Mapped[bytes] = mapped_column(
+        LargeBinary(UPLOAD_REQUEST_MAX_SEALED_LENGTH), nullable=False
+    )
+
+
+class PatientPortalMyCarlosInboxKeyStatement(Base):
+    """The clinic's latest signed inbox key statement, relayed in the send capabilities.
+
+    CARLOS's key-publish job stores it; the portal never signs it and cannot change it unseen,
+    since myCarlos verifies it against the clinic keys its link pinned. `serial` and `not_after`
+    are copied from the statement so a lower serial is refused and an expired one is not served.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_inbox_key_statements"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_inbox_key_statements_clinic_id_length",
+        ),
+        CheckConstraint(
+            f"length(statement) between 1 and {MAX_INBOX_KEY_STATEMENT_LENGTH}",
+            name="ck_pp_inbox_key_statements_statement_length",
+        ),
+        CheckConstraint("serial >= 1", name="ck_pp_inbox_key_statements_serial"),
+    )
+
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), primary_key=True)
+    statement: Mapped[str] = mapped_column(
+        String(MAX_INBOX_KEY_STATEMENT_LENGTH), nullable=False
+    )
+    serial: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    not_after: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 # myCarlos document-availability notifications (carlos-portal#78, myCarlos#192): the durable
