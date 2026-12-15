@@ -15,11 +15,15 @@
 """The large-data FAKE seed (#253): its volumes, idempotence, speed, and the pages it fills."""
 
 import re
+import sys
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+import tests.seed_large as seed_large_module
+from carlos_patient_portal import config
 from carlos_patient_portal.models import (
     PatientPortalAccount,
     PatientPortalBookingPrompt,
@@ -46,8 +50,10 @@ PASSWORD_ROW = re.compile(r'id="email-password-subject-\d+"')
 DEVICE_CARD = re.compile(r'<li class="mycarlos-device-card"')
 
 
-def _seeded_app():
-    app = migrated_development_app(mycarlos_delivery_enabled=True, mycarlos_mailbox_enabled=True)
+def _seeded_app(**overrides):
+    app = migrated_development_app(
+        mycarlos_delivery_enabled=True, mycarlos_mailbox_enabled=True, **overrides
+    )
     client = TestClient(app)
     account_id = browser_sign_in_seeded_patient(app, client)
     return app, client, account_id
@@ -76,6 +82,34 @@ def _counts(app, account_id):
                 PatientPortalMyCarlosDevice,
             )
         }
+
+
+def _run_main(monkeypatch, app, environment):
+    """The command line, run against `app`'s database with its settings in `environment`."""
+    settings = app.state.settings.model_copy(update={"environment": environment})
+    monkeypatch.setattr(config, "get_settings", lambda: settings)
+    monkeypatch.setattr(sys, "argv", ["seed_large.py", "patient.user"])
+    seed_large_module.main()
+
+
+@pytest.mark.parametrize("environment", ["production", "staging", "test"])
+def test_seed_large_command_should_refuse_and_write_nothing_outside_development(
+    monkeypatch, tmp_path, environment
+):
+    app, _, account_id = _seeded_app(database_url=f"sqlite+pysqlite:///{tmp_path / 'portal.db'}")
+
+    with pytest.raises(SystemExit, match="PATIENT_PORTAL_ENVIRONMENT=development"):
+        _run_main(monkeypatch, app, environment)
+
+    assert set(_counts(app, account_id).values()) == {0}
+
+
+def test_seed_large_command_should_seed_the_named_account_in_development(monkeypatch, tmp_path):
+    app, _, account_id = _seeded_app(database_url=f"sqlite+pysqlite:///{tmp_path / 'portal.db'}")
+
+    _run_main(monkeypatch, app, "development")
+
+    assert _counts(app, account_id)["PatientPortalBookingPrompt"] == PROMPT_COUNT
 
 
 def test_seed_large_should_make_the_issue_volumes_quickly_and_only_once():
