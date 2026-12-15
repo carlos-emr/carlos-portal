@@ -1637,6 +1637,8 @@ a.module-tile:focus-visible {
     display: grid;
   }
 
+  /* .dashboard-return above undoes this padding with its negative margins and extra width: change
+     them together, or the bar stops short of the edges or pushes the page sideways. */
   .module-workspace {
     padding: 14px 10px;
   }
