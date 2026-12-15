@@ -56,6 +56,7 @@ from carlos_patient_portal.models import (
     SEND_STATE_QUEUED,
     SEND_STATE_RECEIVED,
     SEND_STATE_REFUSED,
+    UPLOAD_REQUEST_STATE_RESERVED,
     PatientPortalMyCarlosSend,
     PatientPortalMyCarlosSendPart,
     PatientPortalMyCarlosUploadRequest,
@@ -475,6 +476,33 @@ def complete_send(session: Session, *, sender: Sender, message_id: str, now: int
         resource_id=str(send.id),
     )
     return SendAnswer(200, {"message_id": send.message_id, "state": SEND_STATE_RECEIVED})
+
+
+def cancel_send(session: Session, *, sender: Sender, message_id: str) -> SendAnswer:
+    """POST …/cancel: the app stops an upload before `complete` (the patient cancelled, or a lock
+    interrupted it). Everything is deleted, the id stays a tombstone, and a request this send
+    still holds is open again. After `complete` it is 409 `use_recall`; a cancel again is 200.
+
+    Same lock order as `complete` (the send, then its request), so a concurrent cancel and
+    complete are ordered by the send's row lock: the first wins and the other sees its result."""
+    send = _lock_send(session, sender, message_id)
+    if send is None:
+        return NOT_FOUND
+    if send.state not in (SEND_STATE_QUEUED, SEND_STATE_CANCELLED):
+        return _refusal(409, "use_recall")
+    if send.state == SEND_STATE_QUEUED:
+        if send.request_id is not None:
+            request = _lock_request(session, send.request_id)
+            if (
+                request is not None
+                and request.state == UPLOAD_REQUEST_STATE_RESERVED
+                and request.reserved_send_id == send.id
+            ):
+                # Released even when the reservation had lapsed: the stored row then still names
+                # this send, and nothing else may hold it until it is open again.
+                _apply_window(request, contract.release(window_of(request, sender.recipient_id)))
+        _cancel(session, send)
+    return SendAnswer(200, {"message_id": send.message_id, "state": SEND_STATE_CANCELLED})
 
 
 def send_status(session: Session, *, sender: Sender, message_id: str) -> SendAnswer:

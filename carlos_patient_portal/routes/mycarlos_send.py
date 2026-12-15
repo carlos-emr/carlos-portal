@@ -29,7 +29,9 @@ Device routes (the device assertion, as for the mailbox):
   `PUT …/attachments/{a}/chunks/{n}` (`X-Chunk-SHA256`; 200, 404 window lost, 409
   `chunk_conflict`, 413, 422), `GET …/sends/{message_id}` (state, parts held, the clinic's
   acknowledgement) and `POST …/complete` (200, 404 window lost, 409 `cancelled`, 422
-  `chain_mismatch`). Every send 404 has the one body `{"code": "not_found"}`.
+  `chain_mismatch`), `POST …/cancel` (before `complete`: 200, everything deleted and the request
+  open again; after it 409 `use_recall`). Every send 404 has the one body
+  `{"code": "not_found"}`.
 
 CARLOS routes:
 - `POST /internal/carlos/patients/{demographic_no}/upload-requests` (staff,
@@ -89,6 +91,7 @@ from carlos_patient_portal.mycarlos_sends import (
     NOT_FOUND_BODY,
     SendAnswer,
     Sender,
+    cancel_send,
     complete_send,
     create_send,
     send_status,
@@ -453,6 +456,20 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
             return complete_send(session, sender=sender, message_id=message_id, now=int(time()))
 
         # `complete` has no body: anything sent is over the limit of zero bytes.
+        return await call_send(request, 0, operation)
+
+    @app.post(
+        "/api/mycarlos/sends/{message_id}/cancel",
+        include_in_schema=runtime.settings.is_development,
+    )
+    async def cancel_send_route(request: Request, message_id: str) -> Response:
+        if not _MESSAGE_ID.fullmatch(message_id):
+            return _response(SEND_NOT_FOUND, 404)
+
+        def operation(session: Session, sender: Sender, _body: bytes) -> SendAnswer:
+            return cancel_send(session, sender=sender, message_id=message_id)
+
+        # No body either, as for `complete`.
         return await call_send(request, 0, operation)
 
 

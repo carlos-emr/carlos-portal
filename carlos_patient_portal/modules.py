@@ -236,6 +236,7 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.mycarlos_send:put_chunk": _MYCARLOS,
     "routes.mycarlos_send:get_send": _MYCARLOS,
     "routes.mycarlos_send:complete_send_route": _MYCARLOS,
+    "routes.mycarlos_send:cancel_send_route": _MYCARLOS,
     "routes.mycarlos_send_internal:internal_claim_sends": _MYCARLOS,
     "routes.mycarlos_send_internal:internal_send_envelope": _MYCARLOS,
     "routes.mycarlos_send_internal:internal_send_chunk": _MYCARLOS,

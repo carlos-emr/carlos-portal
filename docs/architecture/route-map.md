@@ -154,6 +154,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/api/mycarlos/sends` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `create_send_route` |
 | GET | `/api/mycarlos/sends/{message_id}` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `get_send` |
 | PUT | `/api/mycarlos/sends/{message_id}/attachments/{attachment}/chunks/{chunk}` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `put_chunk` |
+| POST | `/api/mycarlos/sends/{message_id}/cancel` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `cancel_send_route` |
 | POST | `/api/mycarlos/sends/{message_id}/complete` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `complete_send_route` |
 | PUT | `/api/mycarlos/sends/{message_id}/envelope` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `put_envelope` |
 | GET | `/api/mycarlos/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `list_device_upload_requests` |

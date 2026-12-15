@@ -45,6 +45,7 @@ from carlos_patient_portal.models import (
 from carlos_patient_portal.modules import PortalModule
 from carlos_patient_portal.mycarlos_sends import (
     Sender,
+    cancel_send,
     claim_sends,
     complete_send,
     create_send,
@@ -279,6 +280,11 @@ def put_chunk(  # noqa: ANN201
 
 def complete(client: TestClient, device: Device, message: Message):  # noqa: ANN201
     path = f"{SENDS_PATH}/{message.message_id}/complete"
+    return client.post(path, headers=signed(device, "POST", path))
+
+
+def cancel(client: TestClient, device: Device, message: Message):  # noqa: ANN201
+    path = f"{SENDS_PATH}/{message.message_id}/cancel"
     return client.post(path, headers=signed(device, "POST", path))
 
 
@@ -544,6 +550,69 @@ def test_a_send_that_lost_its_window_is_cancelled_and_its_id_is_gone(portal) -> 
     assert (gone.status_code, gone.json()) == (410, {"code": "gone"})
 
 
+def test_a_cancel_before_complete_deletes_everything_and_opens_the_request_again(portal) -> None:  # noqa: ANN001
+    app, client, account = portal
+    request_id = add_request(app, account)
+    message = Message(A)
+    assert create(client, A, message).status_code == 201
+    assert put_envelope(client, A, message).status_code == 200
+    assert request_row(app, request_id).state == "reserved"
+
+    done = cancel(client, A, message)
+    assert (done.status_code, done.json()) == (
+        200,
+        {"message_id": message.message_id, "state": "cancelled"},
+    )
+    row = request_row(app, request_id)
+    assert (row.state, row.reserved_send_id, row.reserved_at) == ("open", None, None)
+    with app.state.session_factory() as session:
+        assert session.scalars(select(PatientPortalMyCarlosSendPart)).all() == []
+    # A cancel again is the same 200; the id is a tombstone and complete is refused.
+    assert (cancel(client, A, message).status_code, cancel(client, A, message).json()) == (
+        200,
+        {"message_id": message.message_id, "state": "cancelled"},
+    )
+    assert complete(client, A, message).json() == {"code": "cancelled"}
+    assert create(client, A, message).status_code == 410
+    # The window is open again for a new message.
+    again = Message(A)
+    assert create(client, A, again).status_code == 201
+    assert request_row(app, request_id).reserved_send_id is not None
+
+
+def test_a_cancel_releases_a_lapsed_reservation_it_still_names(portal) -> None:  # noqa: ANN001
+    app, client, account = portal
+    request_id = add_request(app, account)
+    message = Message(A)
+    create(client, A, message)
+    with app.state.session_factory() as session, session.begin():
+        row = session.get(PatientPortalMyCarlosUploadRequest, request_id)
+        assert row is not None
+        row.reserved_at = int(wall_time()) - contract.RESERVATION_IDLE_SECONDS - 5
+    assert cancel(client, A, message).status_code == 200
+    row = request_row(app, request_id)
+    assert (row.state, row.reserved_send_id) == ("open", None)
+
+
+def test_a_cancel_after_complete_is_use_recall_and_an_unknown_send_the_one_404(portal) -> None:  # noqa: ANN001
+    app, client, account = portal
+    request_id = add_request(app, account)
+    message = Message(A)
+    create(client, A, message)
+    upload_all(client, A, message)
+    assert complete(client, A, message).status_code == 200
+
+    late = cancel(client, A, message)
+    assert (late.status_code, late.json()) == (409, {"code": "use_recall"})
+    assert request_row(app, request_id).state == "submitted"
+    assert status_of(client, A, message).json()["state"] == "received"
+    unknown = cancel(client, A, Message(A))
+    assert (unknown.status_code, unknown.json()) == (404, {"code": "not_found"})
+    # Another device's send is that same 404, and stays as it was.
+    other = cancel(client, B, message)
+    assert (other.status_code, other.json()) == (404, {"code": "not_found"})
+
+
 def test_an_any_time_message_needs_the_clinics_switch(portal) -> None:  # noqa: ANN001
     app, client, _account = portal
     message = Message(A, request_ref=None)
@@ -693,7 +762,8 @@ def test_every_admission_case_gets_its_answer_from_the_real_store(
     app = store_app
     clinic = f"clinic-adm-{index}"
     now = case["now"]
-    device_key_id = f"FAKEadmissiondevice{index:04d}"
+    # 43 characters, as the device table requires of a key id.
+    device_key_id = f"FAKE-admission-device-{index:020d}A"
     recipient = send_ref.RECIPIENT_ID
     outer = dict(
         FIXTURE["end_to_end"]["outer"],
@@ -833,6 +903,7 @@ def test_no_order_of_up_to_four_events_completes_two_sends_against_one_window(st
         ("part", 1),
         ("complete", 0),
         ("complete", 1),
+        ("cancel", 0),
         ("tick", contract.RESERVATION_IDLE_SECONDS + 1),
     ]
     sequences = [
@@ -853,7 +924,7 @@ def test_no_order_of_up_to_four_events_completes_two_sends_against_one_window(st
     checked = 0
     for number, sequence in enumerate(sequences):
         ref_value = f"Ord{number:019d}"
-        device_key_id = f"FAKEorderdevice{number:06d}"
+        device_key_id = f"FAKE-order-device-{number:024d}A"  # 43 characters
         base = 1_800_000_000
         with app.state.session_factory() as session, session.begin():
             device = PatientPortalMyCarlosDevice(
@@ -931,6 +1002,8 @@ def test_no_order_of_up_to_four_events_completes_two_sends_against_one_window(st
                             declared_sha256=None,
                             now=clock,
                         )
+                elif step[0] == "cancel":
+                    cancel_send(session, sender=sender, message_id=message.message_id)
                 else:
                     answer = complete_send(
                         session, sender=sender, message_id=message.message_id, now=clock
@@ -943,13 +1016,17 @@ def test_no_order_of_up_to_four_events_completes_two_sends_against_one_window(st
                     PatientPortalMyCarlosUploadRequest.request_ref == ref_value
                 )
             )
-            states = session.scalars(
-                select(PatientPortalMyCarlosSend.state).where(
+            rows = session.execute(
+                select(PatientPortalMyCarlosSend.id, PatientPortalMyCarlosSend.state).where(
                     PatientPortalMyCarlosSend.device_id == sender.device_id
                 )
             ).all()
+        states = [state for _, state in rows]
+        received_ids = {send_id for send_id, state in rows if state == "received"}
         assert request is not None
-        assert list(states).count("received") <= 1, sequence
+        # A submitted request names the send that was received, never a cancelled one.
+        assert request.state != "submitted" or request.reserved_send_id in received_ids, sequence
+        assert states.count("received") <= 1, sequence
         assert (request.state == "submitted") == ("received" in states), sequence
         checked += 1
     assert checked == sum(len(steps) ** n for n in range(1, 5))
