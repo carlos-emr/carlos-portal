@@ -95,6 +95,20 @@ AUDIT_EVENT_MYCARLOS_DEVICE_LIST = "mycarlos.device_list"
 AUDIT_EVENT_MYCARLOS_DEVICE_REMOVE = "mycarlos.device_remove"
 AUDIT_EVENT_MYCARLOS_LINK = "mycarlos.link"
 AUDIT_EVENT_MYCARLOS_LINK_CODE_CREATE = "mycarlos.link_code_create"
+# Sending to the clinic (mycarlos-send/1, carlos-portal#282): the clinic's inbox key statement as
+# CARLOS's key-publish job stored it, and staff upload requests made and listed.
+AUDIT_EVENT_MYCARLOS_INBOX_KEY_PUBLISH = "mycarlos.inbox_key_publish"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_CREATE = "mycarlos.upload_request_create"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_LIST = "mycarlos.upload_request_list"
+# A send completed against its window, claimed by CARLOS's upload-sync job, and its result.
+AUDIT_EVENT_MYCARLOS_SEND_COMPLETE = "mycarlos.send_complete"
+AUDIT_EVENT_MYCARLOS_SEND_CLAIM = "mycarlos.send_claim"
+AUDIT_EVENT_MYCARLOS_SEND_RESULT = "mycarlos.send_result"
+# A request withdrawn by staff, declined by the patient, and the closed requests CARLOS's
+# upload-sync job read (with the expiry sweep that call runs).
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_WITHDRAW = "mycarlos.upload_request_withdraw"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_DECLINE = "mycarlos.upload_request_decline"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_CLOSED = "mycarlos.upload_request_closed"
 AUDIT_EVENT_MFA_CHALLENGE = "mfa.challenge"
 AUDIT_EVENT_MFA_DELIVERY = "mfa.delivery"
 AUDIT_EVENT_MFA_RESEND = "mfa.resend"
@@ -2036,7 +2050,12 @@ class PatientPortalAuditEvent(Base):
                 "'job.auth_refused', "
                 "'mycarlos.clinic_keys_publish', 'mycarlos.device_list', "
                 "'mycarlos.device_remove', 'mycarlos.link', 'mycarlos.link_code_create', "
-                "'login', 'mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
+                "'mycarlos.inbox_key_publish', 'mycarlos.upload_request_create', "
+                "'mycarlos.upload_request_list', "
+                "'mycarlos.send_complete', 'mycarlos.send_claim', 'mycarlos.send_result', "
+                "'mycarlos.upload_request_withdraw', 'mycarlos.upload_request_decline', "
+                "'mycarlos.upload_request_closed', "
+                "'login','mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
                 "'password_reset.complete', 'password_reset.delivery', "
                 "'password_reset.request', 'retention.policy_override', 'session.logout', "
                 "'signup.request', 'signup.claim', 'signup.result', "
@@ -2469,6 +2488,384 @@ class PatientPortalClinicKey(Base):
         LargeBinary(MAX_CLINIC_KEY_REPLACEMENT_SIGNATURE_LENGTH),
         nullable=True,
     )
+
+
+# Sending to the clinic (mycarlos-send/1, docs/architecture/mycarlos-send.md). Unused while
+# PATIENT_PORTAL_MYCARLOS_SEND_ENABLED is off.
+UPLOAD_REQUEST_REF_LENGTH = 22
+UPLOAD_REQUEST_STATES = ("open", "reserved", "submitted", "withdrawn", "expired", "declined")
+UPLOAD_REQUEST_STATE_OPEN = "open"
+UPLOAD_REQUEST_STATE_RESERVED = "reserved"
+UPLOAD_REQUEST_STATE_EXPIRED = "expired"
+UPLOAD_REQUEST_STATE_SUBMITTED = "submitted"
+UPLOAD_REQUEST_STATE_WITHDRAWN = "withdrawn"
+UPLOAD_REQUEST_STATE_DECLINED = "declined"
+UPLOAD_REQUEST_MAX_FILES = 10
+# The phase 1 message limit (64 MiB): a request's `max_bytes` is at most the phase's message limit.
+UPLOAD_REQUEST_MAX_BYTES = 64 * 1024 * 1024
+UPLOAD_REQUEST_MAX_DAYS = 30
+# A sealed copy: `enc` (32 bytes), then the compact signed request (its canonical payload at most
+# 2 KiB, so under 2,900 ASCII bytes once encoded and signed) and the 16-byte tag.
+UPLOAD_REQUEST_MIN_SEALED_LENGTH = 32 + 16 + 1
+UPLOAD_REQUEST_MAX_SEALED_LENGTH = 4096
+# The compact signed inbox key statement: a 2 KiB canonical payload, encoded, and its signature.
+MAX_INBOX_KEY_STATEMENT_LENGTH = 4096
+
+
+class PatientPortalMyCarlosUploadRequest(Base):
+    """A clinic's request that a patient send something (an upload request window).
+
+    The portal holds only the opaque fields: the 22-character random `request_ref` CARLOS made,
+    the times, the limits and the state. The words (who asks, what is needed and why) are in the
+    clinic-signed request, which reaches the portal only sealed to each device. `created_at` and
+    `expires_at` are the signed request's own Unix seconds. `body_sha256` is the digest of the
+    create call's values, so the same create again is told apart from a different one
+    (`request_conflict`). A request is fixed once made: never extended (Q15).
+    """
+
+    __tablename__ = "patient_portal_mycarlos_upload_requests"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_upload_requests_clinic_id_length",
+        ),
+        CheckConstraint(
+            DEMOGRAPHIC_NO_POSITIVE_SQL,
+            name="ck_pp_upload_requests_demographic_no_positive",
+        ),
+        CheckConstraint(
+            f"length(request_ref) = {UPLOAD_REQUEST_REF_LENGTH}",
+            name="ck_pp_upload_requests_request_ref_length",
+        ),
+        CheckConstraint("length(body_sha256) = 64", name="ck_pp_upload_requests_body_sha256"),
+        CheckConstraint(
+            "state in ('open', 'reserved', 'submitted', 'withdrawn', 'expired', 'declined')",
+            name="ck_pp_upload_requests_state",
+        ),
+        CheckConstraint(
+            f"max_files between 1 and {UPLOAD_REQUEST_MAX_FILES}",
+            name="ck_pp_upload_requests_max_files",
+        ),
+        CheckConstraint(
+            f"max_bytes between 1 and {UPLOAD_REQUEST_MAX_BYTES}",
+            name="ck_pp_upload_requests_max_bytes",
+        ),
+        CheckConstraint(
+            "expires_at > created_at and "
+            f"expires_at - created_at <= {UPLOAD_REQUEST_MAX_DAYS * 86400}",
+            name="ck_pp_upload_requests_window",
+        ),
+        CheckConstraint(
+            f"length(created_by) between 1 and {MAX_BOOKING_PROMPT_ACTOR_LENGTH}",
+            name="ck_pp_upload_requests_created_by_length",
+        ),
+        Index(
+            "ux_pp_upload_requests_clinic_request_ref",
+            "clinic_id",
+            "request_ref",
+            unique=True,
+        ),
+        Index(
+            "ix_pp_upload_requests_clinic_patient_stored",
+            "clinic_id",
+            "demographic_no",
+            "stored_at",
+        ),
+        Index("ix_pp_upload_requests_account_state", "account_id", "state"),
+        CheckConstraint(
+            "closed_seq is null or (closed_seq >= 1 and state in ('declined', 'expired'))",
+            name="ck_pp_upload_requests_closed_seq",
+        ),
+        # A reserved request always names the send holding it and when that send last stored a
+        # part (slice 2b): without them no rule can tell the holder or the lapse.
+        CheckConstraint(
+            "state <> 'reserved' or (reserved_send_id is not null and reserved_at is not null)",
+            name="ck_pp_upload_requests_reserved_send",
+        ),
+        Index(
+            "ux_pp_upload_requests_clinic_closed_seq",
+            "clinic_id",
+            "closed_seq",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), nullable=False)
+    demographic_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    account_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(ACCOUNT_FOREIGN_KEY_TARGET, ondelete="CASCADE"),
+        nullable=False,
+    )
+    request_ref: Mapped[str] = mapped_column(String(UPLOAD_REQUEST_REF_LENGTH), nullable=False)
+    body_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    max_files: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(MAX_BOOKING_PROMPT_ACTOR_LENGTH), nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(
+        String(MAX_BOOKING_PROMPT_ACTOR_LENGTH), nullable=True
+    )
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The send holding the window (slice 1c): set by the first accepted create and kept once the
+    # request is submitted, so the same send completing again is told apart from another. No
+    # foreign key: the send names its request, and the two would otherwise point at each other.
+    reserved_send_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Unix seconds of the last part that send stored (or of its create): the reservation lapses
+    # after RESERVATION_IDLE_SECONDS without one.
+    reserved_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # The order CARLOS reads requests that closed without a send (declined or expired) in, from
+    # POST /internal/carlos/mycarlos/upload-requests/closed (slice 2). Only that route numbers
+    # them, one call at a time per clinic, so a number is never given while a lower one is still
+    # uncommitted and a reader's `after` cursor never skips a request.
+    closed_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class PatientPortalMyCarlosUploadRequestCopy(Base):
+    """One device's sealed copy of a clinic-signed upload request.
+
+    CARLOS seals the same signed request once to each of the patient's accepted devices; the
+    portal stores each copy as it came and hands it only to that device, which opens it, checks
+    the clinic's signature and then shows it. The portal cannot open a copy.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_upload_request_copies"
+    __table_args__ = (
+        CheckConstraint(
+            "length(sealed) between "
+            f"{UPLOAD_REQUEST_MIN_SEALED_LENGTH} and {UPLOAD_REQUEST_MAX_SEALED_LENGTH}",
+            name="ck_pp_upload_request_copies_sealed_length",
+        ),
+        Index(
+            "ux_pp_upload_request_copies_request_device",
+            "request_id",
+            "device_id",
+            unique=True,
+        ),
+        Index("ix_pp_upload_request_copies_device_request", "device_id", "request_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patient_portal_mycarlos_upload_requests.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    device_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patient_portal_mycarlos_devices.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    sealed: Mapped[bytes] = mapped_column(
+        LargeBinary(UPLOAD_REQUEST_MAX_SEALED_LENGTH), nullable=False
+    )
+
+
+class PatientPortalMyCarlosInboxKeyStatement(Base):
+    """The clinic's latest signed inbox key statement, relayed in the send capabilities.
+
+    CARLOS's key-publish job stores it; the portal never signs it and cannot change it unseen,
+    since myCarlos verifies it against the clinic keys its link pinned. `serial` and `not_after`
+    are copied from the statement so a lower serial is refused and an expired one is not served.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_inbox_key_statements"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_inbox_key_statements_clinic_id_length",
+        ),
+        CheckConstraint(
+            f"length(statement) between 1 and {MAX_INBOX_KEY_STATEMENT_LENGTH}",
+            name="ck_pp_inbox_key_statements_statement_length",
+        ),
+        CheckConstraint("serial >= 1", name="ck_pp_inbox_key_statements_serial"),
+    )
+
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), primary_key=True)
+    statement: Mapped[str] = mapped_column(String(MAX_INBOX_KEY_STATEMENT_LENGTH), nullable=False)
+    serial: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    not_after: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+# A send's states as the portal keeps them (docs/architecture/mycarlos-send.md, "What each state
+# means"): `queued` from create until complete, `received` once every part chains, then what
+# the clinic's signed acknowledgement says. `cancelled` is final and its id a tombstone.
+SEND_STATES = ("queued", "received", "collected", "filed", "refused", "expired", "cancelled")
+SEND_STATE_QUEUED = "queued"
+SEND_STATE_RECEIVED = "received"
+SEND_STATE_COLLECTED = "collected"
+SEND_STATE_FILED = "filed"
+SEND_STATE_REFUSED = "refused"
+SEND_STATE_CANCELLED = "cancelled"
+# The send's own `expires_at` passed before `complete` (#282 review): its parts are gone and the
+# request it held is open again.
+SEND_STATE_EXPIRED = "expired"
+SEND_OUTER_MAX_LENGTH = 16 * 1024
+# The compact signed acknowledgement: a 4 KiB canonical payload, encoded, and an ES256 signature.
+SEND_ACK_MAX_LENGTH = 6 * 1024
+# A part's place: the envelope is attachment -1, chunk 0; attachments are 0 to 9, chunks 0 to 127.
+SEND_ENVELOPE_PART = -1
+SEND_PART_MAX_LENGTH = 4 * 1024 * 1024 + 16
+
+
+class PatientPortalMyCarlosSend(Base):
+    """One message a device is sending to the clinic (`mycarlos-send/1`), phase 1.
+
+    The portal holds the outer record exactly as the device signed it (sizes, hashes and random
+    ids, nothing personal) and the copied fields it acts on. Ids are scoped to the device: the
+    same `message_id` from another device is another send. `request_id` is the upload request
+    the send answers, or None for an any-time message. The lease is CARLOS's upload-sync claim:
+    the token itself is returned once and only its SHA-256 is kept.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_sends"
+    __table_args__ = (
+        CheckConstraint(
+            f"length(clinic_id) between 1 and {MAX_CLINIC_ID_LENGTH}",
+            name="ck_pp_mycarlos_sends_clinic_id_length",
+        ),
+        CheckConstraint("length(message_id) = 36", name="ck_pp_mycarlos_sends_message_id"),
+        CheckConstraint(
+            "state in ('queued', 'received', 'collected', 'filed', 'refused', 'expired', "
+            "'cancelled')",
+            name="ck_pp_mycarlos_sends_state",
+        ),
+        CheckConstraint(
+            f"length(outer_record) between 1 and {SEND_OUTER_MAX_LENGTH}",
+            name="ck_pp_mycarlos_sends_outer_length",
+        ),
+        CheckConstraint("length(chain_head) = 64", name="ck_pp_mycarlos_sends_chain_head"),
+        CheckConstraint(
+            "attachment_count between 0 and 10", name="ck_pp_mycarlos_sends_attachment_count"
+        ),
+        CheckConstraint(
+            "(lease_token_sha256 is null) = (lease_expires_at is null)",
+            name="ck_pp_mycarlos_sends_lease_pair",
+        ),
+        CheckConstraint(
+            f"ack is null or length(ack) between 3 and {SEND_ACK_MAX_LENGTH}",
+            name="ck_pp_mycarlos_sends_ack_length",
+        ),
+        CheckConstraint("sealed_bytes >= 1", name="ck_pp_mycarlos_sends_sealed_bytes"),
+        Index("ux_pp_mycarlos_sends_device_message", "device_id", "message_id", unique=True),
+        Index("ix_pp_mycarlos_sends_clinic_state_received", "clinic_id", "state", "received_at"),
+        Index("ix_pp_mycarlos_sends_request", "request_id"),
+        # The waiting quotas count a device's and an account's sends by state (slice 2b); the
+        # cleanup finds sends whose time ran out.
+        Index("ix_pp_mycarlos_sends_device_state", "device_id", "state"),
+        Index("ix_pp_mycarlos_sends_account_state", "account_id", "state"),
+        Index("ix_pp_mycarlos_sends_state_expires", "state", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    clinic_id: Mapped[str] = mapped_column(String(MAX_CLINIC_ID_LENGTH), nullable=False)
+    account_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(ACCOUNT_FOREIGN_KEY_TARGET, ondelete="CASCADE"),
+        nullable=False,
+    )
+    device_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(MYCARLOS_DEVICE_FOREIGN_KEY_TARGET, ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    request_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("patient_portal_mycarlos_upload_requests.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    outer_record: Mapped[bytes] = mapped_column(LargeBinary(SEND_OUTER_MAX_LENGTH), nullable=False)
+    chain_head: Mapped[str] = mapped_column(String(64), nullable=False)
+    attachment_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The outer record's `total_size`: every sealed byte the send will hold, envelope included.
+    # The waiting-bytes quotas sum it, so a send counts in full from its create.
+    sealed_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    state_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    lease_token_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_expires_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # The clinic's signed acknowledgement as CARLOS sent it (compact form), relayed byte for byte.
+    ack: Mapped[str | None] = mapped_column(String(SEND_ACK_MAX_LENGTH), nullable=True)
+
+
+class PatientPortalMyCarlosSendPart(Base):
+    """One sealed part of a send: the envelope (attachment -1, chunk 0) or one chunk.
+
+    Phase 1 keeps the sealed bytes in the database. The portal cannot open them; it keeps each
+    part's SHA-256 to answer a retry and to recompute the chain at `complete`. Parts are deleted
+    when the send is filed, refused, expired or cancelled.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_send_parts"
+    __table_args__ = (
+        CheckConstraint(
+            "attachment_index between -1 and 9", name="ck_pp_mycarlos_send_parts_attachment"
+        ),
+        CheckConstraint("chunk_index between 0 and 127", name="ck_pp_mycarlos_send_parts_chunk"),
+        CheckConstraint("length(sha256) = 64", name="ck_pp_mycarlos_send_parts_sha256"),
+        CheckConstraint(
+            f"length(data) between 1 and {SEND_PART_MAX_LENGTH}",
+            name="ck_pp_mycarlos_send_parts_data_length",
+        ),
+        Index(
+            "ux_pp_mycarlos_send_parts_place",
+            "send_id",
+            "attachment_index",
+            "chunk_index",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    send_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("patient_portal_mycarlos_sends.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    attachment_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary(SEND_PART_MAX_LENGTH), nullable=False)
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class PatientPortalMyCarlosSendRate(Base):
+    """One device's use of one per-minute cap of the send device routes (slice 2b).
+
+    `parts` counts envelope and chunk uploads, `calls` every other send device route. The window
+    is the fixed UTC minute `minute` (unix seconds // 60); a new minute starts the count again.
+    Updated only under the device's account row lock, which every device route takes first.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_send_rates"
+    __table_args__ = (
+        CheckConstraint("bucket in ('parts', 'calls')", name="ck_pp_mycarlos_send_rates_bucket"),
+        CheckConstraint("count >= 0", name="ck_pp_mycarlos_send_rates_count"),
+    )
+
+    device_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(MYCARLOS_DEVICE_FOREIGN_KEY_TARGET, ondelete="CASCADE"),
+        primary_key=True,
+    )
+    bucket: Mapped[str] = mapped_column(String(16), primary_key=True)
+    minute: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 # myCarlos document-availability notifications (carlos-portal#78, myCarlos#192): the durable

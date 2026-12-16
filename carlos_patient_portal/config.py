@@ -396,6 +396,11 @@ class Settings(BaseSettings):
     # portal lists and takes only v1. Turn it on only once this clinic's CARLOS takes v2: an app
     # signs v2 when the portal lists it, and an older CARLOS can't approve a v2 request.
     mycarlos_approval_contract_v2_enabled: bool = False
+    # Patients send to the clinic from myCarlos (mycarlos-send/1, carlos-portal#282): the
+    # deployment's ceiling. Off by default, and while off none of its routes is registered, so
+    # the send capabilities answer 404 and the app offers no Send. It stays off until the whole
+    # flow works end to end. Needs delivery on (devices sign their requests the same way).
+    mycarlos_send_enabled: bool = False
     # myCarlos document-availability notifications (carlos-portal#78, myCarlos#192). Off by
     # default. With PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED it registers the device enrollment
     # and revocation routes (P1, P4); with _MAILBOX_ENABLED too, each new mailbox copy queues a
@@ -1746,6 +1751,8 @@ class Settings(BaseSettings):
             from carlos_patient_portal.public_portal_base import normalize_portal
 
             normalize_portal(self.public_base_url)
+        if self.mycarlos_send_enabled and not self.mycarlos_delivery_enabled:
+            raise ValueError("myCarlos sending requires myCarlos delivery to be enabled")
         self.validate_audit_retention_policy()
         self.validate_secret_policy()
         self.validate_required_production_services()

@@ -152,6 +152,7 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "key-publish",
         "signup-poll",
         "payment-settlement",
+        "upload-sync",
     }
     for name, job in SYSTEM_JOBS.items():
         assert job.name == name
@@ -163,7 +164,10 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
     assert SYSTEM_JOBS["signup-poll"].display_name == "Patient self sign-up"
     assert SYSTEM_JOBS["signup-poll"].permissions == {SIGNUP, INVITE}
     assert SYSTEM_JOBS["key-publish"].display_name == "Clinic signing keys"
-    assert SYSTEM_JOBS["key-publish"].permissions == {"portal.mycarlos.clinic_keys.publish"}
+    assert SYSTEM_JOBS["key-publish"].permissions == {
+        "portal.mycarlos.clinic_keys.publish",
+        "portal.mycarlos.send.inbox_key.publish",
+    }
     assert SYSTEM_JOBS["delivery-sync"].display_name == "Clinic document delivery"
     assert SYSTEM_JOBS["delivery-sync"].permissions == {
         "portal.mycarlos.delivery.upload",
@@ -177,6 +181,8 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         "portal.payment.withdraw",
         "portal.payment.request",
     }
+    assert SYSTEM_JOBS["upload-sync"].display_name == "Patient uploads"
+    assert SYSTEM_JOBS["upload-sync"].permissions == {"portal.upload_request.collect"}
     assert JOB_ONLY_PERMISSIONS == {
         "portal.payment.report_paid",
         "portal.payment.confirm",
@@ -185,6 +191,8 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         SYNC,
         SIGNUP,
         "portal.mycarlos.clinic_keys.publish",
+        "portal.mycarlos.send.inbox_key.publish",
+        "portal.upload_request.collect",
         "portal.mycarlos.delivery.upload",
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",

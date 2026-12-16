@@ -63,7 +63,7 @@ byte-identical copy of the fixture. **Ben approved it on 14 Dec 2026**, so `myca
 | Q2 | Who owns the shared clinic queue | CARLOS **refuses to enable** until an owner group is named. The group owns the shared clinic queue and sees answers unreviewed in a provider's inbox after three working days (decision 8). The app contains the fixed notice from decision 10. There is **no response-time promise** |
 | Q3 | What the sent record keeps | A **descriptor only** (name, type, size, hash, provenance) for files that did not come from the vault; vault files are referenced by record id |
 | Q4 | Video | **Phase 2**, with the caps in the phase table below; the protocol already carries it |
-| Q5 | Scanning | **Decided (Ben, 4 Dec 2026): required.** There is no optional mode and no "not scanned" label: **nothing is released into CARLOS** (no inbox row, no queue item, no document, no Messenger message) until the scanner passes every file, and **while the scanner is down messages wait** (`scanner_unavailable`). The clinic's adapter refuses to start without a configured scanner. First backend: **ClamAV** (`clamd`). **Where it runs (decided, Ben, 9 Dec 2026): on the CARLOS host**, beside the adapter that opens the message (see "Virus scanning"); in a single-host install that is the portal's host as well. The clinic's IT keeps its signatures current. CARLOS has no scanner today, so the hook and its ClamAV backend are work still to do |
+| Q5 | Scanning | **Decided (Ben, 4 Dec 2026): required.** There is no optional mode and no "not scanned" label: **nothing is released into CARLOS** (no inbox row, no queue item, no document, no Messenger message) until the scanner passes every file, and **while the scanner is down messages wait** (`scanner_unavailable`). ~~The clinic's adapter refuses to start without a configured scanner.~~ **Amended (Ben, 15 Dec 2026):** with no scanner configured the adapter still starts and collects; what it collects stays in quarantine as `scanner_unavailable` and is never filed unscanned. The scanner is a pluggable interface; its first backend is **ClamAV** (`clamd`). **Where it runs (decided, Ben, 9 Dec 2026): on the CARLOS host**, beside the adapter that opens the message (see "Virus scanning"); in a single-host install that is the portal's host as well. The clinic's IT keeps its signatures current. CARLOS has no scanner today, so the hook and its ClamAV backend are work still to do |
 | Q6 | Portal storage | **Database blobs in v1** with a documented ceiling (phase 1 limits); video needs an object store |
 | Q7 | Who can open it | A **new X25519 clinic inbox key** (authenticated by a signed statement, below); the portal never re-encrypts or reads |
 | Q8 | Whose messages | **The link's own person only**; dependents and guardians are a separate verified-relationship project |
@@ -103,7 +103,8 @@ anything**.
 - **portal:** `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED=false`. While off, no route below is registered:
   they answer 404, and `send-capabilities` answers 404 so the app says the clinic cannot receive.
 - **CARLOS:** `patient_portal.mycarlos.send.enabled=false`; it also refuses to enable without an
-  owner group (Q2) and without a configured virus scanner (Q5).
+  owner group (Q2). (Until 15 Dec 2026 it also refused without a configured virus scanner; Q5 as
+  amended that day lets it collect and hold everything in quarantine until a scanner passes it.)
 - **myCarlos:** the Send step appears only when the clinic's capabilities say it can receive, and then
   only as the two clinic switches below allow.
 
@@ -231,7 +232,11 @@ crashed app cannot hold a window shut.
    again; withdrawal ends it. The reservation's clock is **`reserved_at`, the time of the last part this
    send stored** (every accepted part, and the **first** `create`, set it; a retried `create` sets it only
    when it takes a lapsed reservation again, and otherwise changes nothing, so retrying `create` never keeps
-   a window held).
+   a window held). A part sent again with the bytes already held is accepted (200, nothing written) but is
+   not a newly stored part and does not set it either: a client repeating one part cannot hold a window.
+   A send whose **own** `expires_at` passes before `complete` (the device chooses it, at most 7 days)
+   runs out: a part or `complete` after it is 422 `expired`, the send goes to `expired`, its parts are
+   deleted and a request it held is open again, since no job would ever claim it.
 3. **`complete` needs the window.** It succeeds **only while the request is reserved by this message and
    the reservation has not lapsed**. In every other case (the clinic withdrew the request, the reservation
    went idle for more than `reservation_idle_seconds`, another send took the window, or another send already
@@ -365,7 +370,9 @@ crashed app cannot hold a window shut.
     account's or already closed gets the one closed-window 404; a reserved one gets `409 send_in_progress`.
     CARLOS learns of declines (and expiries) through the job route
     `POST /internal/carlos/mycarlos/upload-requests/closed`, and shows the requesting provider "declined by
-    the patient" on the request.
+    the patient" on the request. Each answer carries the next call's cursor, `after`: the last `seq` in the
+    page, or, when nothing closed after the cursor, the request's own `after` unchanged (0 when it was left
+    out), so CARLOS can always store it.
 11. **No extensions.** `expires_at`, `max_files` and `max_bytes` are fixed when the request is made: the
     request is signed, and a staff create again with a different body is `409 request_conflict`. More time
     or more files means a new request with a new `request_ref`.
@@ -710,14 +717,14 @@ with the bounded reader.
 |---|---|---|
 | `GET /api/mycarlos/send-capabilities` | what the clinic can receive (below) | 200; 404 when not enabled |
 | `POST /api/mycarlos/sends` | create: the outer record, naming a live `request_ref` | 201, 200, **404 (no live request: one answer for every closed window)**, 409, 410, 422 (including `request_required`, `request_limit`) |
-| `PUT /api/mycarlos/sends/{message_id}/envelope` | the sealed envelope | 200, 404 (window lost), 409, 413 |
-| `PUT /api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}` | one sealed chunk (`X-Chunk-SHA256`); each stored part refreshes the reservation | 200, 404 (window lost), 409, 413 |
+| `PUT /api/mycarlos/sends/{message_id}/envelope` | the sealed envelope | 200, 404 (window lost), 409, 413, 422 (`bad_size`, `hash_mismatch`, `expired`) |
+| `PUT /api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}` | one sealed chunk (`X-Chunk-SHA256`); each stored part refreshes the reservation | 200, 404 (window lost), 409, 413, 422 (`bad_size`, `hash_mismatch`, `expired`) |
 | `GET /api/mycarlos/sends/{message_id}` | state, and each part held with its SHA-256 | 200; 404 |
-| `POST /api/mycarlos/sends/{message_id}/complete` | verify and close the upload, **only while the request is reserved by this message** | 200; **404 (window lost: the closed-window answer; the message is cancelled)**; 409; 422 |
+| `POST /api/mycarlos/sends/{message_id}/complete` | verify and close the upload, **only while the request is reserved by this message** | 200; **404 (window lost: the closed-window answer; the message is cancelled)**; 409; 422 (`chain_mismatch`, or `expired` once the send's own `expires_at` passed) |
 | `POST /api/mycarlos/sends/{message_id}/cancel` | cancel, **only before complete** | 200; 409 `use_recall` |
 | `POST /api/mycarlos/sends/{message_id}/recall` | the device-signed recall (compact) | 200 `recall_requested`; 409 |
 | `GET /api/mycarlos/sends` | list states (`?after&limit`, at most 50) | 200 |
-| `GET /api/mycarlos/upload-requests` | the device's own upload requests: the copy of each signed request sealed to this device, its state and expiry (`?after&limit`, at most 50) | 200; 404 when not enabled or the requested switch is off |
+| `GET /api/mycarlos/upload-requests` | the device's own upload requests: the copy of each signed request sealed to this device, its state and expiry (`?after&limit`, at most 50) | 200; 400 `invalid_cursor` for a query it cannot read (checked before the assertion, so an unsigned caller with a bad query sees it too); 404 when not enabled or the requested switch is off |
 | `POST /api/mycarlos/upload-requests/{request_ref}/decline` | the patient declines an open request (no body, no reason) | 200; 404 (the closed-window answer); 409 `send_in_progress` |
 
 **Capabilities:** `versions` (`["mycarlos-send/1"]`), `enabled`, `phase`, `max_attachment_bytes`,
@@ -750,7 +757,7 @@ not under `portal.mycarlos.delivery.*`, which is the clinic-to-patient delivery 
 | `GET /internal/carlos/mycarlos/sends/{id}/envelope` | the sealed envelope, under the lease | 200 octet-stream; 404 |
 | `GET /internal/carlos/mycarlos/sends/{id}/attachments/{a}/chunks/{n}` | one sealed chunk, under the lease | 200 octet-stream; 404 |
 | `POST /internal/carlos/mycarlos/sends/recalls` | `{"limit"}`: pending recalls, each with its device-signed recall object | 200 |
-| `POST /internal/carlos/mycarlos/upload-requests/closed` | `{"after", "limit"}`: requests that closed without a send (`declined` or `expired`), oldest first, each `request_ref`, state and time; CARLOS records them on its own request rows | 200 |
+| `POST /internal/carlos/mycarlos/upload-requests/closed` | `{"after", "limit"}`: requests that closed without a send (`declined` or `expired`), oldest first, each `request_ref`, state, time (`closed_at`) and `seq`, with `after` for the next call; CARLOS records them on its own request rows. The call is also the expiry sweep, and numbers requests one call at a time, so `after` never skips one that closed late | 200 |
 | `POST /internal/carlos/mycarlos/sends/{id}/result` | `{lease_token or recall, outcome, ack}` | 200; 409; 404 |
 
 An unknown id, another clinic's message and a wrong token are the same 404 (constant-time compare, done
@@ -824,7 +831,12 @@ Transitions: `pending_scan` to `clean`, `rejected` or `scanner_unavailable`; `sc
 `pending_scan` when the scanner answers again; `clean` and `rejected` are final.
 
 - **Required means fail closed.** No setting releases a file that is not `clean`. There is no optional
-  mode, and no "not scanned" label. CARLOS refuses to enable the adapter without a configured scanner.
+  mode, and no "not scanned" label. **Amended (Ben, 15 Dec 2026):** with no scanner configured
+  the adapter still starts and collects; each message stays in quarantine as
+  `scanner_unavailable`, as for a scanner that is down, and is never filed unscanned. The scanner
+  is a pluggable interface; ClamAV (`clamd`) is its first backend. (Before the amendment, CARLOS
+  refused to enable the adapter without a configured scanner.) No signed object, field or fixture
+  case changes: `scanner_unavailable` is never signed, and the patient sees `collected`.
 - **Waiting.** While the scanner is down the message stays `collected` (signed) and in quarantine. When
   the message's `expires_at` passes with the scanner still down, CARLOS answers a signed `refused` with
   `scan_unavailable` and deletes the quarantine copy. A message that answered a request closes that
@@ -884,9 +896,25 @@ Hard ceilings the parser enforces whatever a deployment enables: 10 attachments,
 outer record, a 4 KiB acknowledgement, a 1 KiB recall, a 2 KiB inbox key statement and a 2 KiB upload
 request. **Each object ceiling counts the object's canonical payload bytes** and is checked right after the
 field set, before the field rules (`object_too_large`): the field limits alone do not bound the whole. Quota defaults the
-portal should enforce (proposed): waiting bytes per device 2 GiB, per account 4 GiB, per clinic 50 GiB;
+portal enforces (proposed defaults, constants in `mycarlos_sends.py`): waiting bytes per device 2 GiB, per account 4 GiB, per clinic 50 GiB;
 waiting messages per device 20, per account 50, per clinic 5,000; upload 64 chunks a minute per device;
-breaching one is 429 `quota_exceeded` with `Retry-After`. **Phase 2 is not available on database blobs**
+breaching one is 429 `quota_exceeded` with `Retry-After`. How the portal counts them:
+
+- **Waiting** means queued, received or collected with the send's own `expires_at` not yet passed. A send
+  counts in full (its outer record's `total_size`) from its `create`, so a quota is checked once, at
+  `create`, and is never found full halfway through an upload. A closed window is still the one 404
+  first, and a `create` retried for a send already stored is never refused (it is already counted).
+  `Retry-After` is 900 seconds: room comes back as the clinic collects and files, or as sends run out.
+- **Per-minute caps** are per device, in fixed UTC minutes: 64 envelope and chunk uploads, and 60 calls
+  to every other device route of this contract (create, status, `complete`, `cancel`, decline, the
+  capabilities and the request listing). `Retry-After` is the seconds left in the minute. A use the
+  cap itself refuses (the 429) is not counted. Any other answer is: the cap is charged once the
+  device's signature checks out and before the route runs, so a 404 or 409 counts, which also limits
+  probing.
+- Creates of one account take turns on its row lock, so the device and account counts are exact; two
+  accounts creating at the same moment can each pass the clinic's count by one send.
+
+**Phase 2 is not available on database blobs**
 (Q6): the capabilities stay `phase1` until an object store is configured.
 
 Types are checked **by content** (magic bytes) on the sending side and again on the CARLOS side, which is
@@ -988,7 +1016,12 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 ## Retention, deletion, revocation
 
 - **Portal:** ciphertext for at most 7 days; deleted on `filed`, `refused`, `expired`, `cancelled` and
-  after a recall; tombstones (no content) are kept **as long as the portal keeps its audit rows**
+  after a recall. The scheduled `cleanup-transient-auth` ends what nobody touches again once the send's
+  own `expires_at` passes: a queued send runs out (its parts deleted, `expired`, a request it held open
+  again), a received send the clinic never collected goes to `expired` with its parts deleted, and a
+  collected send keeps its state (only the clinic's signed answer ends it) but loses its parts, which no
+  claim can read once its time passed. A send under a live lease is left to its job. A `create`
+  retried for an expired send is `410 gone`, as for a cancelled one. Tombstones (no content) are kept **as long as the portal keeps its audit rows**
   (`audit_retention_days`, 9,150 days by default, decision 12). An upload request's row (opaque fields
   and state, no words) is kept until 7 days after it closes or expires, then replaced with a tombstone
   of its `request_ref` subject to the same retention setting. A removed device stops all uploads at once
