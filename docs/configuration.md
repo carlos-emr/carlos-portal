@@ -378,7 +378,10 @@ Pilot hardening defaults:
   `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_MAX_REQUESTS`,
   `PATIENT_PORTAL_AUTH_RATE_LIMIT_WINDOW_SECONDS`, and
   `PATIENT_PORTAL_AUTH_RATE_LIMIT_MAX_REQUESTS`. The bucket cache is bounded by
-  `PATIENT_PORTAL_RATE_LIMIT_MAX_BUCKETS`. Keep shared edge/load-balancer throttles in front of
+  `PATIENT_PORTAL_RATE_LIMIT_MAX_BUCKETS`. An IPv6 client is also counted against its whole network
+  (`PATIENT_PORTAL_CLIENT_IPV6_PREFIX`, a /64 by default) at 5 times these budgets, so choosing a
+  new address inside a /64 does not restart the count, while devices sharing a /64 on one Wi-Fi
+  still have room. Keep shared edge/load-balancer throttles in front of
   every production deployment because worker-local counters are not distributed. The packaged
   [`deploy/nginx.conf`](../carlos_patient_portal/deploy/nginx.conf) provides route-specific limits,
   PHI-safe access logging, and CARLOS-header isolation. Tune it from a representative host run of
@@ -641,6 +644,7 @@ feature or credential is absent until it is given.
 |---|---|---|---|---|
 | `PATIENT_PORTAL_ALLOW_SHORT_AUDIT_RETENTION` | `bool` | `false` |  | Opt-in needed to set the audit retention below its default (25 years); recorded when used. |
 | `PATIENT_PORTAL_AUDIT_RETENTION_DAYS` | `int` | `9150` | 30–36600 | Retention law cuts both ways: PHIPA/PIPEDA set a *minimum*, but privacy law and clinic policy can create deletion obligations the portal must not make unimplementable. The default is the safe one and shortening it requires an explicit, audited opt-in rather than direct SQL. |
+| `PATIENT_PORTAL_CLIENT_IPV6_PREFIX` | `int` | `64` | 48–128 | Prefix length of the IPv6 network that shares one coarser request bucket, at 5 times the per-address budget (both the general and the login/recovery/MFA limits). IPv4 clients and the per-address bucket are unchanged; `128` turns the network bucket off. |
 | `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_MAX_REQUESTS` | `int` | `300` | 1–10000 | Requests per client per window, all routes. |
 | `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | `int` | `60` | 1–3600 | Window of the coarse per-client request limit. |
 | `PATIENT_PORTAL_MAINTENANCE_MODE` | `bool` | `false` |  | Answers every request with a 503 (a notice page in a browser, JSON for APIs, an OperationOutcome for FHIR), except health and readiness, the notice's static files and language selection. |

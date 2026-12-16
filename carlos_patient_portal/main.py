@@ -104,6 +104,7 @@ from carlos_patient_portal.routes.portal import (
 from carlos_patient_portal.routes.public import register_public_routes
 from carlos_patient_portal.routes.signup import register_signup_routes
 from carlos_patient_portal.runtime import (
+    CLIENT_NETWORK_BUDGET_FACTOR,
     FhirApiError,
     InMemoryRateLimiter,
     PortalOperationalMetrics,
@@ -147,6 +148,7 @@ from carlos_patient_portal.web_support import (
     create_csrf_token,
     fhir_operation_outcome_response,
     first_form_value,
+    get_request_client_network,
     get_request_client_reference,
     get_urlencoded_form_values,
     index_template_context,
@@ -268,6 +270,16 @@ def build_portal_runtime(
         max_requests=settings.auth_rate_limit_max_requests,
         max_buckets=settings.rate_limit_max_buckets,
     )
+    network_rate_limiter = InMemoryRateLimiter(
+        window_seconds=settings.global_rate_limit_window_seconds,
+        max_requests=settings.global_rate_limit_max_requests * CLIENT_NETWORK_BUDGET_FACTOR,
+        max_buckets=settings.rate_limit_max_buckets,
+    )
+    auth_network_rate_limiter = InMemoryRateLimiter(
+        window_seconds=settings.auth_rate_limit_window_seconds,
+        max_requests=settings.auth_rate_limit_max_requests * CLIENT_NETWORK_BUDGET_FACTOR,
+        max_buckets=settings.rate_limit_max_buckets,
+    )
     metrics = PortalOperationalMetrics()
     return PortalRuntime(
         settings=settings,
@@ -286,6 +298,8 @@ def build_portal_runtime(
         auth_policy=auth_policy,
         rate_limiter=rate_limiter,
         auth_rate_limiter=auth_rate_limiter,
+        network_rate_limiter=network_rate_limiter,
+        auth_network_rate_limiter=auth_network_rate_limiter,
         email_sender=(
             email_sender if email_sender is not None else build_portal_email_sender(settings)
         ),
@@ -729,14 +743,29 @@ def register_security_middleware(app: FastAPI, runtime: PortalRuntime) -> None:
             )
             client_reference = get_request_client_reference(request, settings)
             if is_login:
-                bucket = f"login:{client_reference}"
+                bucket_prefix = "login:"
             elif is_mycarlos_link:
-                bucket = f"mycarlos-link:{client_reference}"
+                bucket_prefix = "mycarlos-link:"
             elif auth_post_flow is not None:
-                bucket = f"{auth_post_flow}:{client_reference}"
+                bucket_prefix = f"{auth_post_flow}:"
             else:
-                bucket = client_reference
+                bucket_prefix = ""
+            bucket = f"{bucket_prefix}{client_reference}"
             retry_after_seconds = limiter.consume(bucket)
+            network_limiter = (
+                runtime.auth_network_rate_limiter
+                if limiter is runtime.auth_rate_limiter
+                else runtime.network_rate_limiter
+            )
+            if retry_after_seconds is None and network_limiter is not None:
+                # The second tier (#208): an IPv6 client's address is one of 2**64 in its network,
+                # so the per-address bucket above is spent by choosing another. Charged only for
+                # a request the first tier let through, to the same flow's bucket name.
+                client_network = get_request_client_network(request, settings)
+                if client_network != client_reference:
+                    retry_after_seconds = network_limiter.consume(
+                        f"{bucket_prefix}{client_network}"
+                    )
             if retry_after_seconds is None:
                 response = await call_next(request)
             elif path.startswith(FHIR_PATH_PREFIX):

@@ -642,6 +642,12 @@ class Settings(BaseSettings):
     auth_rate_limit_window_seconds: int = Field(default=60, ge=1, le=60 * 60)
     auth_rate_limit_max_requests: int = Field(default=10, ge=1, le=100)
     rate_limit_max_buckets: int = Field(default=10_000, ge=100, le=1_000_000)
+    # A second, coarser tier of the request limiter: every IPv6 client address shares one bucket
+    # per network of this prefix length, at CLIENT_NETWORK_BUDGET_FACTOR times the per-address
+    # budget (#208). A client is usually handed a whole /64, so a per-address limit alone is spent
+    # by choosing another address. 128 turns the tier off. Never below /48: a shorter prefix would
+    # pool unrelated clinics' patients into one bucket.
+    client_ipv6_prefix: int = Field(default=64, ge=48, le=128)
     # Retention law cuts both ways: PHIPA/PIPEDA set a *minimum*, but privacy law and clinic policy
     # can create deletion obligations the portal must not make unimplementable. The default is the
     # safe one and shortening it requires an explicit, audited opt-in rather than direct SQL.
