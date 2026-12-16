@@ -907,8 +907,10 @@ breaching one is 429 `quota_exceeded` with `Retry-After`. How the portal counts 
   `Retry-After` is 900 seconds: room comes back as the clinic collects and files, or as sends run out.
 - **Per-minute caps** are per device, in fixed UTC minutes: 64 envelope and chunk uploads, and 60 calls
   to every other device route of this contract (create, status, `complete`, `cancel`, decline, the
-  capabilities and the request listing). `Retry-After` is the seconds left in the minute. A refused
-  use is not counted.
+  capabilities and the request listing). `Retry-After` is the seconds left in the minute. A use the
+  cap itself refuses (the 429) is not counted. Any other answer is: the cap is charged once the
+  device's signature checks out and before the route runs, so a 404 or 409 counts, which also limits
+  probing.
 - Creates of one account take turns on its row lock, so the device and account counts are exact; two
   accounts creating at the same moment can each pass the clinic's count by one send.
 

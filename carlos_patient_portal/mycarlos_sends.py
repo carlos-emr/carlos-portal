@@ -152,8 +152,9 @@ def _quota_exceeded(retry_after: int) -> SendAnswer:
 
 
 def charge_rate(session: Session, *, device_id: int, bucket: str, now: int) -> SendAnswer | None:
-    """Count one use of a per-minute cap; the 429 to answer instead, or None. A refused use is
-    not counted. Call under the device's account row lock (every device route takes it first),
+    """Count one use of a per-minute cap; the 429 to answer instead, or None. A use this cap
+    refuses is not counted; the routes charge before they run, so their own refusals (404, 409)
+    do count. Call under the device's account row lock (every device route takes it first),
     which keeps two requests of one device from counting the same row at once."""
     minute = now // 60
     # Not `populate_existing`: a second use in the same transaction must see the first's count,
