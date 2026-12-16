@@ -565,15 +565,17 @@ def claim_sends(
     ).all()
     claimed: list[dict[str, object]] = []
     for send in sends:
-        token = secrets.token_bytes(LEASE_TOKEN_BYTES)
-        send.lease_token_sha256 = _sha256_hex(token)
+        # The job gets the token as base64url text and presents that text back, so the stored
+        # hash is of the text: hashing the raw bytes here would match no presented token.
+        token = _b64url(secrets.token_bytes(LEASE_TOKEN_BYTES))
+        send.lease_token_sha256 = _sha256_hex(token.encode("ascii"))
         send.lease_expires_at = now + lease_seconds
         claimed.append(
             {
                 "id": send.id,
                 "state": send.state,
                 "outer": _b64url(send.outer_record),
-                "lease_token": _b64url(token),
+                "lease_token": token,
                 "lease_expires_at": send.lease_expires_at,
             }
         )

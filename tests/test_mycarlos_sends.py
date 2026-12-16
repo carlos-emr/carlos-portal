@@ -736,7 +736,9 @@ def test_only_the_upload_sync_job_may_claim(portal) -> None:  # noqa: ANN001
     answer = client.post(
         CLAIM_PATH, content=body, headers={**staff_like, "Content-Type": "application/json"}
     )
-    assert answer.status_code in (401, 403)
+    # Another job gets the same 404 as no route at all, so it cannot tell a closed route from
+    # none (the portal's rule for every job route).
+    assert (answer.status_code, answer.json()) == (404, {"detail": "not found"})
 
 
 # --- the fixture's admission cases against the real store ----------------------------------------
@@ -883,7 +885,12 @@ def test_every_admission_case_gets_its_answer_from_the_real_store(
     assert answer.status == _STATUS[case["expect"]], answer.body
     if answer.status == 404:
         assert answer.body == {"code": "not_found"}
-    if case["expect"] in ("created", "same_record") and request_id is not None:
+    # A message naming no request reserves nothing, even when the case stores a request.
+    if (
+        case["expect"] in ("created", "same_record")
+        and request_id is not None
+        and case["request_ref"] is not None
+    ):
         with app.state.session_factory() as session:
             request = session.get(PatientPortalMyCarlosUploadRequest, request_id)
             mine = session.scalar(
@@ -894,6 +901,17 @@ def test_every_admission_case_gets_its_answer_from_the_real_store(
             )
             assert request is not None and request.reserved_send_id == mine
             assert request.state in ("reserved", "submitted")
+    elif case["expect"] == "created" and request_id is not None:
+        with app.state.session_factory() as session:
+            request = session.get(PatientPortalMyCarlosUploadRequest, request_id)
+            mine = session.scalar(
+                select(PatientPortalMyCarlosSend.id).where(
+                    PatientPortalMyCarlosSend.device_id == sender.device_id,
+                    PatientPortalMyCarlosSend.message_id == send_ref.MESSAGE_ID,
+                )
+            )
+            assert request is not None and mine is not None
+            assert request.reserved_send_id != mine
 
 
 # --- never two completed sends for one window, over the real store -------------------------------
