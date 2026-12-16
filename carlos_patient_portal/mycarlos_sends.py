@@ -20,8 +20,12 @@ reads their parts and answers with the clinic's signed acknowledgement (result).
 
 Locks, in this order and only this order: the device's account row (the route takes it), the
 send row, then the upload request row. `complete`, a staff withdrawal, the patient's decline and
-the expiry sweep all take the request row's lock first, so exactly one of them wins; the window
-rules themselves are `send_contract`'s, held to the contract's reference case by case.
+the expiry sweep all contend on the request row's lock, so exactly one of them wins; the window
+rules themselves are `send_contract`'s, held to the contract's reference case by case. The
+withdrawal, the decline and the sweep take the request row and never a send row: a send that lost
+its window finds out at its next part or `complete`, under its own lock first. A later change
+that has them touch send rows (to cancel one, or delete its parts) would invert the order against
+`complete` and `cancel` and can deadlock on PostgreSQL: take the send first there too.
 
 Each device operation answers with a `SendAnswer` rather than raising, because some refusals
 write: a create retried after its window was lost, a part stored after it, and a `complete`
@@ -52,6 +56,7 @@ from carlos_patient_portal.models import (
     SEND_ENVELOPE_PART,
     SEND_STATE_CANCELLED,
     SEND_STATE_COLLECTED,
+    SEND_STATE_EXPIRED,
     SEND_STATE_FILED,
     SEND_STATE_QUEUED,
     SEND_STATE_RECEIVED,
@@ -179,6 +184,24 @@ def _cancel(session: Session, send: PatientPortalMyCarlosSend) -> None:
             PatientPortalMyCarlosSendPart.send_id == send.id
         )
     )
+
+
+def _run_out(session: Session, send: PatientPortalMyCarlosSend, sender: Sender) -> SendAnswer:
+    """The send's own `expires_at` passed before `complete`. Its parts go, a request it still
+    holds is open again (the patient's window is not spent on a message no job will claim, since
+    claims take only unexpired sends), and the answer is the create's own for a past
+    `expires_at`: 422 `expired`, so the app knows to start a new send rather than retry."""
+    if send.request_id is not None:
+        request = _lock_request(session, send.request_id)
+        if (
+            request is not None
+            and request.state == UPLOAD_REQUEST_STATE_RESERVED
+            and request.reserved_send_id == send.id
+        ):
+            _apply_window(request, contract.release(window_of(request, sender.recipient_id)))
+    _cancel(session, send)
+    send.state = SEND_STATE_EXPIRED
+    return _refusal(422, "expired")
 
 
 def _holds_window(
@@ -347,10 +370,25 @@ def store_part(
     now: int,
 ) -> SendAnswer:
     """PUT the envelope (attachment -1, chunk 0) or one chunk. The same bytes again are 200 and
-    write nothing; other bytes for a place already held are 409 chunk_conflict."""
+    write nothing; other bytes for a place already held are 409 chunk_conflict.
+
+    The send's own time and its window are checked before the part is (rule 3): any part after
+    the reservation lapsed is the closed-window 404 and ends the send, a bad part included, and
+    any part after the send's `expires_at` is 422 `expired` (`_run_out`)."""
     send = _lock_send(session, sender, message_id)
     if send is None:
         return NOT_FOUND
+    if send.state in (SEND_STATE_CANCELLED, SEND_STATE_EXPIRED):
+        return NOT_FOUND
+    request = None
+    if send.state == SEND_STATE_QUEUED:
+        if now >= send.expires_at:
+            return _run_out(session, send, sender)
+        request, holds = _holds_window(session, send, sender, now)
+        if not holds:
+            # The reservation lapsed or was taken: the closed-window 404, and the send is over.
+            _cancel(session, send)
+            return NOT_FOUND
     outer, _ = contract.parse_canonical(send.outer_record)
     assert isinstance(outer, dict)  # noqa: S101 - stored only after it parsed
     expected = _expected_part(outer, attachment, chunk)
@@ -371,18 +409,11 @@ def store_part(
             PatientPortalMyCarlosSendPart.chunk_index == chunk,
         )
     )
-    if send.state == SEND_STATE_CANCELLED:
-        return NOT_FOUND
     if send.state != SEND_STATE_QUEUED:
         # Completed: every part is held and fixed. The same bytes are a harmless retry.
         if held is not None and hmac.compare_digest(held.sha256, digest):
             return SendAnswer(200, {"stored": False})
         return _refusal(409, "chunk_conflict")
-    request, holds = _holds_window(session, send, sender, now)
-    if not holds:
-        # The reservation lapsed or was taken: the closed-window 404, and the send is over.
-        _cancel(session, send)
-        return NOT_FOUND
     if held is not None:
         if hmac.compare_digest(held.sha256, digest):
             return SendAnswer(200, {"stored": False})
@@ -444,8 +475,14 @@ def complete_send(session: Session, *, sender: Sender, message_id: str, now: int
         return NOT_FOUND
     if send.state == SEND_STATE_CANCELLED:
         return _refusal(409, "cancelled")
+    if send.state == SEND_STATE_EXPIRED:
+        return _refusal(422, "expired")
     if send.state != SEND_STATE_QUEUED:
         return SendAnswer(200, {"message_id": send.message_id, "state": send.state})
+    if now >= send.expires_at:
+        # Completed now, it would be received and then never claimed (claims take only unexpired
+        # sends): the window spent on a message no one reads. It runs out here instead.
+        return _run_out(session, send, sender)
     request = None
     after = None
     if send.request_id is not None:
@@ -488,6 +525,9 @@ def cancel_send(session: Session, *, sender: Sender, message_id: str) -> SendAns
     send = _lock_send(session, sender, message_id)
     if send is None:
         return NOT_FOUND
+    if send.state == SEND_STATE_EXPIRED:
+        # Already over, its window released when it ran out: nothing left to cancel.
+        return SendAnswer(200, {"message_id": send.message_id, "state": SEND_STATE_EXPIRED})
     if send.state not in (SEND_STATE_QUEUED, SEND_STATE_CANCELLED):
         return _refusal(409, "use_recall")
     if send.state == SEND_STATE_QUEUED:

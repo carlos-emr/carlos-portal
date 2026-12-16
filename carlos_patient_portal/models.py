@@ -2655,6 +2655,9 @@ SEND_STATE_COLLECTED = "collected"
 SEND_STATE_FILED = "filed"
 SEND_STATE_REFUSED = "refused"
 SEND_STATE_CANCELLED = "cancelled"
+# The send's own `expires_at` passed before `complete` (#282 review): its parts are gone and the
+# request it held is open again.
+SEND_STATE_EXPIRED = "expired"
 SEND_OUTER_MAX_LENGTH = 16 * 1024
 # The compact signed acknowledgement: a 4 KiB canonical payload, encoded, and an ES256 signature.
 SEND_ACK_MAX_LENGTH = 6 * 1024
