@@ -147,13 +147,13 @@ MEDIA_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/heic"]
 RETENTION_DAYS = 7
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
-NOT_FOUND = {"detail": "not found"}
 QUERY_NUMBER = re.compile(r"0|[1-9][0-9]{0,17}")
 # A sealed copy is at most 4,096 bytes; as unpadded base64url that is at most 5,462 characters.
 MAX_SEALED_TEXT_LENGTH = 5462
 
-# Sends (slice 1c). Every 404 on a send route has this one body: an unknown or foreign id, a
-# failed assertion and a closed window answer the same, so a refusal never says which.
+# Every 404 on a device route of this contract has this one body, the contract's `{"code": ...}`
+# shape: an unknown or foreign id, a failed assertion, a disabled account and a closed window
+# answer the same, so a refusal never says which.
 SEND_NOT_FOUND = NOT_FOUND_BODY
 CHUNK_SHA256_HEADER = "X-Chunk-SHA256"
 _MESSAGE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -228,10 +228,10 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
         except DeviceRefusal as exc:
             if exc.code in {"device_removed", "recipient_mismatch"}:
                 return _response({"code": exc.code}, 403)
-            return _response(NOT_FOUND, 404)
+            return _response(SEND_NOT_FOUND, 404)
         with runtime.session_factory() as session, session.begin():
             if not lock_active_device_account(session, principal.account_id):
-                return _response(NOT_FOUND, 404)
+                return _response(SEND_NOT_FOUND, 404)
             content = operation(session, principal)
         return content  # Context exited/COMMIT succeeded before exposing success.
 
@@ -242,7 +242,7 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
         # Both routes are GETs: a body is never signed for them, so one is refused unread.
         async for chunk in request.stream():
             if chunk:
-                return _response(NOT_FOUND, 404)
+                return _response(SEND_NOT_FOUND, 404)
         return await run_in_threadpool(execute, request, operation)
 
     @app.get("/api/mycarlos/send-capabilities", include_in_schema=runtime.settings.is_development)
@@ -254,7 +254,7 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
         requested = switches[PortalModule.PATIENT_SEND_REQUESTED]
         any_time = switches[PortalModule.PATIENT_SEND_ANY_TIME]
         if request.scope.get("query_string", b""):
-            return _response(NOT_FOUND, 404)
+            return _response(SEND_NOT_FOUND, 404)
 
         def operation(session: Session, _principal: DevicePrincipal) -> Response:
             statement = current_inbox_key_statement(

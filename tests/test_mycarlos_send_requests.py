@@ -494,6 +494,29 @@ def test_an_unsigned_or_foreign_listing_is_a_404(portal) -> None:  # noqa: ANN00
     assert client.get(DEVICE_LIST_PATH, headers=signed_for_other_path).status_code == 404
 
 
+@pytest.mark.parametrize("path", [CAPABILITIES_PATH, DEVICE_LIST_PATH])
+def test_every_404_these_device_routes_answer_has_the_send_routes_one_body(
+    portal,  # noqa: ANN001
+    path: str,
+) -> None:
+    # The same `{"code": "not_found"}` as every send route (the contract's error shape): no
+    # assertion, one signed for another path, and a body on a GET all answer it.
+    _app, client = portal
+    other = DEVICE_LIST_PATH if path == CAPABILITIES_PATH else CAPABILITIES_PATH
+    refused = [
+        client.get(path),
+        client.get(path, headers=device_headers(A, other)),
+        client.request("GET", path, content=b"{}", headers=device_headers(A, path)),
+    ]
+    if path == CAPABILITIES_PATH:
+        refused.append(
+            client.get(path + "?x=1", headers=device_headers(A, path + "?x=1")),
+        )
+    for answer in refused:
+        assert (answer.status_code, answer.json()) == (404, {"code": "not_found"})
+        assert answer.headers["Cache-Control"] == "no-store"
+
+
 def test_both_listings_answer_an_open_request_past_its_expiry_as_expired(portal) -> None:  # noqa: ANN001
     """The routes, not only `upload_request_state`: a listing that answered the stored state
     would still say `open` here."""
@@ -562,7 +585,8 @@ def test_the_device_routes_refuse_a_removed_device_another_recipient_and_a_disab
         device.removed_by = "patient"
     removed = client.get(path, headers=device_headers(A2, path))
     assert (removed.status_code, removed.json()) == (403, {"code": "device_removed"})
-    # A disabled account: the generic 404, whatever its device's assertion says.
+    # A disabled account: the one 404 of every send device route, whatever its device's
+    # assertion says.
     with app.state.session_factory() as session, session.begin():
         account = session.scalars(
             select(PatientPortalAccount).where(PatientPortalAccount.demographic_no == 7001)
@@ -572,7 +596,7 @@ def test_the_device_routes_refuse_a_removed_device_another_recipient_and_a_disab
         account.disabled_at = datetime.now(UTC)
         account.disabled_by = "FAKE staff"
     disabled = client.get(path, headers=device_headers(A, path))
-    assert (disabled.status_code, disabled.json()) == (404, {"detail": "not found"})
+    assert (disabled.status_code, disabled.json()) == (404, {"code": "not_found"})
 
 
 # --- the capabilities and the inbox key statement ------------------------------------------------
