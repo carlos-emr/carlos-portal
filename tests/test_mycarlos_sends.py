@@ -1206,8 +1206,24 @@ JOB_ROUTES_SHA256 = "a5235e02398b3f0d629d2aebf07b7338a6957cf2158e65db00f54423054
 JOB_ROUTES = json.loads(JOB_ROUTES_PATH.read_bytes())
 
 
+# v1 stays, unchanged: a CARLOS client pinned to it (one that never calls the closed route) keeps
+# working against this portal only while every v1 route is still answered exactly as v1 says.
+JOB_ROUTES_V1_PATH = Path(__file__).parent / "fixtures/send-job-routes-v1.json"
+JOB_ROUTES_V1_SHA256 = "2cda3b4a8384aa3c71383f4d767fa2ee321f115b90c57cf8f88ecfb6aade65c7"
+
+
 def test_the_job_route_fixture_is_the_pinned_one() -> None:
     assert hashlib.sha256(JOB_ROUTES_PATH.read_bytes()).hexdigest() == JOB_ROUTES_SHA256
+
+
+def test_every_v1_job_route_is_in_v2_unchanged() -> None:
+    raw = JOB_ROUTES_V1_PATH.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == JOB_ROUTES_V1_SHA256
+    v1 = json.loads(raw)
+    assert (v1["caller"], v1["lease_token"]) == (JOB_ROUTES["caller"], JOB_ROUTES["lease_token"])
+    v2_routes = {route["name"]: route for route in JOB_ROUTES["routes"]}
+    for route in v1["routes"]:
+        assert v2_routes.get(route["name"]) == route, route["name"]
 
 
 def test_every_pinned_job_route_answer_is_what_the_live_routes_answer(portal) -> None:  # noqa: ANN001
