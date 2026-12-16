@@ -60,12 +60,10 @@ from carlos_patient_portal.system_jobs import JOB_UPLOAD_SYNC, PERMISSION_UPLOAD
 from tests import delivery_contract_reference as ref
 from tests import send_contract_reference as send_ref
 from tests.support import (
-    INTERNAL_API_TOKEN,
     TEST_JOB_ASSERTION_KEY_IDS,
     TEST_JOB_ASSERTION_PUBLIC_KEYS,
     carlos_job_headers,
     carlos_staff_headers,
-    job_request_hash,
 )
 from tests.test_internal_api import internal_app
 
@@ -1129,12 +1127,8 @@ def test_every_pinned_job_route_answer_is_what_the_live_routes_answer(portal) ->
 
     # The caller: a staff assertion, and another job.
     body = json.dumps({"limit": 1}).encode()
-    staff_headers = carlos_staff_headers(
-        "portal.upload_request.manage",
-        clinic_id=CLINIC,
-        token=INTERNAL_API_TOKEN,
-        request_hash=job_request_hash("POST", CLAIM_PATH, body=body),
-    )
+    # A valid staff login, as test_internal_api's staff-on-a-job-route test sends it.
+    staff_headers = carlos_staff_headers("portal.upload_request.manage", clinic_id=CLINIC)
     by_staff = client.post(
         CLAIM_PATH, content=body, headers={**staff_headers, "Content-Type": "application/json"}
     )
