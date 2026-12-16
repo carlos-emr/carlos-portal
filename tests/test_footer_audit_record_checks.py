@@ -17,8 +17,10 @@
 The audit is the clinic's evidence of which footer each email carried. A record that is not
 exactly what the store wrote (a changed field, a stray file, a folder others can read) makes the
 whole listing unavailable, never a shorter or quietly corrected one: CARLOS shows "unavailable"
-rather than an audit with a hole in it. `test_footer_audit` covers the store's main paths; these
-reach the field checks it leaves. FAKE footer only.
+rather than an audit with a hole in it. `test_footer_audit` covers the store's main paths and
+`test_footer_audit_refusals` its folder, day and outcome refusals; these reach the checks both
+leave: the prepared and stored-footer records, folder privacy, and the response size bound.
+FAKE footer only.
 """
 
 import json
@@ -68,18 +70,6 @@ def at(monkeypatch, *instants):
 
 
 # --- what the store is given ------------------------------------------------------------------
-
-
-def test_a_relative_directory_is_refused_and_an_absolute_one_kept(tmp_path):
-    with pytest.raises(FooterAuditUnavailableError):
-        FooterAuditStore("relative/audit", "default")
-    FooterAuditStore(str(tmp_path), "default")
-
-
-def test_a_day_must_be_written_the_one_iso_way(store):
-    # Python reads "20261028" as the same day; the store names folders one way only.
-    unavailable(store, "20261028")
-    assert store.list_attempts(day="2026-10-28")["attempts"] == []
 
 
 @pytest.mark.parametrize(("kind", "clinic"), [("newsletter", "default"), ("mfa", "another-clinic")])
@@ -172,13 +162,6 @@ def test_a_prepared_time_must_be_its_ids_own_instant_not_just_its_day(store, tmp
     unavailable(store, attempt.date)
 
 
-def test_a_skip_is_only_believed_for_a_kind_that_may_skip(store, tmp_path):
-    attempt = store.prepare_skipped("mfa", "transport")
-    assert store.list_attempts(day=attempt.date)["attempts"][0]["footer_skipped"] == "transport"
-    rewrite(record(tmp_path, attempt), lambda v: v.update(kind="contact_change"))
-    unavailable(store, attempt.date)
-
-
 @pytest.mark.parametrize(
     "change",
     [
@@ -203,20 +186,13 @@ def test_a_stored_footer_from_another_clinic_is_refused(store, tmp_path):
     unavailable(store, attempt.date)
 
 
+# test_footer_audit_refusals covers the outcome's status, time and attempt id; these are the rest.
 @pytest.mark.parametrize(
     "change",
     [
         lambda v: v.update(extra="FAKE"),
-        lambda v: v.update(schema=True),
-        lambda v: v.update(schema=2),
-        lambda v: v.update(attempt_id="0" * 20 + "-" + "0" * 32),
-        lambda v: v.update(status=1),
-        lambda v: v.update(status="sent"),
-        lambda v: v.update(status_at=1),
-        lambda v: v.update(status_at="FAKE, not a time"),
-        lambda v: v.update(status_at="2026-10-28T09:05:00.000000+00:00"),  # UTC, not written "Z"
-        lambda v: v.update(status_at="2026-10-28T09:05:00.000000+01:00"),  # not UTC
-        lambda v: v.update(status_at="2026-10-28T09:05:00.000000"),  # no zone at all
+        lambda v: v.update(schema=True),  # a bool is not the schema number
+        lambda v: v.update(status_at="2026-10-28T09:05:00.000000+01:00"),  # a zone, but not UTC
     ],
 )
 def test_an_outcome_record_changed_in_any_field_is_refused(store, tmp_path, change):
@@ -225,17 +201,6 @@ def test_an_outcome_record_changed_in_any_field_is_refused(store, tmp_path, chan
     assert store.list_attempts(day=attempt.date)["attempts"][0]["status"] == "accepted"
     rewrite(record(tmp_path, attempt, ".outcome.json"), change)
     unavailable(store, attempt.date)
-
-
-def test_an_outcome_written_with_z_is_read_back(store, tmp_path):
-    attempt = store.prepare(fake_footer(), "mfa")
-    store.record_outcome(attempt, "failed")
-    rewrite(
-        record(tmp_path, attempt, ".outcome.json"),
-        lambda v: v.update(status_at="2026-10-28T09:05:00.000000Z"),
-    )
-    item = store.list_attempts(day=attempt.date)["attempts"][0]
-    assert (item["status"], item["status_at"]) == ("failed", "2026-10-28T09:05:00.000000Z")
 
 
 # --- the response size bound --------------------------------------------------------------------
