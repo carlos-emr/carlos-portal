@@ -1604,6 +1604,14 @@ class PatientPortalPaymentRequest(Base):
             postgresql_where=text("confirmed_at is not null"),
             sqlite_where=text("confirmed_at is not null"),
         ),
+        # The settlement job's replacement names the request it withdrew; each has one replacement.
+        Index(
+            "ux_pp_payment_requests_replaces",
+            "replaces_request_id",
+            unique=True,
+            postgresql_where=text("replaces_request_id is not null"),
+            sqlite_where=text("replaces_request_id is not null"),
+        ),
         Index(
             "ix_pp_payment_requests_clinic_patient_created",
             "clinic_id",
@@ -1663,6 +1671,17 @@ class PatientPortalPaymentRequest(Base):
     )
     withdrawn_by_id: Mapped[str | None] = mapped_column(
         String(MAX_BOOKING_PROMPT_ACTOR_LENGTH),
+        nullable=True,
+    )
+    # Set only on a request CARLOS's settlement job created: the request it withdrew because a
+    # payment changed the invoice's balance (Ben, 15 Dec 2026: the job's key may create nothing
+    # else). A staff request leaves it empty.
+    replaces_request_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "patient_portal_payment_requests.id",
+            name="fk_pp_payment_requests_replaces",
+            ondelete="SET NULL",
+        ),
         nullable=True,
     )
 

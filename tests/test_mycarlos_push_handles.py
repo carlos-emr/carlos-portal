@@ -574,7 +574,8 @@ def test_the_revision_follows_the_signup_claim_and_the_line_has_one_head() -> No
     # Later revisions follow it (0027 added the audit outcome "resumed", 0028 payment requests,
     # 0029 and 0030 the sign-up invite, 0036 spent invite proofs, 0031 payment request confirm,
     # 0037 the mailbox hold length, 0032 the sign-up card counter, 0033 blanked audit card
-    # hashes, 0041 the account's last language): one line, no branch.
+    # hashes, 0038 the payment request replacement link, 0041 the account's last language): one
+    # line, no branch.
     assert head == "0041_account_last_locale"
     revision = script.get_revision("0026_mycarlos_push_handles")
     assert revision is not None
