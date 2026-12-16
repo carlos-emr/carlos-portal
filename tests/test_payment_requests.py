@@ -573,6 +573,25 @@ def test_an_unknown_or_other_clinic_request_is_a_404() -> None:
     assert stored_requests(app)[0].status == "sent"
 
 
+def test_marking_an_unknown_request_paid_is_a_404_and_leaves_the_real_one_alone() -> None:
+    # The same clinic, an id that is not a request: the route's own refusal, not the clinic check
+    # that the "elsewhere" case above stops at.
+    app = payment_app()
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    request_id = client.post(PATH, headers=headers(), json=request_body()).json()["id"]
+
+    unknown = client.post(
+        f"/internal/carlos/payment-requests/{request_id + 1000}/paid", headers=headers()
+    )
+
+    assert unknown.status_code == 404
+    assert unknown.json() == {"detail": "payment request not found"}
+    kept = stored_requests(app)
+    assert [row.status for row in kept] == ["sent"]
+    assert kept[0].paid_at is None
+
+
 # --- what the patient sees ---------------------------------------------------------------------
 
 
