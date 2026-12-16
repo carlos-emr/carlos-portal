@@ -104,6 +104,11 @@ AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_LIST = "mycarlos.upload_request_list"
 AUDIT_EVENT_MYCARLOS_SEND_COMPLETE = "mycarlos.send_complete"
 AUDIT_EVENT_MYCARLOS_SEND_CLAIM = "mycarlos.send_claim"
 AUDIT_EVENT_MYCARLOS_SEND_RESULT = "mycarlos.send_result"
+# A request withdrawn by staff, declined by the patient, and the closed requests CARLOS's
+# upload-sync job read (with the expiry sweep that call runs).
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_WITHDRAW = "mycarlos.upload_request_withdraw"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_DECLINE = "mycarlos.upload_request_decline"
+AUDIT_EVENT_MYCARLOS_UPLOAD_REQUEST_CLOSED = "mycarlos.upload_request_closed"
 AUDIT_EVENT_MFA_CHALLENGE = "mfa.challenge"
 AUDIT_EVENT_MFA_DELIVERY = "mfa.delivery"
 AUDIT_EVENT_MFA_RESEND = "mfa.resend"
@@ -2029,7 +2034,9 @@ class PatientPortalAuditEvent(Base):
                 "'mycarlos.inbox_key_publish', 'mycarlos.upload_request_create', "
                 "'mycarlos.upload_request_list', "
                 "'mycarlos.send_complete', 'mycarlos.send_claim', 'mycarlos.send_result', "
-                "'login', 'mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
+                "'mycarlos.upload_request_withdraw', 'mycarlos.upload_request_decline', "
+                "'mycarlos.upload_request_closed', "
+                "'login','mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
                 "'password_reset.complete', 'password_reset.delivery', "
                 "'password_reset.request', 'retention.policy_override', 'session.logout', "
                 "'signup.request', 'signup.claim', 'signup.result', "
@@ -2471,6 +2478,9 @@ UPLOAD_REQUEST_STATES = ("open", "reserved", "submitted", "withdrawn", "expired"
 UPLOAD_REQUEST_STATE_OPEN = "open"
 UPLOAD_REQUEST_STATE_RESERVED = "reserved"
 UPLOAD_REQUEST_STATE_EXPIRED = "expired"
+UPLOAD_REQUEST_STATE_SUBMITTED = "submitted"
+UPLOAD_REQUEST_STATE_WITHDRAWN = "withdrawn"
+UPLOAD_REQUEST_STATE_DECLINED = "declined"
 UPLOAD_REQUEST_MAX_FILES = 10
 # The phase 1 message limit (64 MiB): a request's `max_bytes` is at most the phase's message limit.
 UPLOAD_REQUEST_MAX_BYTES = 64 * 1024 * 1024
@@ -2543,6 +2553,16 @@ class PatientPortalMyCarlosUploadRequest(Base):
             "stored_at",
         ),
         Index("ix_pp_upload_requests_account_state", "account_id", "state"),
+        CheckConstraint(
+            "closed_seq is null or (closed_seq >= 1 and state in ('declined', 'expired'))",
+            name="ck_pp_upload_requests_closed_seq",
+        ),
+        Index(
+            "ux_pp_upload_requests_clinic_closed_seq",
+            "clinic_id",
+            "closed_seq",
+            unique=True,
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -2575,6 +2595,11 @@ class PatientPortalMyCarlosUploadRequest(Base):
     # Unix seconds of the last part that send stored (or of its create): the reservation lapses
     # after RESERVATION_IDLE_SECONDS without one.
     reserved_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # The order CARLOS reads requests that closed without a send (declined or expired) in, from
+    # POST /internal/carlos/mycarlos/upload-requests/closed (slice 2). Only that route numbers
+    # them, one call at a time per clinic, so a number is never given while a lower one is still
+    # uncommitted and a reader's `after` cursor never skips a request.
+    closed_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class PatientPortalMyCarlosUploadRequestCopy(Base):

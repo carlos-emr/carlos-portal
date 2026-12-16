@@ -1093,10 +1093,10 @@ def test_the_claim_store_function_answers_nothing_for_another_clinic(store_app) 
 
 # --- the pinned job route fixture: CARLOS's client is written against these bytes -----------------
 
-JOB_ROUTES_PATH = Path(__file__).parent / "fixtures/send-job-routes-v1.json"
+JOB_ROUTES_PATH = Path(__file__).parent / "fixtures/send-job-routes-v2.json"
 # The value CARLOS pins for its copy. A change here is a contract change: copy the file to CARLOS
 # and move both pins together.
-JOB_ROUTES_SHA256 = "2cda3b4a8384aa3c71383f4d767fa2ee321f115b90c57cf8f88ecfb6aade65c7"
+JOB_ROUTES_SHA256 = "a5235e02398b3f0d629d2aebf07b7338a6957cf2158e65db00f5442305443350"
 JOB_ROUTES = json.loads(JOB_ROUTES_PATH.read_bytes())
 
 
@@ -1221,6 +1221,32 @@ def test_every_pinned_job_route_answer_is_what_the_live_routes_answer(portal) ->
     )
     (again,) = claim(client).json()["sends"]
     assert again["id"] == late["id"]
+
+    # closed (slice 2): nothing yet, then a request that ran out, numbered by the same call.
+    closed_path = routes["closed"]["path"]
+
+    def read_closed(payload: dict[str, int]):  # noqa: ANN202
+        raw = json.dumps(payload).encode()
+        return client.post(closed_path, content=raw, headers=job("POST", closed_path, raw))
+
+    answers_as(read_closed({}), "closed", "nothing closed after the cursor")
+    now = int(wall_time())
+    add_request(
+        app,
+        account,
+        request_ref="RqClosed0000000000000a",
+        created_at=now - 7200,
+        expires_at=now - 60,
+    )
+    listed = read_closed({"after": 0, "limit": 50})
+    answers_as(listed, "closed", "requests closed after the cursor")
+    (entry,) = listed.json()["requests"]
+    assert set(entry) == set(routes["closed"]["closed_request"])
+    assert set(entry) == set(
+        answers["closed"]["requests closed after the cursor"]["body_fields"]["requests"]
+    )
+    assert (entry["state"], entry["closed_at"]) == ("expired", now - 60)
+    assert listed.json()["after"] == entry["seq"]
 
     # Every answer the fixture pins was driven.
     assert checked == {(name, case) for name, cases in answers.items() for case in cases}

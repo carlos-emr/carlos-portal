@@ -67,7 +67,11 @@ Permissions are deliberately narrow:
   why. 201 new, 200 the same create again, 409 `request_conflict` (the reference with other values)
   or `module_disabled` (the clinic's `patient_send_requested` switch is off), 404 no active
   account, 422 with the reason (`recipient_mismatch`, `device_not_accepted`, `expired`,
-  `bad_window`, ...).
+  `bad_window`, ...). `POST /internal/carlos/upload-requests/{request_ref}/withdraw` takes a
+  request back, whatever the switch says: 200 with its state (`withdrawn`, now or before; or
+  `declined` or `expired` when there was nothing left to withdraw), 409 `already_submitted` (a
+  send used the window and goes on to the clinic), 404 for an unknown reference. A send still
+  uploading against a withdrawn request is cancelled at its next part or at `complete`.
 - `portal.booking_prompt.sync`: list patients' pending picks of offered times and report whether
   CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see [CARLOS jobs](#carlos-jobs)), and
   the two sync endpoints take that job and nobody else. The job is refused by every other internal
@@ -96,7 +100,13 @@ Permissions are deliberately narrow:
   on a read are the same 404; a result after the lease ran out is 409 `lease_expired` and the send
   is claimable again; a different outcome for a finished send is 409 `conflict`; an
   acknowledgement naming another message, chain head or outcome is 422 `bad_ack`. Parts are
-  deleted once the send is filed or refused.
+  deleted once the send is filed or refused. `POST /internal/carlos/mycarlos/upload-requests/closed`
+  `{"after": 0.., "limit": 1..100}` (default 50) answers the requests that closed without a send,
+  each with `request_ref`, `state` (`declined` or `expired`), `closed_at` and `seq`, in `seq` order
+  after `after`, and `after` for the next call. The same call is the expiry sweep: it marks the
+  requests whose time ran out `expired` and numbers them with the newly declined, one call at a
+  time, so a cursor never skips a request that closed late. Withdrawals are not listed: CARLOS
+  made them.
 
 ### CARLOS jobs
 
@@ -111,7 +121,7 @@ one another permission, is a reviewed code change:
 | `signup-poll` | Patient self sign-up | `portal.signup.manage`, `portal.invite.manage` | the six sign-up request endpoints under `/internal/carlos/signup-requests/`: `claim`, `{id}/result`, and the request's own invite: `invite/prepare`, `invite/commit-delivery`, `invite/resend` and `invite/resend/commit-delivery`; the staff invite routes still take staff only |
 | `key-publish` | Clinic signing keys | `portal.mycarlos.clinic_keys.publish`, `portal.mycarlos.send.inbox_key.publish` | `PUT /internal/carlos/mycarlos/clinic-keys`, only while Send to myCarlos is on; `PUT /internal/carlos/mycarlos/send/inbox-key-statement`, only while sending to the clinic is also on |
 | `delivery-sync` | Clinic document delivery | `portal.mycarlos.delivery.upload`, `portal.mycarlos.delivery.events.read`, `portal.mycarlos.delivery.events.ack`, `portal.mycarlos.delivery.holds.read` | `POST /internal/carlos/patients/{demographic_no}/mycarlos/deliveries`, `GET /internal/carlos/mycarlos/delivery-events`, `POST /internal/carlos/mycarlos/delivery-events/ack`, `GET /internal/carlos/patients/{demographic_no}/mycarlos/device-holds` (how long CARLOS may seal a copy for each device) |
-| `upload-sync` | Patient uploads | `portal.upload_request.collect` | `POST /internal/carlos/mycarlos/sends/claim`, `GET /internal/carlos/mycarlos/sends/{send_id}/envelope` and `.../attachments/{attachment}/chunks/{chunk}`, `POST /internal/carlos/mycarlos/sends/{send_id}/result`, only while sending to the clinic is on |
+| `upload-sync` | Patient uploads | `portal.upload_request.collect` | `POST /internal/carlos/mycarlos/sends/claim`, `GET /internal/carlos/mycarlos/sends/{send_id}/envelope` and `.../attachments/{attachment}/chunks/{chunk}`, `POST /internal/carlos/mycarlos/sends/{send_id}/result`, `POST /internal/carlos/mycarlos/upload-requests/closed`, only while sending to the clinic is on |
 | `device-approval-sync` | Clinic device approval | the seven `portal.mycarlos.device_approval.*` permissions | `GET /internal/carlos/mycarlos/device-approval-requests`, `device-approvals` and `device-approval-codes`; `PUT .../device-approval-requests/{request_id}/challenge`, `.../decision` and `.../codes/{attempt}/consumed` |
 
 A job call carries the same Bearer service token and, instead of the staff header, an

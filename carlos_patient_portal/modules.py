@@ -241,6 +241,13 @@ ROUTE_MODULES: Mapping[str, str] = {
     "routes.mycarlos_send_internal:internal_send_envelope": _MYCARLOS,
     "routes.mycarlos_send_internal:internal_send_chunk": _MYCARLOS,
     "routes.mycarlos_send_internal:internal_send_result": _MYCARLOS,
+    # Closing a request without a send (slice 2). The decline checks the requested switch in the
+    # store (off, it is the one closed-window 404, as a send naming a request is). A withdrawal
+    # and the closed-requests read stay open with the switch off: requests made while it was on
+    # still close, and CARLOS must hear of it.
+    "routes.mycarlos_send:decline_upload_request_route": _MYCARLOS,
+    "routes.mycarlos_send:internal_withdraw_upload_request": _MYCARLOS,
+    "routes.mycarlos_send_internal:internal_closed_upload_requests": _MYCARLOS,
     "routes.mycarlos_mailbox:upload": _MYCARLOS,
     "routes.mycarlos_mailbox:events": _MYCARLOS,
     "routes.mycarlos_mailbox:ack": _MYCARLOS,

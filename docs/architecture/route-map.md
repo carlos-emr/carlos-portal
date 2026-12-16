@@ -158,6 +158,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/api/mycarlos/sends/{message_id}/complete` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `complete_send_route` |
 | PUT | `/api/mycarlos/sends/{message_id}/envelope` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `put_envelope` |
 | GET | `/api/mycarlos/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `list_device_upload_requests` |
+| POST | `/api/mycarlos/upload-requests/{request_ref}/decline` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `decline_upload_request_route` |
 
 ### CARLOS-facing internal API (`/internal/carlos`)
 
@@ -187,6 +188,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | GET | `/internal/carlos/mycarlos/sends/{send_id}/attachments/{attachment}/chunks/{chunk}` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_send_chunk` |
 | GET | `/internal/carlos/mycarlos/sends/{send_id}/envelope` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_send_envelope` |
 | POST | `/internal/carlos/mycarlos/sends/{send_id}/result` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_send_result` |
+| POST | `/internal/carlos/mycarlos/upload-requests/closed` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_closed_upload_requests` |
 | GET | `/internal/carlos/patients/{demographic_no}/booking-eligibility` | `clinic_messages` | `internal_routes.py` `internal_get_booking_eligibility` |
 | GET | `/internal/carlos/patients/{demographic_no}/booking-prompts` | `clinic_messages` | `internal_routes.py` `internal_list_booking_prompts` |
 | POST | `/internal/carlos/patients/{demographic_no}/booking-prompts` | `clinic_messages` | `internal_routes.py` `internal_create_booking_prompt` |
@@ -218,6 +220,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/internal/carlos/signup-requests/{request_id}/result` | `self_signup` | `routes/signup_internal.py` `internal_record_signup_result` |
 | POST | `/internal/carlos/unlock-secrets/{unlock_secret_id}/publish` | `document_passwords` | `internal_routes.py` `internal_publish_unlock_secret` |
 | POST | `/internal/carlos/unlock-secrets/{unlock_secret_id}/revoke` | `document_passwords` | `internal_routes.py` `internal_revoke_unlock_secret` |
+| POST | `/internal/carlos/upload-requests/{request_ref}/withdraw` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `internal_withdraw_upload_request` |
 
 ### FHIR read API (`/fhir`)
 

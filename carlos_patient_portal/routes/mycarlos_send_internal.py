@@ -24,7 +24,10 @@ route takes the job `upload-sync` claiming `portal.upload_request.collect`, and 
   `GET /internal/carlos/mycarlos/sends/{id}/attachments/{a}/chunks/{n}`: one sealed part as
   `application/octet-stream`, only under the lease (`X-MyCarlos-Lease-Token`);
 - `POST /internal/carlos/mycarlos/sends/{id}/result` `{lease_token, outcome, ack}`: the clinic's
-  signed acknowledgement, stored and relayed to the device byte for byte.
+  signed acknowledgement, stored and relayed to the device byte for byte;
+- `POST /internal/carlos/mycarlos/upload-requests/closed` `{"after", "limit"}` (slice 2): the
+  requests that closed without a send (declined or expired), in `seq` order after `after`; the
+  call is also the expiry sweep.
 
 An unknown id, another clinic's send, a wrong token and a lapsed lease on a read are the same 404.
 """
@@ -55,6 +58,11 @@ from carlos_patient_portal.mycarlos_sends import (
     record_result,
 )
 from carlos_patient_portal.system_jobs import JOB_UPLOAD_SYNC, PERMISSION_UPLOAD_REQUEST_COLLECT
+from carlos_patient_portal.upload_request_closing import (
+    CLOSED_PAGE_DEFAULT,
+    CLOSED_PAGE_MAX,
+    closed_upload_requests,
+)
 
 LEASE_TOKEN_HEADER = "X-MyCarlos-Lease-Token"
 # A lease token is 32 random bytes as unpadded base64url: 43 characters.
@@ -109,6 +117,36 @@ class SendResultResponse(BaseModel):
     recorded: bool
 
 
+# The largest `closed_seq` a request can be given (a BigInteger column), so a cursor past it is
+# refused rather than read.
+MAX_CLOSED_SEQ = 2**63 - 1
+
+
+class ClosedRequestsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # The last `seq` CARLOS recorded (0 to start).
+    after: int = Field(default=0, strict=True, ge=0, le=MAX_CLOSED_SEQ)
+    limit: int = Field(default=CLOSED_PAGE_DEFAULT, strict=True, ge=1, le=CLOSED_PAGE_MAX)
+
+
+class ClosedRequestItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_ref: str
+    state: Literal["declined", "expired"]
+    closed_at: int
+    seq: int
+
+
+class ClosedRequestsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requests: list[ClosedRequestItem]
+    # The cursor for the next call: the last `seq` in this page, or `after` unchanged.
+    after: int
+
+
 def register_internal_mycarlos_send_job_routes(
     app: FastAPI,
     runtime: InternalRuntime,
@@ -140,6 +178,38 @@ def register_internal_mycarlos_send_job_routes(
             now=int(time()),
         )
         return {"sends": sends}
+
+    @app.post(
+        "/internal/carlos/mycarlos/upload-requests/closed",
+        response_model=ClosedRequestsResponse,
+        responses=COMMON_INTERNAL_RESPONSES,
+    )
+    def internal_closed_upload_requests(
+        payload: ClosedRequestsRequest,
+        principal: Annotated[JobPrincipal, collector],
+        session: Annotated[Session, deps.session_dependency],
+    ) -> dict[str, object]:
+        page = closed_upload_requests(
+            session,
+            clinic_id=principal.clinic_id,
+            after=payload.after,
+            limit=payload.limit,
+            actor=principal.display_name,
+            actor_id=principal.actor_id,
+            now=int(time()),
+        )
+        return {
+            "requests": [
+                {
+                    "request_ref": item.request_ref,
+                    "state": item.state,
+                    "closed_at": item.closed_at,
+                    "seq": item.seq,
+                }
+                for item in page
+            ],
+            "after": page[-1].seq if page else payload.after,
+        }
 
     def part(
         session: Session, principal: JobPrincipal, send_id: int, token: str | None, a: int, n: int

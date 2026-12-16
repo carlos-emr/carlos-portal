@@ -32,12 +32,18 @@ Device routes (the device assertion, as for the mailbox):
   `chain_mismatch`), `POST …/cancel` (before `complete`: 200, everything deleted and the request
   open again; after it 409 `use_recall`). Every send 404 has the one body
   `{"code": "not_found"}`.
+- `POST /api/mycarlos/upload-requests/{request_ref}/decline` (slice 2; no body, no reason): 200
+  `declined` (now or again), 409 `send_in_progress` while a send holds the window, or the one
+  closed-window 404 for anything else, the requested switch off included.
 
 CARLOS routes:
 - `POST /internal/carlos/patients/{demographic_no}/upload-requests` (staff,
   `portal.upload_request.manage`): store a request and one sealed copy per accepted device;
   201 new, 200 the same again, 409 `request_conflict` or `module_disabled`, 404, 422.
 - `GET /internal/carlos/patients/{demographic_no}/upload-requests` (staff): the latest requests.
+- `POST /internal/carlos/upload-requests/{request_ref}/withdraw` (staff, slice 2): 200 with the
+  request's state (`withdrawn`, or `declined`/`expired` when there was nothing to withdraw), 409
+  `already_submitted`, 404. Not behind the requested switch.
 - `PUT /internal/carlos/mycarlos/send/inbox-key-statement` (job `key-publish`): store the
   clinic's signed inbox key statement; 200, 409 `serial_rollback` or `serial_reused`, 422.
 
@@ -106,6 +112,12 @@ from carlos_patient_portal.send_contract import (
 )
 from carlos_patient_portal.staff_identity import staff_request_hash
 from carlos_patient_portal.system_jobs import JOB_KEY_PUBLISH, PERMISSION_INBOX_KEY_PUBLISH
+from carlos_patient_portal.upload_request_closing import (
+    UploadRequestAlreadySubmittedError,
+    UploadRequestNotFoundError,
+    decline_upload_request,
+    withdraw_upload_request,
+)
 from carlos_patient_portal.upload_requests import (
     MAX_DEVICE_REQUEST_PAGE,
     MAX_REQUEST_COPIES,
@@ -152,6 +164,9 @@ _SMALL_INDEX = re.compile(r"0|[1-9][0-9]{0,2}")
 # `detail` texts CARLOS tells outcomes apart by; none carries a request's values.
 UPLOAD_REQUEST_CONFLICT_DETAIL = "request_conflict"
 UPLOAD_REQUEST_MODULE_DISABLED_DETAIL = "module_disabled"
+UPLOAD_REQUEST_NOT_FOUND_DETAIL = "upload request not found"
+UPLOAD_REQUEST_ALREADY_SUBMITTED_DETAIL = "already_submitted"
+_REQUEST_REF = re.compile(r"[A-Za-z0-9_-]{22}")
 
 
 def _response(content: dict[str, object], status_code: int = 200) -> JSONResponse:
@@ -472,6 +487,30 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
         # No body either, as for `complete`.
         return await call_send(request, 0, operation)
 
+    @app.post(
+        "/api/mycarlos/upload-requests/{request_ref}/decline",
+        include_in_schema=runtime.settings.is_development,
+    )
+    async def decline_upload_request_route(request: Request, request_ref: str) -> Response:
+        # The requested switch is checked in the store, so with it off a decline is the one
+        # closed-window 404, the same as for a send naming a request.
+        requested = effective_switches(app, request.scope)[PortalModule.PATIENT_SEND_REQUESTED]
+        if not _REQUEST_REF.fullmatch(request_ref):
+            return _response(SEND_NOT_FOUND, 404)
+
+        def operation(session: Session, sender: Sender, _body: bytes) -> SendAnswer:
+            return decline_upload_request(
+                session,
+                account_id=sender.account_id,
+                recipient_id=sender.recipient_id,
+                request_ref=request_ref,
+                requested=requested,
+                now=int(time()),
+            )
+
+        # No body and no reason: anything sent is over the limit of zero bytes.
+        return await call_send(request, 0, operation)
+
 
 class UploadRequestCopyPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -640,6 +679,40 @@ def register_internal_mycarlos_send_routes(
         )
         now = int(time())
         return [upload_request_payload(request, now) for request in requests]
+
+    @app.post(
+        "/internal/carlos/upload-requests/{request_ref}/withdraw",
+        response_model=InternalUploadRequestResponse,
+        responses=INTERNAL_CONFLICT_RESPONSES,
+    )
+    def internal_withdraw_upload_request(
+        request_ref: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{22}$")],
+        principal: Annotated[
+            StaffPrincipal,
+            Depends(deps.staff_principal_requiring(PERMISSION_UPLOAD_REQUEST_MANAGE)),
+        ],
+        session: Annotated[Session, deps.session_dependency],
+    ) -> dict[str, object]:
+        # Not behind the requested switch: a clinic can always take back a request it made, and
+        # one whose answer was lost needs exactly this to stop counting against its limits.
+        now = int(time())
+        try:
+            withdrawn = withdraw_upload_request(
+                session,
+                clinic_id=principal.clinic_id,
+                request_ref=request_ref,
+                actor=principal.display_name,
+                actor_id=principal.provider_id,
+                now=now,
+            )
+        except UploadRequestNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=UPLOAD_REQUEST_NOT_FOUND_DETAIL) from exc
+        except UploadRequestAlreadySubmittedError as exc:
+            raise HTTPException(
+                status_code=409, detail=UPLOAD_REQUEST_ALREADY_SUBMITTED_DETAIL
+            ) from exc
+        # The state says what happened: withdrawn, or declined or expired (nothing to withdraw).
+        return upload_request_payload(withdrawn, now)
 
     @app.put(
         "/internal/carlos/mycarlos/send/inbox-key-statement",

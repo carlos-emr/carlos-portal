@@ -751,7 +751,7 @@ not under `portal.mycarlos.delivery.*`, which is the clinic-to-patient delivery 
 | `GET /internal/carlos/mycarlos/sends/{id}/envelope` | the sealed envelope, under the lease | 200 octet-stream; 404 |
 | `GET /internal/carlos/mycarlos/sends/{id}/attachments/{a}/chunks/{n}` | one sealed chunk, under the lease | 200 octet-stream; 404 |
 | `POST /internal/carlos/mycarlos/sends/recalls` | `{"limit"}`: pending recalls, each with its device-signed recall object | 200 |
-| `POST /internal/carlos/mycarlos/upload-requests/closed` | `{"after", "limit"}`: requests that closed without a send (`declined` or `expired`), oldest first, each `request_ref`, state and time; CARLOS records them on its own request rows | 200 |
+| `POST /internal/carlos/mycarlos/upload-requests/closed` | `{"after", "limit"}`: requests that closed without a send (`declined` or `expired`), oldest first, each `request_ref`, state, time (`closed_at`) and `seq`, with `after` for the next call; CARLOS records them on its own request rows. The call is also the expiry sweep, and numbers requests one call at a time, so `after` never skips one that closed late | 200 |
 | `POST /internal/carlos/mycarlos/sends/{id}/result` | `{lease_token or recall, outcome, ack}` | 200; 409; 404 |
 
 An unknown id, another clinic's message and a wrong token are the same 404 (constant-time compare, done

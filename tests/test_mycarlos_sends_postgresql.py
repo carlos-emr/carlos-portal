@@ -5,7 +5,9 @@
 send's row lock, so the one that waited sees the other's result, and two claims lease different
 sends without waiting on each other (FOR UPDATE SKIP LOCKED). FAKE data, owned schema.
 
-The withdraw, decline and expiry races join these when slice 2 adds those routes.
+Slice 2: a complete and a staff withdrawal are ordered by the request's row lock, in both orders;
+two reads of the closed requests are one at a time and never number a request twice; and a
+decline still in flight is skipped by the read, not waited for, and numbered by the next one.
 """
 
 import itertools
@@ -35,6 +37,12 @@ from carlos_patient_portal.mycarlos_sends import (
     complete_send,
     create_send,
     store_part,
+)
+from carlos_patient_portal.upload_request_closing import (
+    UploadRequestAlreadySubmittedError,
+    closed_upload_requests,
+    decline_upload_request,
+    withdraw_upload_request,
 )
 from tests.test_mycarlos_availability_dispatch_postgresql import (  # noqa: F401
     migrated_postgresql_engine,
@@ -251,3 +259,159 @@ def test_two_claims_lease_different_sends_without_waiting_on_each_other(pg) -> N
     # Both leases are live now, so a third claim finds nothing.
     with factory() as session, session.begin():
         assert claim(session) == []
+
+
+# --- slice 2: requests closing without a send ----------------------------------------------------
+
+
+def withdrawal(request_ref: str) -> Callable[[Session], SendAnswer]:
+    """A staff withdrawal, answered as the route answers it."""
+
+    def run(session: Session) -> SendAnswer:
+        try:
+            request = withdraw_upload_request(
+                session,
+                clinic_id=CLINIC,
+                request_ref=request_ref,
+                actor="FAKE Staff",
+                actor_id="provider-42",
+                now=int(wall_time()),
+            )
+        except UploadRequestAlreadySubmittedError:
+            return SendAnswer(409, {"detail": "already_submitted"})
+        return SendAnswer(200, {"state": request.state})
+
+    return run
+
+
+def test_a_withdrawal_waits_for_a_complete_and_is_already_submitted(pg) -> None:  # noqa: F811
+    engine, factory = pg
+    sender, [message] = uploaded(factory, "complete-then-withdraw")
+    now = int(wall_time())
+    completed, withdrawn = waits_then(
+        engine,
+        factory,
+        lambda holder: complete_send(holder, sender=sender, message_id=message.message_id, now=now),
+        withdrawal(message.outer["request_ref"]),
+    )
+    assert (completed.status, completed.body["state"]) == (200, "received")
+    assert (withdrawn.status, withdrawn.body) == (409, {"detail": "already_submitted"})
+    # The send goes on to the clinic; the window stays used.
+    assert stored(factory, message) == ("received", "submitted")
+
+
+def test_a_complete_waits_for_a_withdrawal_and_loses_the_window(pg) -> None:  # noqa: F811
+    engine, factory = pg
+    sender, [message] = uploaded(factory, "withdraw-then-complete")
+    now = int(wall_time())
+    withdrawn, completed = waits_then(
+        engine,
+        factory,
+        withdrawal(message.outer["request_ref"]),
+        lambda session: complete_send(
+            session, sender=sender, message_id=message.message_id, now=now
+        ),
+    )
+    assert (withdrawn.status, withdrawn.body) == (200, {"state": "withdrawn"})
+    assert (completed.status, completed.body) == (404, {"code": "not_found"})
+    # The one closed-window answer: the send is cancelled and never a second completed send.
+    assert stored(factory, message) == ("cancelled", "withdrawn")
+
+
+def open_request(factory, sender: Sender, *, expires_at: int | None = None) -> str:  # noqa: ANN001
+    """An open FAKE request for the sender's account, ending in six days or at `expires_at`."""
+    now = int(wall_time())
+    request_ref = "Pg" + uuid4().hex[:20]
+    with factory() as session, session.begin():
+        demographic_no = session.scalar(
+            select(PatientPortalAccount.demographic_no).where(
+                PatientPortalAccount.id == sender.account_id
+            )
+        )
+        end = now + 6 * 86_400 if expires_at is None else expires_at
+        session.add(
+            PatientPortalMyCarlosUploadRequest(
+                clinic_id=CLINIC,
+                demographic_no=demographic_no,
+                account_id=sender.account_id,
+                request_ref=request_ref,
+                body_sha256="0" * 64,
+                state="open",
+                created_at=min(now, end) - 3600,
+                expires_at=end,
+                max_files=3,
+                max_bytes=64 * 1024 * 1024,
+                created_by="FAKE Staff",
+                stored_at=datetime.now(UTC),
+            )
+        )
+    return request_ref
+
+
+def closed_read(session: Session) -> SendAnswer:
+    page = closed_upload_requests(
+        session,
+        clinic_id=CLINIC,
+        after=0,
+        limit=100,
+        actor="FAKE job",
+        actor_id="job:upload-sync",
+        now=int(wall_time()),
+    )
+    return SendAnswer(200, {"page": [(item.request_ref, item.seq) for item in page]})
+
+
+def test_two_closed_reads_take_turns_and_number_a_request_once(pg) -> None:  # noqa: F811
+    engine, factory = pg
+    sender, _none = uploaded(factory, "closed-turns", count=0)
+    request_ref = open_request(factory, sender)
+    with factory() as session, session.begin():
+        declined = decline_upload_request(
+            session,
+            account_id=sender.account_id,
+            recipient_id=sender.recipient_id,
+            request_ref=request_ref,
+            requested=True,
+            now=int(wall_time()),
+        )
+        assert declined.status == 200
+    first, second = waits_then(engine, factory, closed_read, closed_read)
+    numbered = [seq for ref_value, seq in first.body["page"] if ref_value == request_ref]
+    assert len(numbered) == 1
+    # The second read waited for the first to commit, then read the same number: it numbered
+    # nothing again, and no number was given twice.
+    assert [seq for ref_value, seq in second.body["page"] if ref_value == request_ref] == numbered
+    seqs = [seq for _ref, seq in second.body["page"]]
+    assert len(seqs) == len(set(seqs))
+
+
+def test_a_read_skips_a_request_locked_elsewhere_and_the_next_read_numbers_it(pg) -> None:  # noqa: F811
+    _engine, factory = pg
+    sender, _none = uploaded(factory, "closed-skip", count=0)
+    now = int(wall_time())
+    request_ref = open_request(factory, sender, expires_at=now - 60)
+
+    def read_alone() -> list[tuple[str, int]]:
+        with factory() as session, session.begin():
+            return closed_read(session).body["page"]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with factory() as holder, holder.begin():
+            # Another transaction holds the request's row (a complete or a withdrawal in flight).
+            holder.scalars(
+                select(PatientPortalMyCarlosUploadRequest)
+                .where(PatientPortalMyCarlosUploadRequest.request_ref == request_ref)
+                .with_for_update()
+            ).one()
+            # Answered while that transaction is open: skipped, not waited for, not numbered.
+            during = pool.submit(read_alone).result(timeout=5)
+        assert request_ref not in [ref_value for ref_value, _seq in during]
+    after = read_alone()
+    assert request_ref in [ref_value for ref_value, _seq in after]
+    with factory() as session:
+        row = session.scalars(
+            select(PatientPortalMyCarlosUploadRequest).where(
+                PatientPortalMyCarlosUploadRequest.request_ref == request_ref
+            )
+        ).one()
+        assert (row.state, row.closed_seq is not None) == ("expired", True)
