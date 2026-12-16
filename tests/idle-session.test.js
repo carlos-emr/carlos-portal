@@ -314,3 +314,94 @@ test('the warning closes by itself when another tab extends the session', () => 
   page.session.receive({ type: 'extended', remainingSeconds: 600 });
   assert.deepEqual(page.events.slice(-1), [['unwarn']]);
 });
+
+// The page wiring under the logic (#277): when the idle sign-out blanks the page, portal.js's
+// concealRevealed runs first, so a revealed password is cleared and a Reveal answer still on its
+// way is dropped. The wiring is booted in a fake page; the real portal.js is covered in
+// patient-portal-client.test.js and the browser journey in
+// scripts/patient-portal-reveal-race-playwright-checks.js.
+function bootedPage({ withPortalScript }) {
+  const clock = { page: 1000, wall: 1_700_000_000_000 };
+  const timers = [];
+  const events = [];
+  const attributes = new Set();
+  const documentListeners = [];
+  const shell = {
+    inert: false,
+    style: { setProperty: (name, value) => events.push(['shell', name, value]) },
+  };
+  const config = {
+    dataset: {
+      idleRemainingSeconds: '60',
+      idleLimitSeconds: '60',
+      idleKeepaliveUrl: '/portal/keepalive',
+      idleSignedOutUrl: '/portal/signed-out?x=1',
+      idleCsrfToken: 'FAKE-csrf',
+    },
+  };
+  class FakeBroadcastChannel {
+    postMessage(message) {
+      events.push(['post', message]);
+    }
+    addEventListener() {}
+  }
+  const sandbox = {
+    document: {
+      body: { setAttribute: (name) => attributes.add(name) },
+      getElementById: (id) => (id === 'portal-idle-config' ? config : null),
+      querySelector: (selector) => (selector === '.app-shell' ? shell : null),
+      addEventListener: (type, callback) => documentListeners.push([type, callback]),
+      visibilityState: 'visible',
+    },
+    window: {
+      setTimeout: (callback, ms) => {
+        timers.push({ callback, ms, at: clock.page + ms });
+        return timers.length;
+      },
+      clearTimeout: (id) => {
+        if (timers[id - 1]) timers[id - 1].callback = null;
+      },
+      addEventListener: () => {},
+      location: { replace: (url) => events.push(['leave', url]), reload: () => events.push(['reload']) },
+    },
+    performance: { now: () => clock.page },
+    Date: { now: () => clock.wall },
+    BroadcastChannel: FakeBroadcastChannel,
+  };
+  if (withPortalScript) {
+    sandbox.concealRevealed = () => events.push(['conceal']);
+  }
+  vm.runInNewContext(source, sandbox, { filename: 'idle-session.js' });
+  const runUntilLeft = () => {
+    for (let guard = 0; guard < 50 && !events.some((event) => event[0] === 'leave'); guard += 1) {
+      const next = timers.filter((timer) => timer.callback).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      const step = Math.max(0, next.at - clock.page);
+      clock.page += step;
+      clock.wall += step;
+      const { callback } = next;
+      next.callback = null;
+      callback();
+    }
+  };
+  return { events, attributes, runUntilLeft };
+}
+
+test('the idle sign-out conceals a revealed password before it blanks and leaves the page', () => {
+  const page = bootedPage({ withPortalScript: true });
+  page.runUntilLeft();
+  const names = page.events.map((event) => event[0]);
+  assert.ok(names.includes('leave'), 'the page never left');
+  // The object comes from the page's own realm, so compare it as text.
+  assert.equal(JSON.stringify(page.events.find((event) => event[0] === 'post')[1]), '{"type":"ended","reason":"idle"}');
+  assert.ok(page.attributes.has('data-idle-blank'));
+  assert.ok(names.indexOf('conceal') >= 0, 'nothing was concealed');
+  assert.ok(names.indexOf('conceal') < names.indexOf('leave'));
+});
+
+test('a page without portal.js is blanked and left all the same', () => {
+  const page = bootedPage({ withPortalScript: false });
+  page.runUntilLeft();
+  assert.ok(page.events.some((event) => event[0] === 'leave'));
+  assert.ok(!page.events.some((event) => event[0] === 'conceal'));
+});

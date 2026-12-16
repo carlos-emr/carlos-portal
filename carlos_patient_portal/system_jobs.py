@@ -42,6 +42,11 @@ PERMISSION_BOOKING_PROMPT_SYNC = "portal.booking_prompt.sync"
 PERMISSION_REPORT_PAID = "portal.payment.report_paid"
 # The hourly job's late confirm that CARLOS saved a payment request, so the patient may see it.
 PERMISSION_CONFIRM_SAVED = "portal.payment.confirm"
+# When a payment saved in CARLOS changes an invoice's balance, CARLOS itself (not the clerk who
+# saved it, who may hold no portal right) withdraws the request for the old amount and asks for
+# the new one.
+PERMISSION_WITHDRAW_OPERATION = "portal.payment.withdraw"
+PERMISSION_REQUEST_PAYMENT = "portal.payment.request"
 PERMISSION_SIGNUP_MANAGE = "portal.signup.manage"
 PERMISSION_INVITE_MANAGE = "portal.invite.manage"
 PERMISSION_CLINIC_KEYS_PUBLISH = "portal.mycarlos.clinic_keys.publish"
@@ -89,7 +94,14 @@ SYSTEM_JOBS: Mapping[str, SystemJob] = MappingProxyType(
         JOB_PAYMENT_SETTLEMENT: SystemJob(
             name=JOB_PAYMENT_SETTLEMENT,
             display_name="Clinic payment settlement",
-            permissions=frozenset({PERMISSION_REPORT_PAID, PERMISSION_CONFIRM_SAVED}),
+            permissions=frozenset(
+                {
+                    PERMISSION_REPORT_PAID,
+                    PERMISSION_CONFIRM_SAVED,
+                    PERMISSION_WITHDRAW_OPERATION,
+                    PERMISSION_REQUEST_PAYMENT,
+                }
+            ),
         ),
         JOB_BOOKING_SYNC: SystemJob(
             name=JOB_BOOKING_SYNC,
@@ -139,6 +151,8 @@ JOB_ONLY_PERMISSIONS = APPROVAL_PERMISSIONS | frozenset(
         PERMISSION_BOOKING_PROMPT_SYNC,
         PERMISSION_REPORT_PAID,
         PERMISSION_CONFIRM_SAVED,
+        PERMISSION_WITHDRAW_OPERATION,
+        PERMISSION_REQUEST_PAYMENT,
         PERMISSION_SIGNUP_MANAGE,
         PERMISSION_CLINIC_KEYS_PUBLISH,
         PERMISSION_DELIVERY_UPLOAD,

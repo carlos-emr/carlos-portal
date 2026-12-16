@@ -79,6 +79,33 @@ MAX_DUE_DAYS_AHEAD = 365
 # Audit `reason` of a signed settlement report that matched no request of the job's clinic.
 PAYMENT_SETTLEMENT_REASON_NO_MATCH = "no_matching_request"
 
+# Audit `reason`s of a settlement-job create the portal refused (Ben, 15 Dec 2026: the job's key
+# may only create the replacement for a request it has just withdrawn). The first three are
+# answered with the uniform 404, as for a settlement report that matched nothing; the others 409.
+REPLACEMENT_REASON_NO_WITHDRAWN = "replaces_no_withdrawn_request"
+REPLACEMENT_REASON_OTHER_PATIENT = "replaces_other_patient"
+REPLACEMENT_REASON_OTHER_INVOICE = "replaces_other_invoice"
+REPLACEMENT_REASON_ALREADY_REPLACED = "replaces_already_replaced"
+REPLACEMENT_REASON_AMOUNT_ABOVE = "replaces_amount_above"
+REPLACEMENT_REASON_OTHER_TERMS = "replaces_other_terms"
+REPLACEMENT_REASON_OPERATION_IN_USE = "replaces_operation_in_use"
+_REPLACEMENT_NOT_FOUND_REASONS = frozenset(
+    {
+        REPLACEMENT_REASON_NO_WITHDRAWN,
+        REPLACEMENT_REASON_OTHER_PATIENT,
+        REPLACEMENT_REASON_OTHER_INVOICE,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReplacedRequest:
+    """The request a settlement-job create replaces, as the job's withdraw answer named it."""
+
+    operation_id: str
+    invoice_ref: str
+    request_id: int
+
 
 class PaymentRequestNotFoundError(Exception):
     """Raised when a request does not exist in the caller's scope."""
@@ -98,6 +125,23 @@ class PaymentRequestOperationConflictError(Exception):
 
 class PaymentRequestStateConflictError(Exception):
     """Raised when a request's state cannot take the change (for example paying a withdrawn one)."""
+
+
+class PaymentReplacementRefusedError(Exception):
+    """A settlement-job create that is not the replacement of a request the job just withdrew.
+
+    ``reason`` is one of the ``REPLACEMENT_REASON_*`` values, for the audit row; ``not_found``
+    says whether the caller answers the uniform 404 (the named request did not match) or a 409.
+    ``operation_in_use`` marks the one 409 that is a real operation conflict (the operation id
+    already names another request), answered like any other; the other 409s say only that the
+    replacement does not match the request it replaces. Nothing was stored.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.not_found = reason in _REPLACEMENT_NOT_FOUND_REASONS
+        self.operation_in_use = reason == REPLACEMENT_REASON_OPERATION_IN_USE
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +253,90 @@ def _invoice_in_use(session: Session, *, clinic_id: str, invoice_ref: str, now: 
     return any(not _expired_unseen(request, now) for request in requests)
 
 
+def _replaced_request(
+    session: Session,
+    job: JobPrincipal,
+    *,
+    clinic_id: str,
+    replaces: ReplacedRequest | None,
+    values: _RequestValues,
+    existing: PatientPortalPaymentRequest | None,
+) -> PatientPortalPaymentRequest:
+    """The withdrawn request a settlement-job create replaces, or a refusal.
+
+    Runs under the patient's account lock, which the job's withdraw also takes, so a withdraw and
+    the create that follows it are seen in order. A repeat of the same replacement passes (the
+    caller then returns the stored request); a second replacement of the same request does not.
+    There is no time limit: CARLOS's 15-minute retry may finish a replacement the portal did not
+    answer much later, and the request it names is still the one the job withdrew.
+    """
+    if replaces is None:
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_NO_WITHDRAWN)
+    predecessor = _request_for_operation(
+        session, clinic_id=clinic_id, operation_id=replaces.operation_id
+    )
+    if predecessor is None or predecessor.id != replaces.request_id:
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_NO_WITHDRAWN)
+    if predecessor.demographic_no != values.demographic_no:
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_OTHER_PATIENT)
+    if predecessor.invoice_ref != replaces.invoice_ref:
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_OTHER_INVOICE)
+    # Withdrawn by this job: a request staff withdrew, or one still open or paid, is not the job's
+    # to replace.
+    if (
+        predecessor.status != PAYMENT_REQUEST_STATUS_WITHDRAWN
+        or predecessor.withdrawn_by_id != job.actor_id
+    ):
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_NO_WITHDRAWN)
+    successor = session.scalar(
+        select(PatientPortalPaymentRequest)
+        .where(PatientPortalPaymentRequest.replaces_request_id == predecessor.id)
+        .with_for_update()
+    )
+    if successor is not None and (existing is None or successor.id != existing.id):
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_ALREADY_REPLACED)
+    if existing is not None and successor is None:
+        # The operation names some other request, not this one's replacement: refused like the
+        # rest (409, with the same detail as any operation conflict), and audited.
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_OPERATION_IN_USE)
+    if values.amount_cents > predecessor.amount_cents:
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_AMOUNT_ABOVE)
+    if values.category != predecessor.category or values.due_on > predecessor.due_on:
+        raise PaymentReplacementRefusedError(REPLACEMENT_REASON_OTHER_TERMS)
+    return predecessor
+
+
+def record_refused_replacement(
+    session: Session,
+    principal: JobPrincipal,
+    *,
+    demographic_no: int,
+    operation_id: str,
+    reason: str,
+) -> None:
+    """The audit row of a settlement-job create the portal refused (``REPLACEMENT_REASON_*``).
+
+    As for a settlement report that matched nothing: the job, its key and nonce, the clinic, the
+    patient and the operation id the create named, never an invoice reference. The caller commits
+    it before the refusal unwinds the request.
+    """
+    record_audit_event(
+        session,
+        event_type=AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
+        outcome=AUDIT_OUTCOME_FAILURE,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM,
+        actor=principal.display_name,
+        actor_id=principal.actor_id,
+        clinic_id=principal.clinic_id,
+        assertion_key_id=principal.key_id,
+        assertion_id=principal.assertion_id,
+        demographic_no=demographic_no,
+        resource_type="payment_request",
+        resource_id=operation_id,
+        reason=reason,
+    )
+
+
 def _retry_result(
     request: PatientPortalPaymentRequest, values: _RequestValues
 ) -> CreatedPaymentRequest:
@@ -250,6 +378,8 @@ def create_payment_request(
     confirm_window: timedelta | None = None,
     today: date | None = None,
     now: datetime | None = None,
+    job: JobPrincipal | None = None,
+    replaces: ReplacedRequest | None = None,
 ) -> CreatedPaymentRequest:
     """Create a request in one transaction.
 
@@ -266,6 +396,15 @@ def create_payment_request(
     "Today" for the due date is the date in the clinic's time zone (``timezone_name``), not UTC:
     after about 19:00 in Ontario the UTC date is already tomorrow, and a due date of today must
     still be accepted then. ``today`` and ``now`` exist so a test can fix the clock.
+
+    ``job`` is set when CARLOS's payment-settlement job asks, not a person: the replacement request
+    for an invoice whose balance changed after a payment was saved. The staff rules apply, the
+    audit row names the job (a system actor, with its key and nonce), and the job may create
+    nothing but that replacement (Ben, 15 Dec 2026): ``replaces`` must name a request this job
+    withdrew, for the same patient and the same invoice reference, with no replacement yet, and the
+    new request asks no more than it did, in the same category and by no later a date. Anything
+    else raises :class:`PaymentReplacementRefusedError` before anything is stored. CARLOS sends the
+    invoice's new balance; the withdrawn request's amount is the bound the portal can check.
     """
     validate_demographic_no(demographic_no)
     if category not in PAYMENT_REQUEST_CATEGORIES:
@@ -311,6 +450,18 @@ def create_payment_request(
     existing = _request_for_operation(
         session, clinic_id=normalized_clinic_id, operation_id=normalized_operation_id
     )
+    replaced = None
+    if job is not None:
+        replaced = _replaced_request(
+            session,
+            job,
+            clinic_id=normalized_clinic_id,
+            replaces=replaces,
+            values=values,
+            existing=existing,
+        )
+    elif replaces is not None:
+        raise ValueError("only the settlement job's create replaces a request")
     if existing is not None:
         return _retry_result(existing, values)
     now = now or utc_now()
@@ -351,6 +502,7 @@ def create_payment_request(
         # Unconfirmed, the request lives only for the confirm window; the confirm extends it to ttl.
         expires_at=now + (confirm_window if confirm_window is not None else ttl),
         confirmed_at=None if confirm_window is not None else now,
+        replaces_request_id=replaced.id if replaced is not None else None,
     )
     try:
         with session.begin_nested():
@@ -370,10 +522,12 @@ def create_payment_request(
         session,
         event_type=AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM if job else AUDIT_ACTOR_TYPE_STAFF,
         actor=normalized_created_by,
         actor_id=normalized_created_by_id,
         clinic_id=normalized_clinic_id,
+        assertion_key_id=job.key_id if job else None,
+        assertion_id=job.assertion_id if job else None,
         demographic_no=demographic_no,
         account_id=account.id,
         resource_type="payment_request",
@@ -458,19 +612,75 @@ def withdraw_payment_request(
         return request
     if request.status == PAYMENT_REQUEST_STATUS_PAID:
         raise PaymentRequestStateConflictError()
+    return _withdraw_locked_request(session, request, normalized_actor, normalized_actor_id)
+
+
+def withdraw_operation(
+    session: Session,
+    principal: JobPrincipal,
+    *,
+    demographic_no: int,
+    operation_id: str,
+    invoice_ref: str,
+    request_id: int | None,
+) -> PatientPortalPaymentRequest:
+    """CARLOS's settlement job withdraws the request its operation created.
+
+    CARLOS does this when a payment saved there changed the invoice's balance while this request
+    was still asking for the old amount; it then asks for the new balance with a new operation.
+    Only the request whose clinic, patient and opaque references all match is touched, as for a
+    settlement report. Withdrawing again is a no-op. A paid request is returned unchanged rather
+    than refused: the payment stands, and CARLOS reads ``paid`` in the answer and sends no
+    replacement.
+
+    The patient's account is locked first, as a create locks it, so a create still in progress for
+    this operation finishes before the lookup: a miss means the portal holds no such request, and
+    CARLOS then sends no replacement (the job may not create a request it did not withdraw).
+    """
+    session.scalar(
+        select(PatientPortalAccount)
+        .where(*payment_account_conditions(principal.clinic_id, demographic_no))
+        .with_for_update()
+    )
+    request = _request_for_operation(
+        session, clinic_id=principal.clinic_id, operation_id=operation_id
+    )
+    if (
+        request is None
+        or request.demographic_no != demographic_no
+        or request.invoice_ref != invoice_ref
+        or (request_id is not None and request.id != request_id)
+    ):
+        raise PaymentRequestNotFoundError()
+    if request.status in (PAYMENT_REQUEST_STATUS_WITHDRAWN, PAYMENT_REQUEST_STATUS_PAID):
+        return request
+    return _withdraw_locked_request(
+        session, request, principal.display_name, principal.actor_id, principal
+    )
+
+
+def _withdraw_locked_request(
+    session: Session,
+    request: PatientPortalPaymentRequest,
+    actor: str,
+    actor_id: str,
+    job: JobPrincipal | None = None,
+) -> PatientPortalPaymentRequest:
     request.status = PAYMENT_REQUEST_STATUS_WITHDRAWN
     request.withdrawn_at = utc_now()
-    request.withdrawn_by = normalized_actor
-    request.withdrawn_by_id = normalized_actor_id
+    request.withdrawn_by = actor
+    request.withdrawn_by_id = actor_id
     session.flush()
     record_audit_event(
         session,
         event_type=AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
         outcome=AUDIT_OUTCOME_SUCCESS,
-        actor_type=AUDIT_ACTOR_TYPE_STAFF,
-        actor=normalized_actor,
-        actor_id=normalized_actor_id,
-        clinic_id=normalized_clinic_id,
+        actor_type=AUDIT_ACTOR_TYPE_SYSTEM if job else AUDIT_ACTOR_TYPE_STAFF,
+        actor=actor,
+        actor_id=actor_id,
+        clinic_id=request.clinic_id,
+        assertion_key_id=job.key_id if job else None,
+        assertion_id=job.assertion_id if job else None,
         demographic_no=request.demographic_no,
         account_id=request.account_id,
         resource_type="payment_request",

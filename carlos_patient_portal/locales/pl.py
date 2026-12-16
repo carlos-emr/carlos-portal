@@ -256,6 +256,7 @@ TEXT: dict[str, str] = {
     "dashboard_messages_description": (
         "Prośby z przychodni, na przykład przypomnienie o umówieniu wizyty."
     ),
+    "dashboard_preferences_description": "Proszę wybrać wygląd i język portalu.",
     "date_from": "Data od",
     "date_format_error": "Proszę wpisać prawidłowe daty „od” i „do”.",
     "filter_error": "Proszę wpisać prawidłowe filtry.",

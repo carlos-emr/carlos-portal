@@ -25,7 +25,8 @@
  *   PORTAL_SCREENSHOT_DIR=/tmp  where reveal-race-summary.json goes
  *   PORTAL_CHROME_PATH=/path/to/chrome-or-chromium
  *   PORTAL_REVEAL_RACE_CONTROLS=1  also run the controls: portal.js served with its late-answer guard
- *                                 removed, which the sign-out and hidden-page scenarios must catch
+ *                                 removed (A, C1), and idle-session.js without its call that
+ *                                 conceals what is revealed (G); each scenario must then fail
  *
  * Scenarios, at 1280x800 and at 390x844:
  *   A   sign out in this tab while the answer is held (the logout request itself is held too, so
@@ -183,17 +184,19 @@ async function withPortal(scenario) {
   }
 }
 
-// A page that carries the signed-in cookie. `guardless` serves portal.js without its late-answer
-// guard (the control).
-// The controls serve portal.js with one protection taken out, to prove a scenario can fail.
+// A page that carries the signed-in cookie. A `mutation` serves one of the portal's scripts with one
+// protection taken out (the controls), to prove a scenario can fail.
 const MUTATIONS = {
   // A late answer is shown whatever happened meanwhile.
   guardless: [
+    'portal.js',
     'if (generation !== revealGeneration || document.visibilityState === "hidden") {',
     'if (false) {',
   ],
   // Another tab's sign-out no longer conceals this page.
-  nochannel: ['if (message.data === "ended") {', 'if (false) {'],
+  nochannel: ['portal.js', 'if (message.data === "ended") {', 'if (false) {'],
+  // The idle sign-out no longer tells portal.js to conceal what is revealed or on its way (#277).
+  idleunguarded: ['idle-session.js', 'if (typeof concealRevealed === "function") {', 'if (false) {'],
 };
 
 async function openPortal(browser, size, origin, fixture, { mutation = '' } = {}) {
@@ -203,12 +206,13 @@ async function openPortal(browser, size, origin, fixture, { mutation = '' } = {}
     httpOnly: true, sameSite: 'Strict',
   }]);
   if (mutation) {
-    const [from, to] = MUTATIONS[mutation];
-    await context.route('**/static/portal.js*', async (route) => {
+    const [file, from, to] = MUTATIONS[mutation];
+    await context.route(`**/static/${file}*`, async (route) => {
       const response = await route.fetch();
       const source = await response.text();
       const mutated = source.replace(from, to);
-      assert(mutated !== source, `the ${mutation} control could not find its line in portal.js`);
+      assert(mutated !== source, `the ${mutation} control could not find its line in ${file}`);
+      step(`the ${mutation} control served ${file} with its line taken out`);
       await route.fulfill({ response, body: mutated });
     });
   }
@@ -363,16 +367,20 @@ async function closeQuietly(context) {
   }
 }
 
-// Follows the first visible portal link that is not this page (a module link or the brand link).
+// Follows the first visible link into the portal that is not this page (a module link, the brand
+// link, or on a phone the "Dashboard" way back). A link may be written relative or in full (the
+// templates' url_for gives the full address), so each one is resolved and must be on this origin.
 async function leavePage(page) {
-  const here = new URL(page.url()).pathname;
-  const links = page.locator('a[href^="/portal"]:visible');
+  const here = new URL(page.url());
+  const links = page.locator('a[href]:visible');
   const count = await links.count();
   for (let index = 0; index < count; index += 1) {
     const href = await links.nth(index).getAttribute('href');
-    if (href && new URL(href, page.url()).pathname !== here && !href.includes('logout')) {
+    const target = href && new URL(href, here);
+    if (target && target.origin === here.origin && target.pathname.startsWith('/portal')
+      && target.pathname !== here.pathname && !target.pathname.includes('logout')) {
       await links.nth(index).click();
-      await page.waitForURL((url) => url.pathname !== here);
+      await page.waitForURL((url) => url.pathname !== here.pathname);
       return;
     }
   }
@@ -445,7 +453,7 @@ const scenarios = {
           leaveHeld.resolve();
           await leaveGate.promise;
         }
-        await route.continue();
+        await route.fallback();
       });
       await openDashboard(page, origin);
       const held = await reveal(page, { hold: true });
@@ -607,7 +615,9 @@ const scenarios = {
           navigationHeld.resolve();
           await navigationGate.promise;
         }
-        await route.continue();
+        // Not continue(): a page's route would otherwise keep the context's route (a control's
+        // altered script) from ever seeing the request.
+        await route.fallback();
       });
       await openDashboard(page, origin);
       const held = await reveal(page, { hold: true });
@@ -653,12 +663,9 @@ async function runScenario(browser, size, name, options = {}) {
 // entry) get removed with the fix. Only the bug's own failure counts as expected: `symptom` is the
 // whole message the scenario's assertion throws when the bug is there (the password written into
 // the blanked page), so a timeout, a crashed portal or any other assertion is still a failure.
-const KNOWN_BUGS = {
-  G: {
-    link: 'idle sign-out does not conceal a held reveal answer; carlos-emr/carlos-portal#277',
-    symptom: /^G, after the held answer arrived on the blanked page: the password is in the page's markup$/,
-  },
-};
+// None is filed now: G was the one (#277) until the portal's idle sign-out learned to conceal what is
+// revealed (#280), and has a control of its own since (idle-session.js without that call).
+const KNOWN_BUGS = {};
 
 function markKnown(result) {
   const known = KNOWN_BUGS[result.scenario];
@@ -724,7 +731,7 @@ async function main() {
       // B has no control: with the other-tab line removed it still passes, because the page is
       // blanked by the idle script's own handling of the same message. B stays as a check that
       // nothing is shown after another tab signs out, not as proof of that one line.
-      for (const [name, mutation] of [['A', 'guardless'], ['C1', 'guardless']]) {
+      for (const [name, mutation] of [['A', 'guardless'], ['C1', 'guardless'], ['G', 'idleunguarded']]) {
         const result = await runScenario(browser, size, name, { mutation });
         result.mutation = mutation;
         // A control only counts when the scenario's own assertion failed, not a timeout.
