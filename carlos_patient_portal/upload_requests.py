@@ -193,8 +193,9 @@ def _check_request_values(
     max_files: int,
     max_bytes: int,
     copies: list[RequestCopySpec],
-    now: int,
 ) -> None:
+    """The request's own shape: what is wrong with it whenever it is sent. The clock rules are
+    `_check_request_times`, for a new request only."""
     if not isinstance(request_ref, str) or not REQUEST_REF_PATTERN.fullmatch(request_ref):
         raise UploadRequestInvalidError("bad_request_ref")
     if not all(_is_int(value) for value in (created_at, expires_at, max_files, max_bytes)):
@@ -205,10 +206,6 @@ def _check_request_values(
         raise UploadRequestInvalidError("bad_max_bytes")
     if expires_at <= created_at or expires_at - created_at > UPLOAD_REQUEST_MAX_DAYS * 86_400:
         raise UploadRequestInvalidError("bad_window")
-    if created_at > now + CREATED_AT_SKEW_SECONDS:
-        raise UploadRequestInvalidError("bad_time")
-    if expires_at <= now:
-        raise UploadRequestInvalidError("expired")
     if not 1 <= len(copies) <= MAX_REQUEST_COPIES:
         raise UploadRequestInvalidError("bad_copies")
     if len({copy.device_key_id for copy in copies}) != len(copies):
@@ -218,6 +215,16 @@ def _check_request_values(
             UPLOAD_REQUEST_MIN_SEALED_LENGTH <= len(copy.sealed) <= UPLOAD_REQUEST_MAX_SEALED_LENGTH
         ):
             raise UploadRequestInvalidError("bad_sealed_copy")
+
+
+def _check_request_times(*, created_at: int, expires_at: int, now: int) -> None:
+    """The clock rules, for a request not stored yet. A stored request sent again is the same
+    request whenever it comes (200, nothing written), so CARLOS retrying after an outage that
+    outlasted the request is not told that a request it made was refused."""
+    if created_at > now + CREATED_AT_SKEW_SECONDS:
+        raise UploadRequestInvalidError("bad_time")
+    if expires_at <= now:
+        raise UploadRequestInvalidError("expired")
 
 
 def _request_for_ref(
@@ -273,7 +280,6 @@ def create_upload_request(
         max_files=max_files,
         max_bytes=max_bytes,
         copies=copies,
-        now=now_seconds,
     )
     normalized_clinic_id = normalize_clinic_id(clinic_id)
     normalized_created_by = normalize_staff_actor(created_by)
@@ -302,6 +308,7 @@ def create_upload_request(
     existing = _request_for_ref(session, clinic_id=normalized_clinic_id, request_ref=request_ref)
     if existing is not None:
         return _retry_result(existing, digest)
+    _check_request_times(created_at=created_at, expires_at=expires_at, now=now_seconds)
     if account is None:
         raise UploadRequestAccountUnavailableError()
     stored_recipient = session.scalar(
@@ -433,6 +440,11 @@ def device_upload_requests(
     of this device are read, so no device learns of another's requests."""
     if not 1 <= limit <= MAX_DEVICE_REQUEST_PAGE or after < 0:
         raise ValueError("bad page")
+    # The cursor is the request id, which is safe only because every create takes this patient's
+    # account row FOR UPDATE before it inserts (`create_upload_request`): one account's requests
+    # commit in id order, so no request can commit later with an id a device's cursor has passed.
+    # A create path without that lock would bring back the watermark problem the mailbox solves
+    # with a per-device sequence.
     rows = list(
         session.execute(
             select(

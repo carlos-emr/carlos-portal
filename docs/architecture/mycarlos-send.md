@@ -718,7 +718,7 @@ with the bounded reader.
 | `POST /api/mycarlos/sends/{message_id}/cancel` | cancel, **only before complete** | 200; 409 `use_recall` |
 | `POST /api/mycarlos/sends/{message_id}/recall` | the device-signed recall (compact) | 200 `recall_requested`; 409 |
 | `GET /api/mycarlos/sends` | list states (`?after&limit`, at most 50) | 200 |
-| `GET /api/mycarlos/upload-requests` | the device's own upload requests: the copy of each signed request sealed to this device, its state and expiry (`?after&limit`, at most 50) | 200; 404 when not enabled or the requested switch is off |
+| `GET /api/mycarlos/upload-requests` | the device's own upload requests: the copy of each signed request sealed to this device, its state and expiry (`?after&limit`, at most 50) | 200; 400 `invalid_cursor` for a query it cannot read (checked before the assertion, so an unsigned caller with a bad query sees it too); 404 when not enabled or the requested switch is off |
 | `POST /api/mycarlos/upload-requests/{request_ref}/decline` | the patient declines an open request (no body, no reason) | 200; 404 (the closed-window answer); 409 `send_in_progress` |
 
 **Capabilities:** `versions` (`["mycarlos-send/1"]`), `enabled`, `phase`, `max_attachment_bytes`,
