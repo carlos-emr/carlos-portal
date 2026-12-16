@@ -165,13 +165,13 @@ def test_only_a_supported_language_replaces_the_kept_one() -> None:
     assert account.last_locale == "zh-TW"
 
 
-def test_0041_adds_the_column_empty_and_the_downgrade_drops_it(tmp_path) -> None:
+def test_0044_adds_the_column_empty_and_the_downgrade_drops_it(tmp_path) -> None:
     config = Config()
     config.set_main_option("script_location", "carlos_patient_portal:migrations")
     database_url = f"sqlite+pysqlite:///{tmp_path / 'locale.db'}"
     config.set_main_option("sqlalchemy.url", database_url)
     engine = create_engine(database_url)
-    command.upgrade(config, "0041_account_last_locale")
+    command.upgrade(config, "0044_account_last_locale")
     columns = {
         column["name"]: column
         for column in sa.inspect(engine).get_columns("patient_portal_accounts")

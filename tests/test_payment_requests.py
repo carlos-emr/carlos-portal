@@ -917,8 +917,8 @@ def test_payment_requests_are_the_one_line_head_after_the_mfa_outcome() -> None:
     # pin makes that a visible test change rather than a silent second head. 0036 (spent invite
     # proofs) follows them, then 0031 (the confirm), 0037 (the mailbox hold length), 0032 (the
     # sign-up card counter), 0033 (blanked audit card hashes), 0038 (the replacement link) and
-    # 0041 (the account's last language).
-    assert head == "0041_account_last_locale"
+    # 0044 (the account's last language).
+    assert head == "0044_account_last_locale"
     assert revision is not None
     assert revision.down_revision == "0027_mfa_resumed_outcome"
 

@@ -22,11 +22,12 @@ the default language, as before, until the patient next signs in. Nothing is rew
 Downgrade drops the column in place (no table rebuild); the notices go back to the default
 language.
 
-Numbered 0041 after the open 0038-0040; it follows main's head (0038, the payment request
-replacement link) for now. If 0039 or 0040 merges first, point `down_revision` at it: it must
+Numbered 0044 after the open 0039-0043; it follows main's head (0038, the payment request
+replacement link) for now. At merge time point `down_revision` at whichever head is newest (the
+payment request retention's 0039 or the 0043 of the pull request numbered 0040-0043): it must
 follow whichever of those merges last, so the line keeps one head.
 
-Revision ID: 0041_account_last_locale
+Revision ID: 0044_account_last_locale
 Revises: 0038_payment_request_replaces
 Create Date: 2026-12-15 12:00:00+00:00
 """
@@ -37,7 +38,7 @@ import sqlalchemy as sa
 from alembic import op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
-    "revision": "0041_account_last_locale",
+    "revision": "0044_account_last_locale",
     "down_revision": "0038_payment_request_replaces",
     "branch_labels": None,
     "depends_on": None,

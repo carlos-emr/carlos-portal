@@ -414,7 +414,7 @@ def migrated_development_app(
 def lent_last_locale(engine: Engine) -> Iterator[None]:
     """Lend an older revision the accounts' `last_locale` column while a test seeds accounts.
 
-    Today's account model writes the sign-in language (0041), so an insert through it fails on a
+    Today's account model writes the sign-in language (0044), so an insert through it fails on a
     database migrated only to an earlier revision. The column is added for the seeding and dropped
     again on the way out, so what is migrated afterwards is that revision's own schema. On a
     database that already has the column nothing is changed.

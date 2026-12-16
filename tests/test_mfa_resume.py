@@ -449,9 +449,9 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     # 0028 (payment requests) follows 0027 on the one line, then 0029 and 0030 (the sign-up
     # invite), 0036 (spent invite proofs), 0031 (payment request confirm), 0037 (the mailbox hold
     # length), then 0032 (the sign-up card counter), 0033 (blanked audit card hashes), 0038 (the
-    # payment request replacement link) and 0041 (the account's last language); this test is about
+    # payment request replacement link) and 0044 (the account's last language); this test is about
     # 0027 itself.
-    assert head == "0041_account_last_locale"
+    assert head == "0044_account_last_locale"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None
     assert revision.down_revision == "0026_mycarlos_push_handles"

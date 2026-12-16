@@ -120,7 +120,7 @@ def lend_hold_length(engine):
 
 
 def seed(engine, **choices):
-    # Today's account model writes the sign-in language (0041). On an older revision the column is
+    # Today's account model writes the sign-in language (0044). On an older revision the column is
     # lent for the seeding only, as the hold length is above, so the history stays that revision's.
     with lent_last_locale(engine):
         _seed(engine, **choices)
