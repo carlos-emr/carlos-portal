@@ -29,7 +29,7 @@ from carlos_patient_portal.mycarlos_availability_store import (
     revoke,
 )
 from carlos_patient_portal.mycarlos_devices import remove_device
-from tests.support import alembic_config_for_tests
+from tests.support import alembic_config_for_tests, lent_last_locale
 from tests.test_mycarlos_availability_store import (  # noqa: F401
     NOW,
     SUBSCRIPTIONS,
@@ -159,7 +159,8 @@ def migrate(engine: Engine, config: Config, step: str, revision: str) -> None:
 
 def test_the_sqlite_rebuild_keeps_rows_notices_and_autoincrement(at_waiting_keys) -> None:
     engine, config = at_waiting_keys
-    with Session(engine) as session, session.begin():
+    # The account model is today's; this revision's table is lent its newest column for the seeding.
+    with lent_last_locale(engine), Session(engine) as session, session.begin():
         owner = add_owner(session, "rebuilt")
         first, _ = enroll(session, owner, consent())
         second, _ = enroll(session, owner, consent())

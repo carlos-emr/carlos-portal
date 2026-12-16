@@ -51,6 +51,7 @@ from tests.support import (
     STRONG_PASSWORD,
     TEST_CLINIC_ID,
     create_service_invite,
+    lent_last_locale,
     migrated_development_app,
     seeded_identity_proof,
 )
@@ -411,7 +412,8 @@ def test_the_migration_wipes_spent_proofs_on_a_seeded_database(tmp_path, monkeyp
     engine = create_engine(database_url)
     now = utc_now()
     try:
-        with Session(engine) as session, session.begin():
+        # The account model is today's; 0030's table is lent its newest column for the seeding.
+        with lent_last_locale(engine), Session(engine) as session, session.begin():
             made = {}
             for number, name in enumerate(
                 (
