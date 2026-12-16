@@ -905,10 +905,12 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         in the operational metrics, and logged once per client per window.
         """
         runtime.operational_metrics.record_failure("authorization_header_missing")
+        # Keyed by the client's network, not its address: an IPv6 client sending each request
+        # from a new address in its /64 would otherwise get a fresh window every time (#208).
         client_hash = hash_sensitive_reference(
             runtime.audit_hash_secret,
             "portal_client",
-            get_request_client_reference(request, settings),
+            get_request_client_network(request, settings),
         )
         decision = missing_header_log_budget.admit(client_hash)
         for summary in decision.summaries:
@@ -944,7 +946,15 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             client_domain,
             get_request_client_reference(request, settings),
         )
-        decision = budget.admit(client_hash)
+        # The budget is keyed by the client's network (the address itself for IPv4), so rotating
+        # through the addresses of an IPv6 /64 spends one budget (#208). A written row keeps the
+        # per-address hash; a summary row carries the budget's key, the hash of the network.
+        budget_key = hash_sensitive_reference(
+            runtime.audit_hash_secret,
+            client_domain,
+            get_request_client_network(request, settings),
+        )
+        decision = budget.admit(budget_key)
         for summary in decision.summaries:
             record_audit_event(
                 session,
@@ -1365,7 +1375,9 @@ def create_app(
     # Registered BEFORE the security middleware: Starlette makes the last-registered middleware
     # outermost, so this one must be innermost. Outside it, a 429 from the rate limiter, a
     # maintenance 503 or a 413 from the body limit, all answered without reaching the route,
-    # would each write a permanent row to the 25-year audit table (#192).
+    # would each write a permanent row to the 25-year audit table (#192). (A body over the limit
+    # whose length is not declared up front still reaches the route as a disconnect, and the audit
+    # records that route's own status before the body limit replaces it with a 413.)
     if settings.is_internal_api_enabled:
         register_internal_failure_audit(app, runtime)
     register_security_middleware(app, runtime)

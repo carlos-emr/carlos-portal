@@ -388,7 +388,10 @@ Pilot hardening defaults:
   `carlos-patient-portal-maintenance benchmark-password-hashing`; do not copy example rates into
   production without validating worker count, CPU, and memory limits.
 - Refused bearer tokens on `/auth/session`, `/api/patient/` and `/fhir/` are audited within a
-  per-client budget, because every audit row is kept for the retention period below: the first 5
+  per-client budget (an IPv6 client is one client per `PATIENT_PORTAL_CLIENT_IPV6_PREFIX` network,
+  so its addresses share it; the IPv4-compatible `::a.b.c.d` and NAT64 `64:ff9b::/96` forms would
+  pool many IPv4 hosts, which matters only if a proxy forwards them), because every audit row is
+  kept for the retention period below: the first 5
   refusals of a client in each 5-minute window are written as usual, and the rest are folded into
   one `authentication_failed_suppressed` row per client per window whose `resource_id` is
   `suppressed=<count>`, written by the next refusal the process handles. The budget is per process

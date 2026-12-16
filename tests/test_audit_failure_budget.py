@@ -194,3 +194,36 @@ def test_the_two_surfaces_keep_separate_budgets(clock: Clock) -> None:
 
     assert client.get("/fhir/Patient", headers=refused).status_code == 401
     assert len(rows(app, AUDIT_EVENT_FHIR_SEARCH)) == 1
+
+
+def refuse_from(app, address: str, path: str = "/auth/session") -> int:
+    client = TestClient(app, client=(address, 50000))
+    return client.get(path, headers={"Authorization": "Basic FAKE-not-a-bearer-token"}).status_code
+
+
+def test_rotating_through_an_ipv6_network_spends_one_budget(clock: Clock) -> None:
+    app = migrated_development_app(global_rate_limit_max_requests=1000)
+
+    for host in range(1, FREE * 3 + 1):
+        assert refuse_from(app, f"2001:db8:1:2::{host:x}") == 401
+
+    written = rows(app, AUDIT_EVENT_LOGIN)
+    assert [row.reason for row in written] == ["authentication_failed"] * FREE
+    # A written row keeps the address it came from, so the rows can still be told apart.
+    assert len({row.client_reference_hash for row in written}) == FREE
+    clock.now += WINDOW
+    assert refuse_from(app, "2001:db8:1:2::ffff") == 401
+    summary = rows(app, AUDIT_EVENT_LOGIN)[FREE]
+    assert summary.reason == AUDIT_REASON_AUTHENTICATION_FAILED_SUPPRESSED
+    assert summary.resource_id == f"suppressed={FREE * 2}"
+
+
+def test_two_ipv6_networks_keep_separate_audit_budgets(clock: Clock) -> None:
+    app = migrated_development_app(global_rate_limit_max_requests=1000)
+    for host in range(1, FREE + 3):
+        refuse_from(app, f"2001:db8:1:2::{host:x}")
+    assert len(rows(app, AUDIT_EVENT_LOGIN)) == FREE
+
+    assert refuse_from(app, "2001:db8:1:3::1") == 401
+
+    assert len(rows(app, AUDIT_EVENT_LOGIN)) == FREE + 1
