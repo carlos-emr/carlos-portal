@@ -156,7 +156,10 @@ def charge_rate(session: Session, *, device_id: int, bucket: str, now: int) -> S
     not counted. Call under the device's account row lock (every device route takes it first),
     which keeps two requests of one device from counting the same row at once."""
     minute = now // 60
-    row = session.get(PatientPortalMyCarlosSendRate, (device_id, bucket), populate_existing=True)
+    # Not `populate_existing`: a second use in the same transaction must see the first's count,
+    # which a reload would throw away before it is flushed. Each route has its own session, so
+    # the row is read fresh once per request anyway.
+    row = session.get(PatientPortalMyCarlosSendRate, (device_id, bucket))
     if row is None:
         row = PatientPortalMyCarlosSendRate(
             device_id=device_id, bucket=bucket, minute=minute, count=0
