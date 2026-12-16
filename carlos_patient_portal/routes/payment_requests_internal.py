@@ -103,6 +103,11 @@ PAYMENT_REQUEST_NOT_FOUND_DETAIL = "payment request not found"
 PAYMENT_REQUEST_OPERATION_CONFLICT_DETAIL = (
     "operation id or invoice reference was used for a different payment request"
 )
+# A settlement-job create refused because it does not match the request it names as replaced
+# (asks more, other terms, or that request already has its replacement). No amounts or ids.
+PAYMENT_REQUEST_REPLACEMENT_MISMATCH_DETAIL = (
+    "the replacement does not match the request it replaces"
+)
 PAYMENT_REQUEST_STATE_CONFLICT_DETAIL = "payment request is in a state this cannot apply to"
 PAYMENT_REQUEST_INVALID_DETAIL = "payment request is invalid"
 PAYMENT_REQUEST_PAST_DUE_DETAIL = "payment operation absent after its due date"
@@ -316,7 +321,10 @@ def register_internal_payment_request_routes(
                     status_code=404, detail=PAYMENT_REQUEST_NOT_FOUND_DETAIL
                 ) from exc
             raise HTTPException(
-                status_code=409, detail=PAYMENT_REQUEST_OPERATION_CONFLICT_DETAIL
+                status_code=409,
+                detail=PAYMENT_REQUEST_OPERATION_CONFLICT_DETAIL
+                if exc.operation_in_use
+                else PAYMENT_REQUEST_REPLACEMENT_MISMATCH_DETAIL,
             ) from exc
 
     def _create(

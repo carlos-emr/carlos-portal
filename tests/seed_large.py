@@ -17,8 +17,9 @@
 Layout problems that only show with real volumes (long lists, long names, years of history) go
 unnoticed with the few rows the other seeds make. This gives one signed-up patient:
 
-- 520 clinic messages (booking prompts) over two years: unread ones that need action, read ones,
-  declined ones, and withdrawn ones the patient no longer sees;
+- 520 clinic messages (booking prompts) over two years: unread ones, read ones, declined ones,
+  and withdrawn ones the patient no longer sees. None offers times to pick, so none is "Needs
+  action" (only open payment requests are); the unit tests cover a prompt that is;
 - 48 payment requests: open (unread and read), paid, withdrawn, and expired;
 - 320 email passwords from 120 senders;
 - 8 myCarlos devices, 6 linked and 2 removed;
@@ -153,7 +154,7 @@ def _prompts(account: PatientPortalAccount, now: datetime) -> list[PatientPortal
     rows = []
     for index in range(PROMPT_COUNT):
         created_at = _ago(now, index, PROMPT_COUNT)
-        # Mostly read, with every fifth unread (needs action), every seventh declined, and every
+        # Mostly read, with every fifth unread (marked new), every seventh declined, and every
         # eleventh withdrawn (gone from the patient's list, still in the clinic's history).
         if index % 11 == 3:
             status = BOOKING_PROMPT_STATUS_WITHDRAWN

@@ -30,12 +30,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from carlos_patient_portal.message_list import KIND_PAYMENT, list_message_page
 from carlos_patient_portal.models import (
     AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
     AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
     PatientPortalAccount,
+    utc_now,
 )
-from carlos_patient_portal.payment_requests import list_visible_requests_for_account
 from tests.support import (
     TEST_JOB_ASSERTION_PUBLIC_KEYRING,
     activate_seeded_patient_account,
@@ -58,6 +59,9 @@ SETTLE = "/internal/carlos/patients/1234/payment-settlements"
 JOB = "payment-settlement"
 OLD = {"operation_id": "FAKE-op-old", "invoice_ref": "FAKE-ref-old"}
 NEW = {"operation_id": "FAKE-op-new", "invoice_ref": "FAKE-ref-new"}
+# The 409 detail of a replacement that does not match the request it replaces (written out, not
+# imported, so a changed text fails here: CARLOS keeps the same text in its list of details).
+MISMATCH_DETAIL = "the replacement does not match the request it replaces"
 
 
 def job_post(
@@ -120,7 +124,9 @@ def visible_ids(app) -> list[int]:
         account = session.scalar(
             select(PatientPortalAccount).where(PatientPortalAccount.demographic_no == 1234)
         )
-        return [request.id for request in list_visible_requests_for_account(session, account.id)]
+        # What the patient's Messages list shows of their payment requests, newest first.
+        page = list_message_page(session, account.id, now=utc_now(), message_filter="payments")
+        return [item_id for kind, item_id in page.order if kind == KIND_PAYMENT]
 
 
 def test_the_job_withdraws_the_old_request_and_asks_for_the_new_balance() -> None:
@@ -284,9 +290,15 @@ def refused_creates(app) -> list:
 def assert_refused(app, answer, status_code: int, reason: str, *, stored: int) -> None:
     """Refused with the uniform answer, nothing stored, and one failure row naming the job."""
     assert answer.status_code == status_code, answer.text
-    detail = "payment request not found" if status_code == 404 else None
-    if detail:
-        assert answer.json()["detail"] == detail
+    if status_code == 404:
+        detail = "payment request not found"
+    elif reason == "replaces_operation_in_use":
+        # A real operation conflict keeps the detail of any other.
+        detail = "operation id or invoice reference was used for a different payment request"
+    else:
+        # Its own plain detail: no amount, id or reference of either request.
+        detail = MISMATCH_DETAIL
+    assert answer.json()["detail"] == detail
     assert len(stored_requests(app)) == stored
     (event,) = refused_creates(app)
     assert event.reason == reason
@@ -389,10 +401,30 @@ def test_a_second_replacement_of_one_withdrawn_request_is_refused() -> None:
     second = replacement(old_id, operation_id="FAKE-op-second", invoice_ref="FAKE-ref-second")
     answer = create(client, second)
     assert answer.status_code == 409
+    assert answer.json()["detail"] == MISMATCH_DETAIL
     assert len(stored_requests(app)) == 2
     (event,) = refused_creates(app)
     assert event.reason == "replaces_already_replaced"
     assert event.resource_id == "FAKE-op-second"
+
+
+@pytest.mark.parametrize("same_values", [True, False], ids=["same-values", "other-values"])
+def test_a_replacement_whose_operation_id_names_another_request_is_refused_and_audited(
+    same_values: bool,
+) -> None:
+    app, client = job_app()
+    old_id = withdrawn_old(client)
+    # A staff request already holds the operation id the job's create names. With the same values
+    # an ordinary retry would answer that request as if it were the replacement; it must not.
+    staff = {key: value for key, value in replacement(old_id).items() if key != "replaces"}
+    if not same_values:
+        staff["invoice_ref"] = "FAKE-ref-staff"
+    assert client.post(PATH, headers=headers(), json=staff).status_code == 201
+    answer = create(client, replacement(old_id))
+    assert_refused(app, answer, 409, "replaces_operation_in_use", stored=2)
+    assert answer.json()["detail"] == (
+        "operation id or invoice reference was used for a different payment request"
+    )
 
 
 def test_the_migration_downgrade_refuses_while_a_replacement_is_stored() -> None:
