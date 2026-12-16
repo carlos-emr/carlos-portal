@@ -30,12 +30,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from carlos_patient_portal.message_list import KIND_PAYMENT, list_message_page
 from carlos_patient_portal.models import (
     AUDIT_EVENT_PAYMENT_REQUEST_CREATE,
     AUDIT_EVENT_PAYMENT_REQUEST_WITHDRAW,
     PatientPortalAccount,
+    utc_now,
 )
-from carlos_patient_portal.payment_requests import list_visible_requests_for_account
 from tests.support import (
     TEST_JOB_ASSERTION_PUBLIC_KEYRING,
     activate_seeded_patient_account,
@@ -123,7 +124,9 @@ def visible_ids(app) -> list[int]:
         account = session.scalar(
             select(PatientPortalAccount).where(PatientPortalAccount.demographic_no == 1234)
         )
-        return [request.id for request in list_visible_requests_for_account(session, account.id)]
+        # What the patient's Messages list shows of their payment requests, newest first.
+        page = list_message_page(session, account.id, now=utc_now(), message_filter="payments")
+        return [item_id for kind, item_id in page.order if kind == KIND_PAYMENT]
 
 
 def test_the_job_withdraws_the_old_request_and_asks_for_the_new_balance() -> None:
