@@ -88,7 +88,9 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:16.15-bookworm@sha256:bb3e1a57e5407e0a5280b4211980a5e537f4abd234a87014ac979849a78dd825
+        # ECR Public's mirror of the official image, same digest: Docker Hub refuses anonymous
+        # pulls past its rate limit, which failed this job before any test ran.
+        image: public.ecr.aws/docker/library/postgres:16.15-bookworm@sha256:bb3e1a57e5407e0a5280b4211980a5e537f4abd234a87014ac979849a78dd825
         env:
           POSTGRES_DB: carlos_portal
           POSTGRES_PASSWORD: carlos_portal
