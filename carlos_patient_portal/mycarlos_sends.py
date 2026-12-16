@@ -162,6 +162,8 @@ def charge_rate(session: Session, *, device_id: int, bucket: str, now: int) -> S
             device_id=device_id, bucket=bucket, minute=minute, count=0
         )
         session.add(row)
+        # Flushed now, so a second use in the same transaction finds this row, not a new one.
+        session.flush()
     elif row.minute != minute:
         row.minute, row.count = minute, 0
     if row.count >= RATE_PER_MINUTE[bucket]:

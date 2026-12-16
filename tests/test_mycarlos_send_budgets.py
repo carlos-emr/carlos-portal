@@ -28,10 +28,13 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from carlos_patient_portal import mycarlos_sends
 from carlos_patient_portal.maintenance import cleanup_transient_auth_rows
 from carlos_patient_portal.models import (
+    PatientPortalAccount,
+    PatientPortalMyCarlosDevice,
     PatientPortalMyCarlosSend,
     PatientPortalMyCarlosSendRate,
 )
@@ -373,15 +376,41 @@ def test_migration_0043_fills_the_sealed_size_adds_the_checks_and_downgrades(tmp
     command.upgrade(config, "0042_mycarlos_request_close")
     engine = sa.create_engine(database_url)
     outer = Message(A).outer
+    # The send's account and device, through the models: neither table changes in 0043.
+    with Session(engine) as session, session.begin():
+        account = PatientPortalAccount(
+            clinic_id=CLINIC,
+            demographic_no=7001,
+            username=A.username,
+            email=f"{A.username}@example.test",
+            password_hash="FAKE-unused",
+            status="active",
+        )
+        session.add(account)
+        session.flush()
+        device = PatientPortalMyCarlosDevice(
+            account_id=account.id,
+            device_key_id=A.keys.device_key_id,
+            ed25519_public_key=A.keys.ed25519_public,
+            x25519_public_key=A.keys.x25519_public,
+            device_name="FAKE send device",
+            status="active",
+            linked_at=datetime.now(UTC),
+        )
+        session.add(device)
+        session.flush()
+        owner = (account.id, device.id)
     with engine.begin() as connection:
         connection.execute(
             sa.text(
                 "insert into patient_portal_mycarlos_sends (id, clinic_id, account_id, device_id, "
                 "message_id, outer_record, chain_head, attachment_count, created_at, "
-                "expires_at, state, stored_at) values (1, :clinic, 1, 1, :message_id, :outer, "
-                ":head, 1, 1, 2, 'queued', :stored)"
+                "expires_at, state, stored_at) values (1, :clinic, :account, :device, "
+                ":message_id, :outer, :head, 1, 1, 2, 'queued', :stored)"
             ),
             {
+                "account": owner[0],
+                "device": owner[1],
                 "clinic": CLINIC,
                 "message_id": outer["message_id"],
                 "outer": json.dumps(outer, separators=(",", ":"), sort_keys=True).encode(),
