@@ -98,6 +98,12 @@ class PortalOperationalMetrics:
             }
 
 
+# The coarser tier of the request limiter (one bucket per IPv6 network, #208) allows this many
+# times the per-address budget, so that a household or clinic Wi-Fi sharing a /64 is not throttled
+# by its own devices while one machine rotating through a whole /64 still is.
+CLIENT_NETWORK_BUDGET_FACTOR = 5
+
+
 @dataclass
 class RateLimitBucket:
     window_started_at: float
@@ -199,6 +205,10 @@ class PortalRuntime:
     auth_rate_limiter: InMemoryRateLimiter
     email_sender: PortalEmailSender | None
     sms_sender: PortalSmsSender | None
+    # The coarser IPv6-network tier of rate_limiter and auth_rate_limiter (#208); None leaves the
+    # per-address limiters alone, as a test runtime that builds only those does.
+    network_rate_limiter: InMemoryRateLimiter | None = None
+    auth_network_rate_limiter: InMemoryRateLimiter | None = None
     unlock_secret_encryption_keys: dict[str, str] | None = None
     unlock_secret_active_key_id: str = "primary"
     outbox_encryption_keys: dict[str, str] | None = None

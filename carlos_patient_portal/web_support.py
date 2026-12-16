@@ -1897,8 +1897,44 @@ def get_request_client_reference(request: Request, settings: Settings) -> str:
             trusted_proxy_cidrs=settings.trusted_proxy_cidrs,
         )
         if trusted_client_reference is not None:
-            return trusted_client_reference
+            return _canonical_client_address(trusted_client_reference)
 
     if request.client is None or not request.client.host:
         return UNKNOWN_CLIENT_REFERENCE
-    return request.client.host
+    return _canonical_client_address(request.client.host)
+
+
+def _canonical_client_address(value: str) -> str:
+    """One spelling per client: IPv4-mapped IPv6 (``::ffff:a.b.c.d``) becomes plain IPv4.
+
+    A dual-stack listener reports an IPv4 client as the mapped form, so without this the same
+    client has two keys (and two budgets) depending on which way it arrived. A value that is not
+    an address (a test client's host name) is returned as it came.
+    """
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return value
+    mapped = getattr(address, "ipv4_mapped", None)
+    return str(mapped if mapped is not None else address)
+
+
+def get_request_client_network(request: Request, settings: Settings) -> str:
+    """The network a client's address belongs to, for the coarser tier of the request limiter.
+
+    An IPv6 client is ordinarily given a whole /64 (2**64 addresses), so a limit keyed by the
+    single address is spent by choosing a new one (#208). This returns the client's network at
+    ``settings.client_ipv6_prefix``. An IPv4 client, an unparseable value, and a prefix of 128
+    return the client reference itself, which turns the coarser tier off for that request.
+    """
+    reference = get_request_client_reference(request, settings)
+    prefix = settings.client_ipv6_prefix
+    if prefix >= 128:
+        return reference
+    try:
+        address = ip_address(reference)
+    except ValueError:
+        return reference
+    if address.version != 6:
+        return reference
+    return str(ip_network((address, prefix), strict=False))

@@ -160,6 +160,7 @@ from carlos_patient_portal.web_support import (
     PORTAL_SESSION_COOKIE_NAME,
     account_section_notice,
     account_status_location,
+    clear_portal_mfa_proof_cookie,
     clear_portal_session_cookie,
     email_password_record_response_payload,
     email_password_secret_response_payload,
@@ -837,6 +838,7 @@ def register_portal_routes(
                 ),
                 max_failed_password_attempts=runtime.settings.auth_max_failed_password_attempts,
                 allow_email_mfa=settings.is_development,
+                current_session_id=authenticated_session.portal_session.id,
             )
         except AccountSettingsStepUpError as error:
             return await render_async_step_up_error(request, session, error)
@@ -847,11 +849,16 @@ def register_portal_routes(
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         # URLPath.path cannot contain the scheme or authority from the request.
-        return RedirectResponse(
+        response = RedirectResponse(
             # nosemgrep: python.fastapi.web.tainted-redirect-fastapi.tainted-redirect-fastapi
             account_status_location(request.url_for("portal_account").path, "mfa-updated"),
             status_code=status.HTTP_303_SEE_OTHER,
         )
+        # This browser's proof names the factor it passed, which may no longer be the account's
+        # (#191). Without it, the myCarlos page asks for a fresh MFA check before it issues a link
+        # code, instead of accepting a check of the old factor.
+        clear_portal_mfa_proof_cookie(response, settings=settings)
+        return response
 
     @app.get("/portal/email-passwords")
     def portal_email_passwords(

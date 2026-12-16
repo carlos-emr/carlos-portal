@@ -17,9 +17,13 @@ backups, point-in-time recovery, and restore tooling.
 The same immutable image runs every portal process. `scripts/production-deploy` refuses a mutable
 image tag, applies migrations and database grants, runs the real-data preflight, and verifies the
 authenticated readiness endpoint after rollout. Mutating commands also hold a nonblocking host lock
-at `/var/lock/carlos-patient-portal-deploy.lock` so overlapping operator or scheduler runs fail
-before changing the database or containers. Set `PORTAL_DEPLOY_LOCK_FILE` only when the deployment
-account needs a different persistent, host-local path.
+at `/run/carlos-patient-portal/deploy.lock` so overlapping operator or scheduler runs fail
+before changing the database or containers. When run as root the script creates that directory
+(mode 0700); another account must set `PORTAL_DEPLOY_LOCK_FILE` to a file in a directory it owns.
+The script refuses any lock whose directory is writable by other accounts or belongs to a third
+account, and any lock file that is a link or belongs to a third account, so a local user cannot
+hold or redirect the lock (never use the sticky, world-writable `/var/lock`). Run every mutating
+command as one account so they share one lock.
 
 Before introducing patient information, complete the per-clinic evidence record in
 [`REAL_DATA_READINESS.md`](REAL_DATA_READINESS.md). The automated preflight covers live application

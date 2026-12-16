@@ -11,7 +11,14 @@ export PORTAL_DATABASE_ADMIN_ENV_FILE=${PORTAL_DATABASE_ADMIN_ENV_FILE:-"$reposi
 export PORTAL_MAINTENANCE_ENV_FILE=${PORTAL_MAINTENANCE_ENV_FILE:-"$repository_root/deploy/maintenance.env"}
 export PORTAL_BIND_ADDRESS=${PORTAL_BIND_ADDRESS:-127.0.0.1}
 export PORTAL_TRUSTED_PROXY_CIDR=${PORTAL_TRUSTED_PROXY_CIDR:-172.30.80.1/32}
-deployment_lock_file=${PORTAL_DEPLOY_LOCK_FILE:-/var/lock/carlos-patient-portal-deploy.lock}
+# The default lives in a directory only root can create, never in the sticky, world-writable
+# /var/lock: there any local user could pre-create or hold the name and stop every deploy,
+# migration, rollback and audit export, or point it at a file root would then append to (#205).
+deployment_lock_file=${PORTAL_DEPLOY_LOCK_FILE:-/run/carlos-patient-portal/deploy.lock}
+deployment_lock_is_default=false
+if [ -z "${PORTAL_DEPLOY_LOCK_FILE:-}" ]; then
+  deployment_lock_is_default=true
+fi
 
 usage() {
   cat <<'EOF'
@@ -102,11 +109,54 @@ require_image() {
   fi
 }
 
+refuse_unsafe_lock_location() {
+  printf 'Refusing the deployment lock %s: %s\n' "$deployment_lock_file" "$1" >&2
+  printf '%s\n' \
+    'Set PORTAL_DEPLOY_LOCK_FILE to a file in a directory that only the deployment account can write.' >&2
+  exit 1
+}
+
+# The lock is only a lock if nobody else can create, replace or hold its name: its directory must
+# belong to this account or to root and give no write access to anyone else, and the file must
+# be neither a symbolic link nor another account's.
+require_private_lock_location() {
+  lock_directory=$(dirname -- "$deployment_lock_file")
+  current_user=$(id -u)
+  if [ "$deployment_lock_is_default" = true ] && [ "$current_user" = 0 ] \
+    && [ ! -e "$lock_directory" ]; then
+    mkdir -m 0700 -- "$lock_directory"
+  fi
+  if [ -L "$lock_directory" ] || [ ! -d "$lock_directory" ]; then
+    refuse_unsafe_lock_location "its directory is missing or is a link."
+  fi
+  directory_owner=$(stat -c '%u' -- "$lock_directory")
+  directory_mode=$(stat -c '%a' -- "$lock_directory")
+  if [ "$directory_owner" != 0 ] && [ "$directory_owner" != "$current_user" ]; then
+    refuse_unsafe_lock_location "its directory belongs to another account."
+  fi
+  # The last two octal digits are group and other; a write bit is 2, so 2, 3, 6 or 7 in either.
+  case "${directory_mode#"${directory_mode%??}"}" in
+    *[2367]*)
+      refuse_unsafe_lock_location "its directory is writable by other accounts."
+      ;;
+  esac
+  if [ -L "$deployment_lock_file" ]; then
+    refuse_unsafe_lock_location "it is a link."
+  fi
+  if [ -e "$deployment_lock_file" ]; then
+    file_owner=$(stat -c '%u' -- "$deployment_lock_file")
+    if [ "$file_owner" != 0 ] && [ "$file_owner" != "$current_user" ]; then
+      refuse_unsafe_lock_location "it belongs to another account."
+    fi
+  fi
+}
+
 acquire_deployment_lock() {
   command -v flock >/dev/null 2>&1 || {
     printf '%s\n' 'flock is required for mutating production operations.' >&2
     exit 1
   }
+  require_private_lock_location
   exec 9>>"$deployment_lock_file"
   if ! flock --nonblock 9; then
     printf 'Another portal operation holds the deployment lock: %s\n' \
