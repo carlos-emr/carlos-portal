@@ -60,13 +60,15 @@ const concealRevealed = () => {
     button.textContent = button.dataset.revealLabel || "Reveal";
   }
 };
-// Another tab of this browser ended the session: this page keeps no password either.
+// Another tab of this browser ended the session: this page keeps no password either. A sign-out
+// posts the string "ended"; the idle sign-out (idle-session.js) posts {type: "ended", reason}.
+// Either one ends this page's session, so either one conceals.
 const sessionChannel = typeof BroadcastChannel === "function"
   ? new BroadcastChannel("carlos-portal-session")
   : null;
 if (sessionChannel) {
   sessionChannel.onmessage = (message) => {
-    if (message.data === "ended") {
+    if (message.data === "ended" || message.data?.type === "ended") {
       concealRevealed();
     }
   };

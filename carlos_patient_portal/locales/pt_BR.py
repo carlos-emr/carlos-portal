@@ -253,6 +253,7 @@ TEXT: dict[str, str] = {
     "dashboard_messages_description": (
         "Solicitações da sua clínica, como um lembrete para agendar uma consulta."
     ),
+    "dashboard_preferences_description": "Escolha a aparência e o idioma do portal.",
     "date_from": "Data inicial",
     "date_format_error": "Informe uma data inicial e uma data final válidas.",
     "filter_error": "Informe filtros válidos.",

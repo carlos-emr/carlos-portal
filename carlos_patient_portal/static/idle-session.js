@@ -336,6 +336,12 @@
     // Nothing of the signed-in page stays visible. The page is also left or reloaded by the
     // caller; this is for the moment between, and for a page that is hidden.
     blank() {
+      // A revealed password goes with the page, and an answer to a Reveal that is still on its
+      // way is dropped (#277): concealRevealed is portal.js's, a classic script's top-level const
+      // that is visible here, as sessionChannel is. Blanking hides the page; it does not clear it.
+      if (typeof concealRevealed === "function") {
+        concealRevealed();
+      }
       if (dialog) {
         dialog.hidden = true;
       }
