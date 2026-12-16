@@ -188,6 +188,7 @@ def test_registered_jobs_have_well_formed_names_display_names_and_permissions() 
         SIGNUP,
         "portal.mycarlos.clinic_keys.publish",
         "portal.mycarlos.send.inbox_key.publish",
+        "portal.upload_request.collect",
         "portal.mycarlos.delivery.upload",
         "portal.mycarlos.delivery.events.read",
         "portal.mycarlos.delivery.events.ack",

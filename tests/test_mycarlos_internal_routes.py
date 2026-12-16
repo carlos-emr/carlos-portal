@@ -49,7 +49,11 @@ from carlos_patient_portal.mycarlos_devices import (
     insert_clinic_key,
     publish_clinic_keys,
 )
-from carlos_patient_portal.system_jobs import JOB_ONLY_PERMISSIONS, SYSTEM_JOBS
+from carlos_patient_portal.system_jobs import (
+    JOB_ONLY_PERMISSIONS,
+    PERMISSION_INBOX_KEY_PUBLISH,
+    SYSTEM_JOBS,
+)
 from tests import delivery_contract_reference as ref
 from tests.support import (
     TEST_JOB_ASSERTION_KEY_IDS,
@@ -243,9 +247,11 @@ def test_each_route_names_its_one_caller() -> None:
 
 
 def test_the_key_publish_job_holds_only_its_own_right_and_staff_never_holds_it() -> None:
-    assert SYSTEM_JOBS["key-publish"].permissions == {PUBLISH}
+    # The same job also publishes the clinic's inbox key statement for sending to the clinic.
+    assert SYSTEM_JOBS["key-publish"].permissions == {PUBLISH, PERMISSION_INBOX_KEY_PUBLISH}
     assert SYSTEM_JOBS["key-publish"].actor_id == "job:key-publish"
     assert PUBLISH in JOB_ONLY_PERMISSIONS
+    assert PERMISSION_INBOX_KEY_PUBLISH in JOB_ONLY_PERMISSIONS
 
 
 def test_staff_cannot_publish_clinic_keys_whatever_they_hold() -> None:

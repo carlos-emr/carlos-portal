@@ -49,6 +49,11 @@ from tests import delivery_contract_reference as ref
 from tests import send_contract_reference as send_ref
 from tests.support import INTERNAL_API_TOKEN, carlos_job_headers, carlos_staff_headers
 from tests.test_internal_api import internal_app
+from tests.test_mycarlos_internal_routes import (
+    JOB_KEYRING,
+    KEY_PUBLISH_KID,
+    KEY_PUBLISH_PRIVATE_KEY,
+)
 
 CLINIC = "clinic-a"
 MANAGE = "portal.upload_request.manage"
@@ -62,22 +67,25 @@ FAKE_WORDS = "FAKE: please send your FAKE blood test result"
 
 
 class Device:
-    def __init__(self, label: str) -> None:
+    def __init__(self, label: str, patient: str | None = None) -> None:
         self.keys = ref.DeviceKeys(f"FAKE send {label}")
-        self.recipient_id = f"FAKE-recipient-{label}"
+        # Every device of one patient carries that patient's one recipient id.
+        self.recipient_id = f"FAKE-recipient-{patient or label}"
         self.username = f"fake.send.{label}"
 
 
 A = Device("a")
-A2 = Device("a2")  # the same patient's second phone
+A2 = Device("a2", patient="a")  # the same patient's second phone
 B = Device("b")
 
 
 def send_app(**overrides: object):  # noqa: ANN201
+    # The key-publish job's own test key, so the statement publish reaches its route.
     return internal_app(
         mycarlos_delivery_enabled=True,
         mycarlos_send_enabled=True,
         public_base_url="https://portal.example.test",
+        internal_job_assertion_public_keyring=JOB_KEYRING,
         **overrides,
     )
 
@@ -217,7 +225,8 @@ def test_with_the_ceiling_off_no_send_route_exists() -> None:
         created = client.post(STAFF_PATH.format(7001), json=create_body(A), headers=staff())
         assert created.status_code == 404
         assert client.get(STAFF_PATH.format(7001), headers=staff()).status_code == 404
-    assert stored_rows(app) == ([], [])
+        # Read while the app is open: closing it closes the in-memory database.
+        assert stored_rows(app) == ([], [])
 
 
 def test_the_ceiling_needs_mycarlos_delivery() -> None:
@@ -492,6 +501,8 @@ def publish(client: TestClient, statement: str):  # noqa: ANN201
         path=STATEMENT_PATH,
         body=body,
         clinic_id=CLINIC,
+        key_id=KEY_PUBLISH_KID,
+        signing_key=KEY_PUBLISH_PRIVATE_KEY,
     )
     return client.put(
         STATEMENT_PATH, content=body, headers={**signed, "Content-Type": "application/json"}

@@ -29,6 +29,8 @@ from time import time as wall_time
 from uuid import uuid4
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -57,7 +59,6 @@ from tests import delivery_contract_reference as ref
 from tests import send_contract_reference as send_ref
 from tests.support import (
     TEST_JOB_ASSERTION_KEY_IDS,
-    TEST_JOB_ASSERTION_PRIVATE_KEYS,
     TEST_JOB_ASSERTION_PUBLIC_KEYS,
     carlos_job_headers,
 )
@@ -69,14 +70,23 @@ REQUEST_REF = "Rq0123456789AbCdEfGhIj"
 SENDS_PATH = "/api/mycarlos/sends"
 CLAIM_PATH = "/internal/carlos/mycarlos/sends/claim"
 UPLOAD_SYNC_KID = "upload-sync-test-2026"
-# The upload-sync job signs with its own test key id; the key bytes are the booking test key's.
-UPLOAD_SYNC_KEY = TEST_JOB_ASSERTION_PRIVATE_KEYS[next(iter(TEST_JOB_ASSERTION_PRIVATE_KEYS))]
+# The upload-sync job's own test key, derived from a FAKE label rather than written out. The
+# keyring refuses one public key listed under two jobs, so it can share no other job's key.
+UPLOAD_SYNC_KEY = Ed25519PrivateKey.from_private_bytes(
+    hashlib.sha256(b"FAKE upload-sync job assertion test key").digest()
+)
 _KEYRING = {
     job: {TEST_JOB_ASSERTION_KEY_IDS[job]: public_key}
     for job, public_key in TEST_JOB_ASSERTION_PUBLIC_KEYS.items()
 }
 _KEYRING[JOB_UPLOAD_SYNC] = {
-    UPLOAD_SYNC_KID: TEST_JOB_ASSERTION_PUBLIC_KEYS[next(iter(TEST_JOB_ASSERTION_PRIVATE_KEYS))]
+    UPLOAD_SYNC_KID: base64.urlsafe_b64encode(
+        UPLOAD_SYNC_KEY.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+    )
+    .rstrip(b"=")
+    .decode("ascii")
 }
 KEYRING = json.dumps(_KEYRING, separators=(",", ":"), sort_keys=True)
 
