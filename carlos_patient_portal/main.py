@@ -184,6 +184,11 @@ _AUTH_POST_RATE_LIMIT_FLOWS = {
     "/auth/password-reset/complete": "password-reset-complete",
     "/auth/mfa/verify": "mfa-verify",
     "/auth/mfa/resend": "mfa-resend",
+    # Signed in, but each checks the current password or sends a code, so each gets the auth
+    # budget in its own bucket instead of the general one (#194).
+    "/portal/account/contact": "account-contact",
+    "/portal/account/contact/confirm-phone": "account-contact-confirm-phone",
+    "/portal/account/contact/resend-phone": "account-contact-resend-phone",
 }
 
 
