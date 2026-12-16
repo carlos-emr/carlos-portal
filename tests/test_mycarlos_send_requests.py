@@ -556,7 +556,10 @@ def test_the_device_routes_refuse_a_removed_device_another_recipient_and_a_disab
                 PatientPortalMyCarlosDevice.device_key_id == A2.keys.device_key_id
             )
         ).one()
+        # The removal CHECK needs all three together.
         device.status = "removed"
+        device.removed_at = datetime.now(UTC)
+        device.removed_by = "patient"
     removed = client.get(path, headers=device_headers(A2, path))
     assert (removed.status_code, removed.json()) == (403, {"code": "device_removed"})
     # A disabled account: the generic 404, whatever its device's assertion says.
