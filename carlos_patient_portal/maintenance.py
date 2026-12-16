@@ -81,6 +81,7 @@ from carlos_patient_portal.models import (
     PatientPortalSignupRequest,
     utc_now,
 )
+from carlos_patient_portal.mycarlos_sends import expire_uncollected_sends
 from carlos_patient_portal.payment_request_retention import purge_retained_payment_requests
 from carlos_patient_portal.self_signup import (
     MAX_SIGNUP_HEALTH_CARD_WINDOW,
@@ -123,6 +124,10 @@ class TransientCleanupResult:
     # window is PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS, so this is 0 unless the caller
     # passes it.
     payment_requests: int = 0
+    # myCarlos sends past their own time: queued or never collected, now `expired` (rows kept
+    # as tombstones, parts deleted); and collected ones whose parts went (not rows).
+    mycarlos_sends_expired: int = 0
+    mycarlos_sends_emptied: int = 0
 
     @property
     def total(self) -> int:
@@ -142,6 +147,8 @@ class TransientCleanupResult:
             + self.invite_proofs
             + self.approval_codes
             + self.payment_requests
+            + self.mycarlos_sends_expired
+            + self.mycarlos_sends_emptied
         )
 
 
@@ -266,6 +273,9 @@ def cleanup_transient_auth_rows(
     clear its expired approval codes independently of clinic polling and the retention cutoff.
     When `payment_request_retention_years` is given, also delete paid, withdrawn and expired
     payment requests that ended longer ago than that (see `payment_request_retention`).
+
+    myCarlos sends past their own `expires_at` end at the first run after it, whatever the
+    retention window (`expire_uncollected_sends`); their rows stay as tombstones.
     """
     normalized_batch_size = normalize_prune_batch_size(batch_size)
     current_time = now or utc_now()
@@ -536,6 +546,17 @@ def cleanup_transient_auth_rows(
             dry_run=dry_run,
             now=current_time,
         ).total
+    # Whatever the retention window and whether sending is on: ciphertext is kept only for the
+    # send's own time (mycarlos_sends.expire_uncollected_sends).
+    sends = expire_uncollected_sends(
+        session,
+        now=int(current_time.timestamp()),
+        limit=normalized_batch_size,
+        clinic_id=clinic_id,
+        dry_run=dry_run,
+    )
+    counts["mycarlos_sends_expired"] = sends.expired
+    counts["mycarlos_sends_emptied"] = sends.emptied
     return TransientCleanupResult(**counts)
 
 

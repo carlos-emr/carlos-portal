@@ -27,10 +27,10 @@ Code that exists on main but that no deployment uses until a later step:
   installed, but its switch reader answers "all on" and no switch is stored. So no portal module is
   ever off, no CARLOS route answers `module_disabled`, and no page hides links to an off portal
   module yet.
-- **Portal modules with no route.** The portal modules `patient_send_requested` and
-  `patient_send_any_time` own no route, because the patient send routes do not exist; their
-  contract is a draft in
-  [pull request #103](#pull-requests-in-flight-on-8-dec-2026). The portal module `documents_tile`
+- **Portal modules with no route.** The portal module `patient_send_any_time` owns no route,
+  because the patient send routes do not exist yet; `patient_send_requested` owns the upload
+  request routes (carlos-portal#282 slice 1b, behind `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED`). The
+  contract is [mycarlos-send.md](architecture/mycarlos-send.md). The portal module `documents_tile`
   owns no route either: it only switches the dashboard's Documents tile.
 - **Self sign-up** is off by default (`PATIENT_PORTAL_SELF_SIGNUP_ENABLED`). See the self sign-up
   amendment in [the runtime note](architecture/patient-portal-runtime.md).

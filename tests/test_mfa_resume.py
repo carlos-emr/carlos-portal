@@ -449,8 +449,10 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     # 0028 (payment requests) follows 0027 on the one line, then 0029 and 0030 (the sign-up
     # invite), 0036 (spent invite proofs), 0031 (payment request confirm), 0037 (the mailbox hold
     # length), then 0032 (the sign-up card counter), 0033 (blanked audit card hashes), 0038 (the
-    # payment request replacement link) and 0039 (the payment request purge audit event); this test
-    # is about 0027 itself.
+    # payment request replacement link), 0040 (myCarlos upload requests), 0041 (myCarlos sends),
+    # 0042 (requests closing without a send), 0043 (send budgets) and 0039 (the payment request
+    # purge audit event, which merged after them and so follows 0043); this test is about 0027
+    # itself.
     assert head == "0039_payment_request_purge_audit"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None

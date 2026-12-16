@@ -23,11 +23,12 @@ that type added; no row is rewritten.
 Downgrade is refused while a purge audit event exists: the old CHECK would reject it, and
 deleting the trail to make room is not a downgrade's call.
 
-Numbered 0039 because #256's 0038 (`payment_request_replaces`) comes first: this follows it, so
-this change merges after #256, or is rebased onto it.
+Numbered 0039 because it was written after #256's 0038 (`payment_request_replaces`). The myCarlos
+migrations 0040 to 0043 merged first, so this follows 0043 on the one line, and the event list it
+starts from is the one 0042 left (0043 does not touch it).
 
 Revision ID: 0039_payment_request_purge_audit
-Revises: 0038_payment_request_replaces
+Revises: 0043_mycarlos_send_budgets
 Create Date: 2026-12-15 17:00:00+00:00
 """
 
@@ -38,7 +39,7 @@ from alembic import context, op
 
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
     "revision": "0039_payment_request_purge_audit",
-    "down_revision": "0038_payment_request_replaces",
+    "down_revision": "0043_mycarlos_send_budgets",
     "branch_labels": None,
     "depends_on": None,
 }
@@ -47,7 +48,7 @@ globals().update(_ALEMBIC_REVISION_IDENTIFIERS)
 _AUDIT_TABLE = "patient_portal_audit_events"
 _EVENT_CHECK = "ck_patient_portal_audit_events_event_type"
 
-# The policy 0031 left, unchanged since.
+# The policy 0042 left (0040, 0041 and 0042 each added myCarlos event types to 0031's).
 _OLD_EVENT_TYPES = (
     "'activation', 'account.contact_update', 'account.disable', "
     "'account.email_change_confirm', 'account.email_change_request', "
@@ -57,7 +58,12 @@ _OLD_EVENT_TYPES = (
     "'job.auth_refused', "
     "'mycarlos.clinic_keys_publish', 'mycarlos.device_list', "
     "'mycarlos.device_remove', 'mycarlos.link', 'mycarlos.link_code_create', "
-    "'login', 'mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
+    "'mycarlos.inbox_key_publish', 'mycarlos.upload_request_create', "
+    "'mycarlos.upload_request_list', "
+    "'mycarlos.send_complete', 'mycarlos.send_claim', 'mycarlos.send_result', "
+    "'mycarlos.upload_request_withdraw', 'mycarlos.upload_request_decline', "
+    "'mycarlos.upload_request_closed', "
+    "'login','mfa.challenge', 'mfa.delivery', 'mfa.resend', 'mfa.verify', "
     "'password_reset.complete', 'password_reset.delivery', "
     "'password_reset.request', 'retention.policy_override', 'session.logout', "
     "'signup.request', 'signup.claim', 'signup.result', "
