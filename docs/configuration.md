@@ -387,6 +387,14 @@ Pilot hardening defaults:
   PHI-safe access logging, and CARLOS-header isolation. Tune it from a representative host run of
   `carlos-patient-portal-maintenance benchmark-password-hashing`; do not copy example rates into
   production without validating worker count, CPU, and memory limits.
+- Refused bearer tokens on `/auth/session`, `/api/patient/` and `/fhir/` are audited within a
+  per-client budget, because every audit row is kept for the retention period below: the first 5
+  refusals of a client in each 5-minute window are written as usual, and the rest are folded into
+  one `authentication_failed_suppressed` row per client per window whose `resource_id` is
+  `suppressed=<count>`, written by the next refusal the process handles. The budget is per process
+  and in memory. A request with no `Authorization` header at all writes no row; it is counted in
+  `/internal/metrics` (`authorization_header_missing`, `audit_failure_suppressed`) and logged once
+  per client per window. The packaged nginx configuration also throttles these three routes.
 - `PATIENT_PORTAL_MAINTENANCE_MODE=true` returns `503` and `Retry-After` on patient-facing routes
   while keeping `/health`, `/internal/health/db`, and `/internal/readiness` available. Tune the
   retry hint with `PATIENT_PORTAL_MAINTENANCE_RETRY_AFTER_SECONDS`.

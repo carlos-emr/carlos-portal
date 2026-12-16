@@ -45,6 +45,10 @@ from starlette.types import Scope
 
 from carlos_patient_portal.accounts import ActivationRateLimit
 from carlos_patient_portal.audit import hash_sensitive_reference, record_audit_event
+from carlos_patient_portal.audit_budget import (
+    AUDIT_REASON_AUTHENTICATION_FAILED_SUPPRESSED,
+    AuditFailureBudget,
+)
 from carlos_patient_portal.auth import (
     AuthenticatedPortalSession,
     PasswordHashUnusableError,
@@ -889,26 +893,117 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             raise HTTPException(status_code=401, detail=AUTHENTICATION_REQUIRED_DETAIL)
         return supplied_token.strip()
 
-    def reject_portal_authentication(request: Request, session: Session) -> None:
-        record_audit_event(
-            session,
-            event_type=AUDIT_EVENT_LOGIN,
-            outcome=AUDIT_OUTCOME_FAILURE,
-            actor_type=AUDIT_ACTOR_TYPE_PATIENT,
-            client_reference_hash=hash_sensitive_reference(
-                runtime.audit_hash_secret,
-                "portal_client",
-                get_request_client_reference(request, settings),
-            ),
-            reason="authentication_failed",
+    portal_failure_budget = AuditFailureBudget()
+    fhir_failure_budget = AuditFailureBudget()
+    missing_header_log_budget = AuditFailureBudget(free_rows_per_client=1)
+
+    def note_request_without_authorization(request: Request) -> None:
+        """Count a request that carries no Authorization header; it writes no audit row (#209).
+
+        Such a request proves nothing about who sent it and costs nothing to repeat, so a row per
+        request let any client fill a 25-year table at the request limiter's rate. It is counted
+        in the operational metrics, and logged once per client per window.
+        """
+        runtime.operational_metrics.record_failure("authorization_header_missing")
+        client_hash = hash_sensitive_reference(
+            runtime.audit_hash_secret,
+            "portal_client",
+            get_request_client_reference(request, settings),
         )
+        decision = missing_header_log_budget.admit(client_hash)
+        for summary in decision.summaries:
+            logger.warning(
+                "Requests without an Authorization header: client=%s count=%d (window ended)",
+                summary.client[:12],
+                summary.count + 1,
+            )
+        if decision.write_row:
+            logger.warning(
+                "Request without an Authorization header refused: client=%s", client_hash[:12]
+            )
+
+    def record_refused_bearer(
+        session: Session,
+        *,
+        budget: AuditFailureBudget,
+        event_type: str,
+        client_domain: str,
+        request: Request,
+        resource_type: str | None,
+    ) -> None:
+        """Audit a refused bearer token within the client's budget (#209).
+
+        The first few refusals of a client in each window are ordinary rows. The rest are folded:
+        each ended window of a client gets one ``authentication_failed_suppressed`` row whose
+        ``resource_id`` carries the count (no schema change), written by the next refusal to
+        reach this process. The first suppression of a window is also logged, so a count held in
+        memory at a restart is not the only trace of it.
+        """
+        client_hash = hash_sensitive_reference(
+            runtime.audit_hash_secret,
+            client_domain,
+            get_request_client_reference(request, settings),
+        )
+        decision = budget.admit(client_hash)
+        for summary in decision.summaries:
+            record_audit_event(
+                session,
+                event_type=event_type,
+                outcome=AUDIT_OUTCOME_FAILURE,
+                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
+                client_reference_hash=summary.client,
+                resource_type=resource_type,
+                resource_id=f"suppressed={summary.count}",
+                reason=AUDIT_REASON_AUTHENTICATION_FAILED_SUPPRESSED,
+            )
+        if decision.write_row:
+            record_audit_event(
+                session,
+                event_type=event_type,
+                outcome=AUDIT_OUTCOME_FAILURE,
+                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
+                client_reference_hash=client_hash,
+                resource_type=resource_type,
+                reason="authentication_failed",
+            )
+        else:
+            runtime.operational_metrics.record_failure("audit_failure_suppressed")
+            if decision.first_suppressed:
+                logger.warning(
+                    "Refused bearer tokens past the audit budget: client=%s event=%s",
+                    client_hash[:12],
+                    event_type,
+                )
         session.commit()
+
+    def record_refused_fhir_bearer(request: Request, session: Session) -> None:
+        record_refused_bearer(
+            session,
+            budget=fhir_failure_budget,
+            event_type=AUDIT_EVENT_FHIR_SEARCH,
+            client_domain="fhir_client",
+            request=request,
+            resource_type=_request_application_path(request).split("/")[2][:64],
+        )
+
+    def reject_portal_authentication(request: Request, session: Session) -> None:
+        record_refused_bearer(
+            session,
+            budget=portal_failure_budget,
+            event_type=AUDIT_EVENT_LOGIN,
+            client_domain="portal_client",
+            request=request,
+            resource_type=None,
+        )
 
     def get_authenticated_portal_session(
         request: Request,
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         authorization: Annotated[str | None, Header()] = None,
     ) -> AuthenticatedPortalSession:
+        if not (authorization or "").strip():
+            note_request_without_authorization(request)
+            raise HTTPException(status_code=401, detail=AUTHENTICATION_REQUIRED_DETAIL)
         scheme, _, supplied_token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not supplied_token.strip():
             reject_portal_authentication(request, session)
@@ -934,22 +1029,16 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         authorization: Annotated[str | None, Header()] = None,
     ) -> AuthenticatedPortalSession:
+        if not (authorization or "").strip():
+            note_request_without_authorization(request)
+            raise FhirApiError(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                code="login",
+                diagnostics=AUTHENTICATION_REQUIRED_DETAIL,
+            )
         scheme, _, supplied_token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not supplied_token.strip():
-            record_audit_event(
-                session,
-                event_type=AUDIT_EVENT_FHIR_SEARCH,
-                outcome=AUDIT_OUTCOME_FAILURE,
-                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
-                client_reference_hash=hash_sensitive_reference(
-                    runtime.audit_hash_secret,
-                    "fhir_client",
-                    get_request_client_reference(request, settings),
-                ),
-                resource_type=_request_application_path(request).split("/")[2][:64],
-                reason="authentication_failed",
-            )
-            session.commit()
+            record_refused_fhir_bearer(request, session)
             raise FhirApiError(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 code="login",
@@ -964,20 +1053,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
             )
         except (PortalSessionInvalidError, ValueError) as exc:
-            record_audit_event(
-                session,
-                event_type=AUDIT_EVENT_FHIR_SEARCH,
-                outcome=AUDIT_OUTCOME_FAILURE,
-                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
-                client_reference_hash=hash_sensitive_reference(
-                    runtime.audit_hash_secret,
-                    "fhir_client",
-                    get_request_client_reference(request, settings),
-                ),
-                resource_type=_request_application_path(request).split("/")[2][:64],
-                reason="authentication_failed",
-            )
-            session.commit()
+            record_refused_fhir_bearer(request, session)
             raise FhirApiError(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 code="login",

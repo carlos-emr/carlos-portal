@@ -638,3 +638,35 @@ def test_reference_proxy_terminates_tls_and_bounds_request_resources() -> None:
     zone_line = "limit_conn_zone $binary_remote_addr zone=portal_conn:10m;"
     assert zone_line in configuration
     assert configuration.index(zone_line) < configuration.index("server {")
+
+
+def test_reference_proxy_rate_limits_the_bearer_token_routes() -> None:
+    """The session check, the patient JSON API and FHIR had no edge brake at all (#209)."""
+    configuration = (PACKAGE_ROOT / "deploy" / "nginx.conf").read_text()
+
+    zone = "limit_req_zone $binary_remote_addr zone=portal_bearer_api:10m rate=120r/m;"
+    assert configuration.count(zone) == 1
+    # http-context, so before the server block.
+    assert configuration.index(zone) < configuration.index("server {")
+    for header, proxy in (
+        ("location = /auth/session {", "proxy_pass http://carlos_patient_portal;"),
+        ("location ^~ /api/patient/ {", "proxy_pass http://carlos_patient_portal;"),
+        ("location ^~ /fhir/ {", "proxy_pass http://carlos_patient_portal;"),
+        (
+            "location = /patient/auth/session {",
+            "proxy_pass http://carlos_patient_portal/auth/session;",
+        ),
+        (
+            "location ^~ /patient/api/patient/ {",
+            "proxy_pass http://carlos_patient_portal/api/patient/;",
+        ),
+        (
+            "location ^~ /patient/fhir/ {",
+            "proxy_pass http://carlos_patient_portal/fhir/;",
+        ),
+    ):
+        block = configuration.split(header, 1)[1].split("\n  }", 1)[0]
+        assert "limit_req zone=portal_bearer_api burst=60 nodelay;" in block, header
+        assert proxy in block, header
+    # A refused request stays a 429 for every client; the server-level status reaches these too.
+    assert "limit_req_status 503" not in configuration
