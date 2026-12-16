@@ -567,7 +567,10 @@ def test_the_device_routes_refuse_a_removed_device_another_recipient_and_a_disab
         account = session.scalars(
             select(PatientPortalAccount).where(PatientPortalAccount.demographic_no == 7001)
         ).one()
+        # The disable CHECK needs all three together.
         account.status = "disabled"
+        account.disabled_at = datetime.now(UTC)
+        account.disabled_by = "FAKE staff"
     disabled = client.get(path, headers=device_headers(A, path))
     assert (disabled.status_code, disabled.json()) == (404, {"detail": "not found"})
 
