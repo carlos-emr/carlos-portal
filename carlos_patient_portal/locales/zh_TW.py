@@ -194,6 +194,7 @@ TEXT: dict[str, str] = {
     "dashboard_greeting": "病患入口網站",
     "dashboard_help_description": "查詢診所和帳戶支援資訊。",
     "dashboard_messages_description": "來自診所的請求，例如提醒您預約門診。",
+    "dashboard_preferences_description": "選擇入口網站的外觀和語言。",
     "date_from": "起始日期",
     "date_format_error": "請輸入有效的起始和結束日期。",
     "filter_error": "請輸入有效的篩選條件。",

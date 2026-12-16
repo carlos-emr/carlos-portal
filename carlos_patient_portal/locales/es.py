@@ -244,6 +244,7 @@ TEXT: dict[str, str] = {
     "dashboard_messages_description": (
         "Solicitudes de su clínica, como un recordatorio para reservar una cita."
     ),
+    "dashboard_preferences_description": "Elija la apariencia y el idioma del portal.",
     "date_from": "Fecha desde",
     "date_format_error": "Introduzca fechas válidas en «desde» y «hasta».",
     "filter_error": "Introduzca filtros válidos.",

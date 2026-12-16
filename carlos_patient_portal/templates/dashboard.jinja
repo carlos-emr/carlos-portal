@@ -68,6 +68,12 @@
         </nav>
 
         <section class="module-workspace" id="module-content" tabindex="-1">
+          {# On a phone the module tabs are hidden (styles.css): they need more width than a phone
+             has in most languages. The dashboard's cards lead into each section, and this link,
+             first in every section, leads back. Hidden on wider screens, where the tabs show. #}
+          {% if active_module != "dashboard" %}
+            <a class="dashboard-return" href="{{ url_for('portal_dashboard') }}"><span aria-hidden="true">←</span> {{ text.dashboard }}</a>
+          {% endif %}
           {% if active_module == "dashboard" %}
             <header class="module-header dashboard-heading">
               <div>
@@ -127,6 +133,15 @@
                 <span aria-hidden="true">{{ text.view_module }}</span>
               </a>
               {% endif %}
+              {# Phones only: there the cards are the way into every section, and Preferences has
+                 no other. Wider screens keep their sidebar tab and the grid they had. Unlike the
+                 cards above it has no module switch, because Preferences has none; if it ever gets
+                 one, put this card under the same condition as its tab. #}
+              <a class="module-tile module-tile-phone-only" href="{{ url_for('portal_preferences') }}" aria-labelledby="tile-preferences-title" aria-describedby="tile-preferences-description">
+                <h2 id="tile-preferences-title">{{ text.preferences }}</h2>
+                <p id="tile-preferences-description">{{ text.dashboard_preferences_description }}</p>
+                <span aria-hidden="true">{{ text.view_module }}</span>
+              </a>
             </div>
           {% elif active_module == "mycarlos" %}
             {% include "_mycarlos_link.jinja" %}

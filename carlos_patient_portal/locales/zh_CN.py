@@ -191,6 +191,7 @@ TEXT: dict[str, str] = {
     "dashboard_greeting": "患者门户网站",
     "dashboard_help_description": "查找诊所和账户支持信息。",
     "dashboard_messages_description": "来自诊所的请求，例如预约提醒。",
+    "dashboard_preferences_description": "选择门户网站的外观和语言。",
     "date_from": "开始日期",
     "date_format_error": "请输入有效的开始日期和结束日期。",
     "filter_error": "请输入有效的筛选条件。",
