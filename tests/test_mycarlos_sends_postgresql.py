@@ -5,9 +5,10 @@
 send's row lock, so the one that waited sees the other's result, and two claims lease different
 sends without waiting on each other (FOR UPDATE SKIP LOCKED). FAKE data, owned schema.
 
-Slice 2: a complete and a staff withdrawal are ordered by the request's row lock, in both orders;
-two reads of the closed requests are one at a time and never number a request twice; and a
-decline still in flight is skipped by the read, not waited for, and numbered by the next one.
+Slice 2: a complete and a staff withdrawal, and a complete and the patient's decline, are ordered
+by the request's row lock, in both orders; two reads of the closed requests are one at a time
+and never number a request twice; and a request whose row another transaction holds is skipped
+by the read, not waited for, and numbered by the next one.
 """
 
 import itertools
@@ -316,6 +317,53 @@ def test_a_complete_waits_for_a_withdrawal_and_loses_the_window(pg) -> None:  # 
     assert (completed.status, completed.body) == (404, {"code": "not_found"})
     # The one closed-window answer: the send is cancelled and never a second completed send.
     assert stored(factory, message) == ("cancelled", "withdrawn")
+
+
+def declining(sender: Sender, request_ref: str) -> Callable[[Session], SendAnswer]:
+    """The patient's decline of a request, as the route answers it."""
+    return lambda session: decline_upload_request(
+        session,
+        account_id=sender.account_id,
+        recipient_id=sender.recipient_id,
+        request_ref=request_ref,
+        requested=True,
+        now=int(wall_time()),
+    )
+
+
+def test_a_decline_waits_for_a_complete_and_finds_the_window_used(pg) -> None:  # noqa: F811
+    engine, factory = pg
+    sender, [message] = uploaded(factory, "complete-then-decline")
+    now = int(wall_time())
+    completed, declined = waits_then(
+        engine,
+        factory,
+        lambda holder: complete_send(holder, sender=sender, message_id=message.message_id, now=now),
+        declining(sender, message.outer["request_ref"]),
+    )
+    assert (completed.status, completed.body["state"]) == (200, "received")
+    # A used window is the one closed-window 404 to a decline, and nothing about it changes.
+    assert (declined.status, declined.body) == (404, {"code": "not_found"})
+    assert stored(factory, message) == ("received", "submitted")
+
+
+def test_a_complete_waits_for_a_refused_decline_and_still_completes(pg) -> None:  # noqa: F811
+    engine, factory = pg
+    sender, [message] = uploaded(factory, "decline-then-complete")
+    now = int(wall_time())
+    declined, completed = waits_then(
+        engine,
+        factory,
+        declining(sender, message.outer["request_ref"]),
+        lambda session: complete_send(
+            session, sender=sender, message_id=message.message_id, now=now
+        ),
+    )
+    # The send holds the window, so the decline is refused and writes nothing; the complete that
+    # waited for its lock then completes as if it had not been there.
+    assert (declined.status, declined.body) == (409, {"code": "send_in_progress"})
+    assert (completed.status, completed.body["state"]) == (200, "received")
+    assert stored(factory, message) == ("received", "submitted")
 
 
 def open_request(factory, sender: Sender, *, expires_at: int | None = None) -> str:  # noqa: ANN001
