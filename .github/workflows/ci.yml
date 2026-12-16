@@ -234,6 +234,7 @@ jobs:
             sleep 1
           done
           npm run test:patient-portal-playwright
+          npm run test:patient-portal-reveal-race-playwright
 
       - name: Upload Playwright diagnostics
         if: failure()
