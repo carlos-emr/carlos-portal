@@ -6,9 +6,9 @@ Each such route gets the auth limiter (10 a minute by default, 2 here) in its ow
 client, as the recovery and MFA routes do, instead of the general budget (300 a minute): the
 contact change and its phone code (#194), and the password, MFA-method, myCarlos MFA and
 email-password reveal checks, each of which holds an Argon2id slot (#216). The budget is spent
-before the route runs, so no
-session is needed to see it. The control is an unlisted signed-in POST, which keeps the general
-budget. In-memory database; no patient.
+before the route runs, so no session is needed to see it. The controls are an unlisted signed-in
+POST, which keeps the general budget, and paths that are not one reveal. In-memory database; no
+patient.
 """
 
 import pytest
@@ -27,6 +27,8 @@ STRICT_PATHS = (
     "/portal/email-passwords/7/reveal",
     "/api/patient/email-passwords/7/reveal",
 )
+# Spellings the reveal routes' int id also takes as 7, so each reaches the password check.
+LAX_ID_SPELLINGS = ("+7", "07", "7.0", "1_0", "%207")
 
 
 def test_both_reveal_routes_and_every_record_share_one_reveal_bucket() -> None:
@@ -40,16 +42,31 @@ def test_both_reveal_routes_and_every_record_share_one_reveal_bucket() -> None:
     assert third.status_code == 429
 
 
-def test_a_reveal_path_without_a_record_number_is_not_matched() -> None:
-    # Control for the pattern: it matches whole paths with a numeric id, nothing looser.
+@pytest.mark.parametrize("spelling", LAX_ID_SPELLINGS)
+@pytest.mark.parametrize("prefix", ["/portal", "/api/patient"])
+def test_every_id_spelling_the_route_takes_spends_the_reveal_budget(
+    prefix: str, spelling: str
+) -> None:
+    # Not only ASCII digits: the routes' int id takes these too, so the pattern must match them.
+    app = rate_limited_app(auth_rate_limit_max_requests=2, global_rate_limit_max_requests=100)
+    path = f"{prefix}/email-passwords/{spelling}/reveal"
+    with TestClient(app) as client:
+        statuses = [client.post(path, data={}).status_code for _ in range(3)]
+
+    assert statuses[2] == 429 and 429 not in statuses[:2], statuses
+
+
+def test_a_path_that_is_not_one_reveal_is_not_matched() -> None:
+    # Control for the pattern: one id segment, then /reveal, and nothing after it.
     app = rate_limited_app(auth_rate_limit_max_requests=2, global_rate_limit_max_requests=100)
     with TestClient(app) as client:
         statuses = [
             client.post(path, data={}).status_code
             for path in (
-                "/portal/email-passwords/FAKE/reveal",
                 "/portal/email-passwords/1/reveal/FAKE",
-                "/portal/email-passwords/FAKE/reveal",
+                "/portal/email-passwords/1/2/reveal",
+                "/portal/email-passwords/reveal",
+                "/portal/email-passwords/1/reveal/FAKE",
             )
         ]
 

@@ -197,8 +197,10 @@ _AUTH_POST_RATE_LIMIT_FLOWS = {
 }
 # Revealing an email password checks the current password too; the record id is part of the path,
 # so these are matched by pattern. The page and the API share one bucket: one password check each.
+# The id is any one segment, not only digits: the route's int parameter also takes "+7", "7.0",
+# "1_0" and padded spellings, and a spelling it refuses costs one request of this budget, no more.
 _AUTH_POST_RATE_LIMIT_PATTERNS = (
-    (re.compile(r"/(?:api/patient|portal)/email-passwords/[0-9]+/reveal"), "email-password-reveal"),
+    (re.compile(r"/(?:api/patient|portal)/email-passwords/[^/]+/reveal"), "email-password-reveal"),
 )
 
 
