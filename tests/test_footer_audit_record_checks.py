@@ -148,7 +148,7 @@ def test_a_record_that_is_not_json_is_refused(store, tmp_path):
         lambda v: v.update(attempt_id="0" * 20 + "-" + "0" * 32),  # another attempt's id
         lambda v: v.update(kind=7),
         lambda v: v.update(kind="newsletter"),
-        lambda v: v.update(prepared_at="2026-10-28T09:05:00.000000Z"),  # not its id's instant
+        lambda v: v.update(prepared_at=7),
         lambda v: v.update(footer_skipped="signature"),  # skipped yet names a footer
         lambda v: v.update(footer_revision=None, footer_skipped=7),
         lambda v: v.update(footer_revision=None, footer_skipped="not-a-reason"),
@@ -160,6 +160,15 @@ def test_a_prepared_record_changed_in_any_field_is_refused(store, tmp_path, chan
     attempt = store.prepare(fake_footer(), "contact_change")
     assert len(store.list_attempts(day=attempt.date)["attempts"]) == 1
     rewrite(record(tmp_path, attempt), change)
+    unavailable(store, attempt.date)
+
+
+def test_a_prepared_time_must_be_its_ids_own_instant_not_just_its_day(store, tmp_path, monkeypatch):
+    at(monkeypatch, (9, 5))
+    attempt = store.prepare(fake_footer(), "mfa")
+    path = record(tmp_path, attempt)
+    assert json.loads(path.read_text())["prepared_at"] == "2026-10-28T09:05:00.000000Z"
+    rewrite(path, lambda v: v.update(prepared_at="2026-10-28T09:06:00.000000Z"))
     unavailable(store, attempt.date)
 
 
