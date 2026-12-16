@@ -23,8 +23,10 @@ import base64
 import hashlib
 import itertools
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from time import time as wall_time
 from uuid import uuid4
 
@@ -58,9 +60,12 @@ from carlos_patient_portal.system_jobs import JOB_UPLOAD_SYNC, PERMISSION_UPLOAD
 from tests import delivery_contract_reference as ref
 from tests import send_contract_reference as send_ref
 from tests.support import (
+    INTERNAL_API_TOKEN,
     TEST_JOB_ASSERTION_KEY_IDS,
     TEST_JOB_ASSERTION_PUBLIC_KEYS,
     carlos_job_headers,
+    carlos_staff_headers,
+    job_request_hash,
 )
 from tests.test_internal_api import internal_app
 
@@ -1086,3 +1091,142 @@ def test_the_claim_store_function_answers_nothing_for_another_clinic(store_app) 
             now=int(wall_time()),
         )
     assert answer.status == 404
+
+
+# --- the pinned job route fixture: CARLOS's client is written against these bytes -----------------
+
+JOB_ROUTES_PATH = Path(__file__).parent / "fixtures/send-job-routes-v1.json"
+# The value CARLOS pins for its copy. A change here is a contract change: copy the file to CARLOS
+# and move both pins together.
+JOB_ROUTES_SHA256 = "2cda3b4a8384aa3c71383f4d767fa2ee321f115b90c57cf8f88ecfb6aade65c7"
+JOB_ROUTES = json.loads(JOB_ROUTES_PATH.read_bytes())
+
+
+def test_the_job_route_fixture_is_the_pinned_one() -> None:
+    assert hashlib.sha256(JOB_ROUTES_PATH.read_bytes()).hexdigest() == JOB_ROUTES_SHA256
+
+
+def test_every_pinned_job_route_answer_is_what_the_live_routes_answer(portal) -> None:  # noqa: ANN001
+    """Walks each answer the fixture pins through the real routes, so the bytes CARLOS codes
+    against cannot drift from what the portal does."""
+    app, client, account = portal
+    routes = {route["name"]: route for route in JOB_ROUTES["routes"]}
+    answers = {
+        name: {answer["case"]: answer for answer in route["answers"]}
+        for name, route in routes.items()
+    }
+    checked: set[tuple[str, str]] = set()
+
+    def answers_as(response, route: str, case: str) -> None:  # noqa: ANN001
+        pinned = answers[route][case]
+        assert response.status_code == pinned["status"], (route, case, response.text)
+        if "body" in pinned and isinstance(pinned["body"], dict):
+            assert response.json() == pinned["body"], (route, case)
+        if "content_type" in pinned:
+            assert response.headers["content-type"] == pinned["content_type"], (route, case)
+            assert response.headers["cache-control"] == pinned["cache_control"], (route, case)
+        checked.add((route, case))
+
+    # The caller: a staff assertion, and another job.
+    body = json.dumps({"limit": 1}).encode()
+    staff_headers = carlos_staff_headers(
+        "portal.upload_request.manage",
+        clinic_id=CLINIC,
+        token=INTERNAL_API_TOKEN,
+        request_hash=job_request_hash("POST", CLAIM_PATH, body=body),
+    )
+    by_staff = client.post(
+        CLAIM_PATH, content=body, headers={**staff_headers, "Content-Type": "application/json"}
+    )
+    other_job = client.post(
+        CLAIM_PATH,
+        content=body,
+        headers={
+            **carlos_job_headers(method="POST", path=CLAIM_PATH, body=body, clinic_id=CLINIC),
+            "Content-Type": "application/json",
+        },
+    )
+    caller = {refusal["status"]: refusal["body"] for refusal in JOB_ROUTES["caller"]["refusals"]}
+    assert (by_staff.status_code, by_staff.json()) == (403, caller[403])
+    assert (other_job.status_code, other_job.json()) == (404, caller[404])
+
+    # claim
+    answers_as(claim(client), "claim", "nothing to claim")
+    add_request(app, account)
+    message = completed_send(client)
+    first = claim(client)
+    answers_as(first, "claim", "sends claimed")
+    (item,) = first.json()["sends"]
+    assert set(item) == set(routes["claim"]["claimed_send"])
+    assert set(item) == set(answers["claim"]["sends claimed"]["body_fields"]["sends"])
+    assert re.fullmatch(JOB_ROUTES["lease_token"]["pattern"], item["lease_token"])
+    send_id, token = item["id"], item["lease_token"]
+
+    # envelope and chunk
+    not_held = (
+        "an unknown id, another clinic's send, a wrong or missing token, a lapsed lease, or a part "
+        "not held (one answer for all)"
+    )
+    envelope = read_part(client, send_id, token, "envelope")
+    answers_as(envelope, "envelope", "under a live lease")
+    assert envelope.content == message.envelope
+    chunk = read_part(client, send_id, token, "attachments/0/chunks/0")
+    answers_as(chunk, "chunk", "under a live lease")
+    assert chunk.content == message.chunks[0]
+    for refused in (
+        read_part(client, send_id, "A" * 43, "envelope"),
+        read_part(client, send_id + 999, token, "envelope"),
+        client.get(
+            f"/internal/carlos/mycarlos/sends/{send_id}/envelope",
+            headers=job("GET", f"/internal/carlos/mycarlos/sends/{send_id}/envelope"),
+        ),
+    ):
+        answers_as(refused, "envelope", not_held)
+    answers_as(read_part(client, send_id, token, "attachments/0/chunks/5"), "chunk", not_held)
+
+    # result
+    filed = ack_for(message, A, "filed")
+    answers_as(
+        result(client, send_id + 999, token, "filed", filed),
+        "result",
+        "an unknown id, another clinic's send, or a wrong token",
+    )
+    answers_as(
+        result(client, send_id, token, "filed", ack_for(message, A, "collected")),
+        "result",
+        "an ack the portal cannot match to this send and outcome",
+    )
+    answers_as(result(client, send_id, token, "filed", filed), "result", "a result recorded")
+    answers_as(
+        result(client, send_id, token, "filed", filed),
+        "result",
+        "the same outcome and the same ack bytes again (a repeat after a lost answer)",
+    )
+    answers_as(
+        result(client, send_id, token, "refused", ack_for(message, A, "refused")),
+        "result",
+        "an outcome the send's state does not allow, or any other result after filed or refused",
+    )
+
+    # A second send, whose lease runs out before its result.
+    second_ref = "Rq9876543210ZyXwVuTsRq"
+    add_request(app, account, request_ref=second_ref)
+    late_message = Message(A, request_ref=second_ref, seed_byte=0xC0)
+    assert create(client, A, late_message).status_code == 201
+    upload_all(client, A, late_message)
+    assert complete(client, A, late_message).status_code == 200
+    (late,) = claim(client, lease_seconds=30).json()["sends"]
+    with app.state.session_factory() as session, session.begin():
+        stored = session.get(PatientPortalMyCarlosSend, late["id"])
+        assert stored is not None
+        stored.lease_expires_at = int(wall_time()) - 1
+    answers_as(
+        result(client, late["id"], late["lease_token"], "filed", ack_for(late_message, A, "filed")),
+        "result",
+        "the lease ran out first (the lease is freed, so the send can be claimed again)",
+    )
+    (again,) = claim(client).json()["sends"]
+    assert again["id"] == late["id"]
+
+    # Every answer the fixture pins was driven.
+    assert checked == {(name, case) for name, cases in answers.items() for case in cases}

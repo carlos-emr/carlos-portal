@@ -689,12 +689,15 @@ def record_result(
         return NOT_FOUND
     if send.state == outcome and send.ack is not None and hmac.compare_digest(send.ack, ack):
         return SendAnswer(200, {"state": send.state, "recorded": False})
+    if send.state not in _RESULT_FROM:
+        # Filed or refused: over for good, whatever the lease says (it ended with that result).
+        return _refusal(409, "conflict")
     if send.lease_expires_at is None or send.lease_expires_at <= now:
         # The lease ran out before the answer: free it, so the send can be claimed again.
         send.lease_token_sha256 = None
         send.lease_expires_at = None
         return _refusal(409, "lease_expired")
-    if outcome not in _RESULT_FROM.get(send.state, frozenset()):
+    if outcome not in _RESULT_FROM[send.state]:
         return _refusal(409, "conflict")
     if not _ack_matches(ack, send, outcome):
         return _refusal(422, "bad_ack")
@@ -702,8 +705,9 @@ def record_result(
     send.ack = ack
     send.state_changed_at = utc_now()
     if outcome in _PARTS_DELETED_ON:
-        send.lease_token_sha256 = None
-        send.lease_expires_at = None
+        # The lease is left as it is: CARLOS re-sends the exact same result on a repeat (a lost
+        # answer) and must get `recorded: false`, not the 404 of an unknown lease. It leases
+        # nothing more: a filed or refused send is never claimed again, and its parts go here.
         session.execute(
             delete(PatientPortalMyCarlosSendPart).where(
                 PatientPortalMyCarlosSendPart.send_id == send.id
