@@ -212,6 +212,7 @@ async function openPortal(browser, size, origin, fixture, { mutation = '' } = {}
       const source = await response.text();
       const mutated = source.replace(from, to);
       assert(mutated !== source, `the ${mutation} control could not find its line in ${file}`);
+      step(`the ${mutation} control served ${file} with its line taken out`);
       await route.fulfill({ response, body: mutated });
     });
   }
@@ -452,7 +453,7 @@ const scenarios = {
           leaveHeld.resolve();
           await leaveGate.promise;
         }
-        await route.continue();
+        await route.fallback();
       });
       await openDashboard(page, origin);
       const held = await reveal(page, { hold: true });
@@ -614,7 +615,9 @@ const scenarios = {
           navigationHeld.resolve();
           await navigationGate.promise;
         }
-        await route.continue();
+        // Not continue(): a page's route would otherwise keep the context's route (a control's
+        // altered script) from ever seeing the request.
+        await route.fallback();
       });
       await openDashboard(page, origin);
       const held = await reveal(page, { hold: true });
