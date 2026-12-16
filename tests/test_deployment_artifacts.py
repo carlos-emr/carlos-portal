@@ -423,8 +423,10 @@ def test_reference_proxy_omits_raw_request_target_and_limits_expensive_routes() 
     ):
         assert route in configuration
     # 12 for the sign-in, reset, activation, MFA, sign-up and link routes (each also under
-    # /patient/), plus the two device-mailbox locations (/api/mycarlos/ and /patient/api/mycarlos/).
-    assert configuration.count("limit_req zone=") == 14
+    # /patient/), plus the two device-mailbox locations (/api/mycarlos/ and /patient/api/mycarlos/),
+    # plus the six bearer-token locations (/auth/session, /api/patient/ and /fhir/, each also
+    # under /patient/).
+    assert configuration.count("limit_req zone=") == 20
     # The sign-up page is limited on submission only, so reloading the form costs nothing.
     signup_key_map = configuration.split("map $request_method $portal_signup_limit_key {", 1)[1]
     signup_key_map = signup_key_map.split("}", 1)[0]
@@ -638,3 +640,35 @@ def test_reference_proxy_terminates_tls_and_bounds_request_resources() -> None:
     zone_line = "limit_conn_zone $binary_remote_addr zone=portal_conn:10m;"
     assert zone_line in configuration
     assert configuration.index(zone_line) < configuration.index("server {")
+
+
+def test_reference_proxy_rate_limits_the_bearer_token_routes() -> None:
+    """The session check, the patient JSON API and FHIR had no edge brake at all (#209)."""
+    configuration = (PACKAGE_ROOT / "deploy" / "nginx.conf").read_text()
+
+    zone = "limit_req_zone $binary_remote_addr zone=portal_bearer_api:10m rate=120r/m;"
+    assert configuration.count(zone) == 1
+    # http-context, so before the server block.
+    assert configuration.index(zone) < configuration.index("server {")
+    for header, proxy in (
+        ("location = /auth/session {", "proxy_pass http://carlos_patient_portal;"),
+        ("location ^~ /api/patient/ {", "proxy_pass http://carlos_patient_portal;"),
+        ("location ^~ /fhir/ {", "proxy_pass http://carlos_patient_portal;"),
+        (
+            "location = /patient/auth/session {",
+            "proxy_pass http://carlos_patient_portal/auth/session;",
+        ),
+        (
+            "location ^~ /patient/api/patient/ {",
+            "proxy_pass http://carlos_patient_portal/api/patient/;",
+        ),
+        (
+            "location ^~ /patient/fhir/ {",
+            "proxy_pass http://carlos_patient_portal/fhir/;",
+        ),
+    ):
+        block = configuration.split(header, 1)[1].split("\n  }", 1)[0]
+        assert "limit_req zone=portal_bearer_api burst=60 nodelay;" in block, header
+        assert proxy in block, header
+    # A refused request stays a 429 for every client; the server-level status reaches these too.
+    assert "limit_req_status 503" not in configuration
