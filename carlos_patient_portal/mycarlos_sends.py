@@ -32,6 +32,11 @@ write: a create retried after its window was lost, a part stored after it, and a
 without the window all cancel the send (a tombstone for good) and answer the one closed-window
 404. The route commits whatever the answer is.
 
+Slice 2b adds the budgets (per-minute caps per device, `charge_rate`, and waiting quotas at
+create; both 429 `quota_exceeded` with Retry-After) and the maintenance cleanup of sends whose own
+time passed (`expire_uncollected_sends`), which takes the send and then its request, like the
+device routes after their account row.
+
 Nothing here logs or returns anything personal: the portal holds sizes, hashes and random ids.
 """
 

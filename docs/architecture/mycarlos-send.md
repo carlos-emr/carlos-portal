@@ -894,9 +894,23 @@ Hard ceilings the parser enforces whatever a deployment enables: 10 attachments,
 outer record, a 4 KiB acknowledgement, a 1 KiB recall, a 2 KiB inbox key statement and a 2 KiB upload
 request. **Each object ceiling counts the object's canonical payload bytes** and is checked right after the
 field set, before the field rules (`object_too_large`): the field limits alone do not bound the whole. Quota defaults the
-portal should enforce (proposed): waiting bytes per device 2 GiB, per account 4 GiB, per clinic 50 GiB;
+portal enforces (proposed defaults, constants in `mycarlos_sends.py`): waiting bytes per device 2 GiB, per account 4 GiB, per clinic 50 GiB;
 waiting messages per device 20, per account 50, per clinic 5,000; upload 64 chunks a minute per device;
-breaching one is 429 `quota_exceeded` with `Retry-After`. **Phase 2 is not available on database blobs**
+breaching one is 429 `quota_exceeded` with `Retry-After`. How the portal counts them:
+
+- **Waiting** means queued, received or collected with the send's own `expires_at` not yet passed. A send
+  counts in full (its outer record's `total_size`) from its `create`, so a quota is checked once, at
+  `create`, and is never found full halfway through an upload. A closed window is still the one 404
+  first, and a `create` retried for a send already stored is never refused (it is already counted).
+  `Retry-After` is 900 seconds: room comes back as the clinic collects and files, or as sends run out.
+- **Per-minute caps** are per device, in fixed UTC minutes: 64 envelope and chunk uploads, and 60 calls
+  to every other device route of this contract (create, status, `complete`, `cancel`, decline, the
+  capabilities and the request listing). `Retry-After` is the seconds left in the minute. A refused
+  use is not counted.
+- Creates of one account take turns on its row lock, so the device and account counts are exact; two
+  accounts creating at the same moment can each pass the clinic's count by one send.
+
+**Phase 2 is not available on database blobs**
 (Q6): the capabilities stay `phase1` until an object store is configured.
 
 Types are checked **by content** (magic bytes) on the sending side and again on the CARLOS side, which is
@@ -998,7 +1012,12 @@ refuses PDFs with launch or script actions or sanitizes them by policy (`active_
 ## Retention, deletion, revocation
 
 - **Portal:** ciphertext for at most 7 days; deleted on `filed`, `refused`, `expired`, `cancelled` and
-  after a recall; tombstones (no content) are kept **as long as the portal keeps its audit rows**
+  after a recall. The scheduled `cleanup-transient-auth` ends what nobody touches again once the send's
+  own `expires_at` passes: a queued send runs out (its parts deleted, `expired`, a request it held open
+  again), a received send the clinic never collected goes to `expired` with its parts deleted, and a
+  collected send keeps its state (only the clinic's signed answer ends it) but loses its parts, which no
+  claim can read once its time passed. A send under a live lease is left to its job. A `create`
+  retried for an expired send is `410 gone`, as for a cancelled one. Tombstones (no content) are kept **as long as the portal keeps its audit rows**
   (`audit_retention_days`, 9,150 days by default, decision 12). An upload request's row (opaque fields
   and state, no words) is kept until 7 days after it closes or expires, then replaced with a tombstone
   of its `request_ref` subject to the same retention setting. A removed device stops all uploads at once
