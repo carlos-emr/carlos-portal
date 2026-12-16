@@ -466,3 +466,96 @@ def test_deploy_script_rejects_unexpected_arguments_before_running_docker(
 
     assert result.returncode == 2
     assert not Path(environment["FAKE_DOCKER_LOG"]).exists()
+
+
+def run_rollback_with_lock(
+    tmp_path: Path, lock_file: Path
+) -> tuple[subprocess.CompletedProcess, Path]:
+    fake_docker = install_fake_docker(tmp_path, fail_preflight=False)
+    environment = rollback_environment(tmp_path, fake_docker)
+    environment["PORTAL_DEPLOY_LOCK_FILE"] = str(lock_file)
+    result = subprocess.run(  # noqa: S603
+        [str(DEPLOY_SCRIPT), "rollback"],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result, Path(environment["FAKE_DOCKER_LOG"])
+
+
+def test_the_default_lock_is_not_in_the_shared_lock_directory() -> None:
+    script = DEPLOY_SCRIPT.read_text()
+
+    assert "/var/lock" not in script
+    assert "/run/carlos-patient-portal/deploy.lock" in script
+
+
+def test_a_lock_in_a_private_directory_is_taken_and_the_deploy_runs(tmp_path: Path) -> None:
+    lock_directory = tmp_path / "locks"
+    lock_directory.mkdir(mode=0o700)
+
+    result, docker_log = run_rollback_with_lock(tmp_path, lock_directory / "deploy.lock")
+
+    assert result.returncode == 0, result.stderr
+    assert (lock_directory / "deploy.lock").exists()
+    assert docker_log.exists()
+
+
+@pytest.mark.parametrize("mode", (0o777, 0o1777, 0o770, 0o707, 0o722))
+def test_a_lock_in_a_directory_others_can_write_is_refused_before_any_work(
+    tmp_path: Path, mode: int
+) -> None:
+    lock_directory = tmp_path / "locks"
+    lock_directory.mkdir()
+    lock_directory.chmod(mode)
+
+    result, docker_log = run_rollback_with_lock(tmp_path, lock_directory / "deploy.lock")
+
+    assert result.returncode == 1
+    assert "writable by other accounts" in result.stderr
+    assert not (lock_directory / "deploy.lock").exists()
+    assert not docker_log.exists()
+
+
+def test_a_lock_that_is_a_link_is_refused_and_its_target_is_left_alone(tmp_path: Path) -> None:
+    lock_directory = tmp_path / "locks"
+    lock_directory.mkdir(mode=0o700)
+    target = tmp_path / "victim"
+    target.write_text("keep\n")
+    (lock_directory / "deploy.lock").symlink_to(target)
+
+    result, docker_log = run_rollback_with_lock(tmp_path, lock_directory / "deploy.lock")
+
+    assert result.returncode == 1
+    assert "it is a link" in result.stderr
+    assert target.read_text() == "keep\n"
+    assert not docker_log.exists()
+
+
+def test_a_lock_directory_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / "locks").symlink_to(real)
+
+    result, docker_log = run_rollback_with_lock(tmp_path, tmp_path / "locks" / "deploy.lock")
+
+    assert result.returncode == 1
+    assert "missing or is a link" in result.stderr
+    assert not docker_log.exists()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another account needs root")
+def test_a_lock_owned_by_another_account_is_refused(tmp_path: Path) -> None:
+    lock_directory = tmp_path / "locks"
+    lock_directory.mkdir(mode=0o700)
+    lock_file = lock_directory / "deploy.lock"
+    lock_file.write_text("")
+    os.chown(lock_file, 12345, 12345)
+
+    result, docker_log = run_rollback_with_lock(tmp_path, lock_file)
+
+    assert result.returncode == 1
+    assert "belongs to another account" in result.stderr
+    assert not docker_log.exists()
