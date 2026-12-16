@@ -27,7 +27,8 @@ route takes the job `upload-sync` claiming `portal.upload_request.collect`, and 
   signed acknowledgement, stored and relayed to the device byte for byte;
 - `POST /internal/carlos/mycarlos/upload-requests/closed` `{"after", "limit"}` (slice 2): the
   requests that closed without a send (declined or expired), in `seq` order after `after`; the
-  call is also the expiry sweep.
+  call is also the expiry sweep. The answer's `after` is the next call's cursor: the last `seq`
+  in the page, or, on an empty page, the request's `after` unchanged (0 when it was left out).
 
 An unknown id, another clinic's send, a wrong token and a lapsed lease on a read are the same 404.
 """

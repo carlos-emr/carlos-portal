@@ -1203,7 +1203,7 @@ def test_the_claim_store_function_answers_nothing_for_another_clinic(store_app) 
 JOB_ROUTES_PATH = Path(__file__).parent / "fixtures/send-job-routes-v2.json"
 # The value CARLOS pins for its copy. A change here is a contract change: copy the file to CARLOS
 # and move both pins together.
-JOB_ROUTES_SHA256 = "a5235e02398b3f0d629d2aebf07b7338a6957cf2158e65db00f5442305443350"
+JOB_ROUTES_SHA256 = "e21720c46ab5dcb22369a4ac578a329fe4cac906e4532342330e750260a5fcc7"
 JOB_ROUTES = json.loads(JOB_ROUTES_PATH.read_bytes())
 
 
@@ -1353,6 +1353,9 @@ def test_every_pinned_job_route_answer_is_what_the_live_routes_answer(portal) ->
         return client.post(closed_path, content=raw, headers=job("POST", closed_path, raw))
 
     answers_as(read_closed({}), "closed", "nothing closed after the cursor")
+    # An empty page hands back the caller's own cursor, never 0 (the pinned rule, `next_after`).
+    beyond = answers["closed"]["nothing closed after a cursor already read"]
+    answers_as(read_closed(beyond["request"]), "closed", beyond["case"])
     now = int(wall_time())
     add_request(
         app,
@@ -1370,6 +1373,8 @@ def test_every_pinned_job_route_answer_is_what_the_live_routes_answer(portal) ->
     )
     assert (entry["state"], entry["closed_at"]) == ("expired", now - 60)
     assert listed.json()["after"] == entry["seq"]
+    # Read again from there: nothing new, and the cursor stays where the caller left it.
+    assert read_closed({"after": entry["seq"]}).json() == {"requests": [], "after": entry["seq"]}
 
     # Every answer the fixture pins was driven.
     assert checked == {(name, case) for name, cases in answers.items() for case in cases}

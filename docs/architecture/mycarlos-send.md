@@ -370,7 +370,9 @@ crashed app cannot hold a window shut.
     account's or already closed gets the one closed-window 404; a reserved one gets `409 send_in_progress`.
     CARLOS learns of declines (and expiries) through the job route
     `POST /internal/carlos/mycarlos/upload-requests/closed`, and shows the requesting provider "declined by
-    the patient" on the request.
+    the patient" on the request. Each answer carries the next call's cursor, `after`: the last `seq` in the
+    page, or, when nothing closed after the cursor, the request's own `after` unchanged (0 when it was left
+    out), so CARLOS can always store it.
 11. **No extensions.** `expires_at`, `max_files` and `max_bytes` are fixed when the request is made: the
     request is signed, and a staff create again with a different body is `409 request_conflict`. More time
     or more files means a new request with a new `request_ref`.
