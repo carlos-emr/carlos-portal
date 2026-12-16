@@ -4,7 +4,9 @@
 
 Each such route gets the auth limiter (10 a minute by default, 2 here) in its own bucket per
 client, as the recovery and MFA routes do, instead of the general budget (300 a minute): the
-contact change and its phone code (#194). The budget is spent before the route runs, so no
+contact change and its phone code (#194), and the password, MFA-method, myCarlos MFA and
+email-password reveal checks, each of which holds an Argon2id slot (#216). The budget is spent
+before the route runs, so no
 session is needed to see it. The control is an unlisted signed-in POST, which keeps the general
 budget. In-memory database; no patient.
 """
@@ -18,7 +20,40 @@ STRICT_PATHS = (
     "/portal/account/contact",
     "/portal/account/contact/confirm-phone",
     "/portal/account/contact/resend-phone",
+    # The password checks that hold an Argon2id slot (#216).
+    "/portal/account/password",
+    "/portal/account/mfa",
+    "/portal/mycarlos/mfa",
+    "/portal/email-passwords/7/reveal",
+    "/api/patient/email-passwords/7/reveal",
 )
+
+
+def test_both_reveal_routes_and_every_record_share_one_reveal_bucket() -> None:
+    app = rate_limited_app(auth_rate_limit_max_requests=2, global_rate_limit_max_requests=100)
+    with TestClient(app) as client:
+        first = client.post("/portal/email-passwords/1/reveal", data={})
+        second = client.post("/api/patient/email-passwords/2/reveal", json={})
+        third = client.post("/portal/email-passwords/3/reveal", data={})
+
+    assert 429 not in (first.status_code, second.status_code)
+    assert third.status_code == 429
+
+
+def test_a_reveal_path_without_a_record_number_is_not_matched() -> None:
+    # Control for the pattern: it matches whole paths with a numeric id, nothing looser.
+    app = rate_limited_app(auth_rate_limit_max_requests=2, global_rate_limit_max_requests=100)
+    with TestClient(app) as client:
+        statuses = [
+            client.post(path, data={}).status_code
+            for path in (
+                "/portal/email-passwords/FAKE/reveal",
+                "/portal/email-passwords/1/reveal/FAKE",
+                "/portal/email-passwords/FAKE/reveal",
+            )
+        ]
+
+    assert 429 not in statuses, statuses
 
 
 @pytest.mark.parametrize("path", STRICT_PATHS)
@@ -35,8 +70,10 @@ def test_the_third_post_in_a_minute_is_refused_before_the_route(path: str) -> No
 
 def test_each_path_has_its_own_bucket() -> None:
     app = rate_limited_app(auth_rate_limit_max_requests=2, global_rate_limit_max_requests=100)
+    # Every path but the API reveal, which shares the page reveal's bucket (tested below).
+    own_bucket = tuple(path for path in STRICT_PATHS if not path.startswith("/api/patient/"))
     with TestClient(app) as client:
-        for path in STRICT_PATHS:
+        for path in own_bucket:
             statuses = [client.post(path, data={}).status_code for _ in range(3)]
             assert statuses[2] == 429 and 429 not in statuses[:2], (path, statuses)
 

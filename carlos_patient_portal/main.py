@@ -22,6 +22,7 @@ and outbound delivery in `notifications.py`.
 
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -184,12 +185,32 @@ _AUTH_POST_RATE_LIMIT_FLOWS = {
     "/auth/password-reset/complete": "password-reset-complete",
     "/auth/mfa/verify": "mfa-verify",
     "/auth/mfa/resend": "mfa-resend",
-    # Signed in, but each checks the current password or sends a code, so each gets the auth
-    # budget in its own bucket instead of the general one (#194).
+    # Signed in, but each checks the current password (Argon2id, under the account's row lock) or
+    # a code, or sends one, so each gets the auth budget in its own bucket instead of the general
+    # one (#194, #216).
     "/portal/account/contact": "account-contact",
     "/portal/account/contact/confirm-phone": "account-contact-confirm-phone",
     "/portal/account/contact/resend-phone": "account-contact-resend-phone",
+    "/portal/account/password": "account-password",
+    "/portal/account/mfa": "account-mfa",
+    "/portal/mycarlos/mfa": "mycarlos-mfa",
 }
+# Revealing an email password checks the current password too; the record id is part of the path,
+# so these are matched by pattern. The page and the API share one bucket: one password check each.
+_AUTH_POST_RATE_LIMIT_PATTERNS = (
+    (re.compile(r"/(?:api/patient|portal)/email-passwords/[0-9]+/reveal"), "email-password-reveal"),
+)
+
+
+def _auth_post_rate_limit_flow(path: str) -> str | None:
+    """The auth-budget bucket name of a POST to `path`, or None for the general budget."""
+    flow = _AUTH_POST_RATE_LIMIT_FLOWS.get(path)
+    if flow is not None:
+        return flow
+    for pattern, name in _AUTH_POST_RATE_LIMIT_PATTERNS:
+        if pattern.fullmatch(path):
+            return name
+    return None
 
 
 class _PortalStaticFiles(StaticFiles):
@@ -721,9 +742,7 @@ def register_security_middleware(app: FastAPI, runtime: PortalRuntime) -> None:
             is_mycarlos_link = path == MYCARLOS_LINK_PATH
             # Classify the canonical path before parsing recovery or MFA bodies. Each flow
             # uses the existing per-process auth budget independently of login and linking.
-            auth_post_flow = (
-                _AUTH_POST_RATE_LIMIT_FLOWS.get(path) if request.method == "POST" else None
-            )
+            auth_post_flow = _auth_post_rate_limit_flow(path) if request.method == "POST" else None
             limiter = (
                 runtime.auth_rate_limiter
                 if is_login or is_mycarlos_link or auth_post_flow is not None
