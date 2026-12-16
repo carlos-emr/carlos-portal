@@ -337,7 +337,7 @@ def test_an_unknown_or_another_clinics_request_is_404(portal) -> None:  # noqa: 
 def test_a_withdrawal_needs_the_manage_permission(portal) -> None:  # noqa: ANN001, F811
     app, client, account = portal
     request_id = add_request(app, account)
-    answer = withdraw(client, REQUEST_REF, "portal.unrelated.permission")
+    answer = withdraw(client, REQUEST_REF, "portal.payment.manage")
     assert (answer.status_code, answer.json()) == (403, {"detail": "permission denied"})
     assert stored_state(app, request_id) == "open"
 
