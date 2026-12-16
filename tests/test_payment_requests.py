@@ -847,10 +847,25 @@ def test_the_invoice_reference_and_internal_ids_are_never_shown_to_the_patient()
 def test_money_is_written_from_integer_cents_with_the_languages_decimal_mark() -> None:
     assert format_cad(4500) == "45.00 CAD"
     assert format_cad(5) == "0.05 CAD"
-    assert format_cad(10_000_000) == "100000.00 CAD"
+    assert format_cad(10_000_000) == "100,000.00 CAD"
     assert format_cad(1250, "fr") == "12,50 CAD"
     assert format_cad(1250, "pt-BR") == "12,50 CAD"
     assert format_cad(1250, "zh-CN") == "12.50 CAD"
+
+
+def test_money_groups_thousands_with_the_languages_own_mark() -> None:
+    # #255: "99999.01 CAD" was hard to read. Grouped in every language; the French and Polish
+    # space does not break, so an amount never wraps mid-number.
+    assert format_cad(9_999_901) == "99,999.01 CAD"
+    assert format_cad(123_456_789) == "1,234,567.89 CAD"
+    assert format_cad(99_999) == "999.99 CAD"
+    assert format_cad(-123_456) == "-1,234.56 CAD"
+    assert format_cad(9_999_901, "fr") == "99\N{NO-BREAK SPACE}999,01 CAD"
+    assert format_cad(9_999_901, "pl") == "99\N{NO-BREAK SPACE}999,01 CAD"
+    assert format_cad(9_999_901, "es") == "99.999,01 CAD"
+    assert format_cad(9_999_901, "pt-BR") == "99.999,01 CAD"
+    assert format_cad(9_999_901, "zh-CN") == "99,999.01 CAD"
+    assert format_cad(9_999_901, "zh-TW") == "99,999.01 CAD"
 
 
 def test_dates_are_numbers_only_in_every_language() -> None:
@@ -901,8 +916,9 @@ def test_payment_requests_are_the_one_line_head_after_the_mfa_outcome() -> None:
     # Whichever of this and the sign-up invite pair (0029, 0030) merges second renumbers; this
     # pin makes that a visible test change rather than a silent second head. 0036 (spent invite
     # proofs) follows them, then 0031 (the confirm), 0037 (the mailbox hold length), 0032 (the
-    # sign-up card counter), 0033 (blanked audit card hashes), 0040 (myCarlos upload requests),
-    # 0041 (myCarlos sends), 0042 (requests closing without a send) and 0043 (send budgets).
+    # sign-up card counter), 0033 (blanked audit card hashes), 0038 (the replacement link), 0040
+    # (myCarlos upload requests), 0041 (myCarlos sends), 0042 (requests closing without a send)
+    # and 0043 (send budgets).
     assert head == "0043_mycarlos_send_budgets"
     assert revision is not None
     assert revision.down_revision == "0027_mfa_resumed_outcome"

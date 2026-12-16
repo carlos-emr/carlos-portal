@@ -929,7 +929,9 @@ def test_dashboard_styles_include_desktop_and_mobile_navigation_rules() -> None:
     assert "min-height: 44px;" in css
     assert ".module-nav" in css
     assert "align-items: center;" in css
-    assert "grid-template-rows: auto minmax(0, 1fr);" in css
+    # On a phone the tab row is hidden, so the workspace is the layout's only row
+    # (tests/test_phone_navigation.py).
+    assert "grid-template-rows: minmax(0, 1fr);" in css
     assert ".module-toolbar .search-field" in css
     assert "width: min(100%, 160px);" in css
     assert ".settings-section" in css

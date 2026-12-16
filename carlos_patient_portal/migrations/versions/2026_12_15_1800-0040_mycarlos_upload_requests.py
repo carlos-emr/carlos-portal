@@ -28,13 +28,13 @@ tables are empty and unused while PATIENT_PORTAL_MYCARLOS_SEND_ENABLED is off. D
 refused while any of the tables holds a row or an audit event of the new types exists.
 
 The number is 0040 because 0038 belongs to the payment request change in carlos-portal #256 and
-0039 to carlos-portal #229, which merge first. Until they do, this revision follows 0033, the
-head on main; once they have, `down_revision` becomes #229's 0039 revision (revision ids are
-names, the chain is the order), and if either adds audit event types, the CHECK list here starts
-from theirs.
+0039 to carlos-portal #229. 0038 is on main and adds no audit event types, so this revision
+follows it. If #229's 0039 merges first, `down_revision` becomes 0039 (revision ids are names,
+the chain is the order), and if 0039 adds audit event types, the CHECK list here starts from
+its list.
 
 Revision ID: 0040_mycarlos_upload_requests
-Revises: 0033_blank_signup_card_hashes
+Revises: 0038_payment_request_replaces
 Create Date: 2026-12-15 18:00:00+00:00
 """
 
@@ -46,7 +46,7 @@ from alembic import context, op
 _ALEMBIC_REVISION_IDENTIFIERS: dict[str, str | Sequence[str] | None] = {
     # At most 32 characters: alembic_version.version_num is VARCHAR(32) on PostgreSQL.
     "revision": "0040_mycarlos_upload_requests",
-    "down_revision": "0033_blank_signup_card_hashes",
+    "down_revision": "0038_payment_request_replaces",
     "branch_labels": None,
     "depends_on": None,
 }
