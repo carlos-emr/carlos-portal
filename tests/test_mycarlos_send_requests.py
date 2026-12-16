@@ -23,6 +23,7 @@ deployment ceiling off, none of the routes exists. Everything here is FAKE.
 import base64
 import json
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import time as wall_time
 from uuid import uuid4
@@ -160,6 +161,14 @@ def sealed_for(device: Device, salt: str = "") -> str:
     # Stand-in bytes for one HPKE copy: the portal cannot open a copy, so it neither can nor does
     # check what is inside. They carry the words, to show the words never come back in the clear.
     return b64u(b"\x01" * 32 + f"{FAKE_WORDS} {device.keys.device_key_id}{salt}".encode())
+
+
+@dataclass(frozen=True)
+class FromNow:
+    """A time in a parametrized case, as seconds from when the test runs (not when it is
+    collected)."""
+
+    seconds: int
 
 
 def create_body(*devices: Device, **changes: object) -> dict[str, object]:
@@ -330,12 +339,9 @@ def test_a_patient_without_an_account_is_a_404(portal) -> None:  # noqa: ANN001
             {"copies": [{"device_key_id": B.keys.device_key_id, "sealed": sealed_for(B)}]},
             "device_not_accepted",
         ),
-        ({"expires_at": int(wall_time()) - 10, "created_at": int(wall_time()) - 100}, "expired"),
-        (
-            {"created_at": int(wall_time()) + 3600, "expires_at": int(wall_time()) + 7200},
-            "bad_time",
-        ),
-        ({"expires_at": int(wall_time()) + 31 * 86_400}, "bad_window"),
+        ({"expires_at": FromNow(-10), "created_at": FromNow(-100)}, "expired"),
+        ({"created_at": FromNow(3600), "expires_at": FromNow(7200)}, "bad_time"),
+        ({"expires_at": FromNow(31 * 86_400)}, "bad_window"),
         (
             {"copies": [{"device_key_id": A.keys.device_key_id, "sealed": b64u(b"x" * 48)}]},
             "bad_sealed_copy",
@@ -353,6 +359,13 @@ def test_a_patient_without_an_account_is_a_404(portal) -> None:  # noqa: ANN001
 )
 def test_a_create_the_portal_cannot_honour_is_a_422_with_its_reason(portal, changes, code) -> None:  # noqa: ANN001
     app, client = portal
+    # Times are read here, as the test runs: a case list read at collection is an hour or more
+    # old by the time a full suite reaches it, and "an hour from now" is no longer ahead.
+    now = int(wall_time())
+    changes = {
+        key: now + value.seconds if isinstance(value, FromNow) else value
+        for key, value in changes.items()
+    }
     refused = client.post(STAFF_PATH.format(7001), json=create_body(A, **changes), headers=staff())
     assert refused.status_code == 422, refused.text
     assert refused.json()["detail"] == code
