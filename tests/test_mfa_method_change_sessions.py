@@ -25,6 +25,7 @@ from tests.support import (
 )
 
 PHONE = "+16135550198"
+SESSION_SECRET = "FAKE-session-secret-mfa-method-test-0001"
 
 
 def two_sessions():  # noqa: ANN201
@@ -32,12 +33,15 @@ def two_sessions():  # noqa: ANN201
 
     Returns the app, this browser, the account, this browser's session id and the other's."""
     app = migrated_development_app(
-        email_sender=RecordingPortalEmailSender(), sms_sender=RecordingPortalSmsSender()
+        email_sender=RecordingPortalEmailSender(),
+        sms_sender=RecordingPortalSmsSender(),
+        # A fixed secret instead of development's per-process one, so the test can make a session.
+        session_secret=SESSION_SECRET,
     )
     here = TestClient(app)
     account_id = browser_sign_in_seeded_patient(app, here)
     settings = app.state.settings
-    keys = PortalTokenKeys.derive(settings.session_secret.get_secret_value())
+    keys = PortalTokenKeys.derive(SESSION_SECRET)
     here_hash = hash_auth_token(
         keys.session, "session", here.cookies.get(web_support.PORTAL_SESSION_COOKIE_NAME)
     )
