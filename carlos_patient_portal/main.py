@@ -65,7 +65,10 @@ from carlos_patient_portal.database import (
 )
 from carlos_patient_portal.email_delivery import PortalEmailSender, build_portal_email_sender
 from carlos_patient_portal.i18n import portal_text
-from carlos_patient_portal.internal_routes import register_carlos_internal_routes
+from carlos_patient_portal.internal_routes import (
+    register_carlos_internal_routes,
+    register_internal_failure_audit,
+)
 from carlos_patient_portal.invites import normalize_staff_actor
 from carlos_patient_portal.models import (
     AUDIT_ACTOR_TYPE_PATIENT,
@@ -1254,6 +1257,12 @@ def create_app(
         name="static",
     )
     register_exception_handlers(app, runtime)
+    # Registered BEFORE the security middleware: Starlette makes the last-registered middleware
+    # outermost, so this one must be innermost. Outside it, a 429 from the rate limiter, a
+    # maintenance 503 or a 413 from the body limit, all answered without reaching the route,
+    # would each write a permanent row to the 25-year audit table (#192).
+    if settings.is_internal_api_enabled:
+        register_internal_failure_audit(app, runtime)
     register_security_middleware(app, runtime)
     register_app_routes(app, runtime)
     # After the last route is registered, so every module route in app.router.routes is the one

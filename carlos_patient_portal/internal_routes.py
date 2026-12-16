@@ -2347,7 +2347,8 @@ def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> N
     """Register the CARLOS-facing internal API, one registrar per permission domain."""
     if not runtime.settings.is_internal_api_enabled:
         return
-    register_internal_failure_audit(app, runtime)
+    # The failure-audit middleware is registered by create_app, ahead of the security middleware,
+    # so that it is the innermost one (#192); do not register it again here.
     deps = build_internal_dependencies(runtime)
     register_internal_invite_routes(app, runtime, deps)
     register_internal_account_routes(app, deps)

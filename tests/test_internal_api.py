@@ -17,6 +17,7 @@ from carlos_patient_portal.account_settings import (
     confirm_phone_change,
     update_account_contact,
 )
+from carlos_patient_portal.body_limit import INTERNAL_BODY_LIMIT
 from carlos_patient_portal.config import MIN_PRODUCTION_SECRET_LENGTH, Settings
 from carlos_patient_portal.credentials import hash_password
 from carlos_patient_portal.identity import IdentityProof
@@ -2505,3 +2506,65 @@ def test_previous_internal_api_token_must_differ_from_the_active_token() -> None
             internal_api_token_previous=INTERNAL_API_TOKEN,
             internal_staff_assertion_public_key=TEST_STAFF_ASSERTION_PUBLIC_KEY,
         )
+
+
+def internal_failure_rows(app) -> int:
+    with app.state.session_factory() as session:
+        return len(
+            session.scalars(
+                select(PatientPortalAuditEvent).where(
+                    PatientPortalAuditEvent.resource_type == "internal_api"
+                )
+            ).all()
+        )
+
+
+def test_an_internal_request_answered_by_the_rate_limiter_is_not_audited() -> None:
+    """A 429 never reaches the route, so it must not write a permanent audit row (#192)."""
+    app = internal_app(global_rate_limit_max_requests=1)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    reached_the_route = client.get("/internal/carlos/contact-reviews")
+    # Control: a request that does reach the route and fails is audited.
+    assert reached_the_route.status_code == 404
+    assert internal_failure_rows(app) == 1
+
+    throttled = [client.get("/internal/carlos/contact-reviews") for _ in range(3)]
+
+    assert [response.status_code for response in throttled] == [429, 429, 429]
+    assert internal_failure_rows(app) == 1
+
+
+def test_an_internal_request_answered_by_maintenance_mode_is_not_audited() -> None:
+    app = internal_app(maintenance_mode=True)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    # Control: a read is served in maintenance mode, and its failure is audited.
+    assert client.get("/internal/carlos/contact-reviews").status_code == 404
+    assert internal_failure_rows(app) == 1
+
+    mutation = client.post(
+        "/internal/carlos/patients/1234/invites",
+        headers=carlos_headers("portal.invite.manage"),
+        json=invite_request(),
+    )
+
+    assert mutation.status_code == 503
+    assert internal_failure_rows(app) == 1
+
+
+def test_an_oversized_internal_request_is_refused_without_an_audit_row() -> None:
+    app = internal_app()
+    client = TestClient(app, raise_server_exceptions=False)
+
+    # Control: a small, unauthenticated request reaches the route and is audited.
+    assert client.post("/internal/carlos/patients/1234/invites", content=b"{}").status_code == 404
+    assert internal_failure_rows(app) == 1
+
+    oversized = client.post(
+        "/internal/carlos/patients/1234/invites",
+        content=b"x" * (INTERNAL_BODY_LIMIT + 1),
+    )
+
+    assert oversized.status_code == 413
+    assert internal_failure_rows(app) == 1
