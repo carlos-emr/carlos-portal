@@ -55,6 +55,14 @@ PERMISSION_DELIVERY_EVENTS_READ = "portal.mycarlos.delivery.events.read"
 PERMISSION_DELIVERY_EVENTS_ACK = "portal.mycarlos.delivery.events.ack"
 # Hold design, stage 3: CARLOS reads each device's longest copy before it seals one.
 PERMISSION_DELIVERY_HOLDS_READ = "portal.mycarlos.delivery.holds.read"
+# Sending to the clinic (mycarlos-send/1): the key-publish job stores the clinic's signed inbox
+# key statement, which the send capabilities relay. Re-signed with each key publish.
+PERMISSION_INBOX_KEY_PUBLISH = "portal.mycarlos.send.inbox_key.publish"
+# CARLOS's upload-sync job claims completed sends, reads their sealed parts under its lease and
+# answers with the clinic's signed acknowledgement. Its own job and key: a leaked key here reads
+# sealed uploads, nothing else. Named for the request feature, like `portal.payment.*`.
+JOB_UPLOAD_SYNC = "upload-sync"
+PERMISSION_UPLOAD_REQUEST_COLLECT = "portal.upload_request.collect"
 
 PERMISSION_APPROVAL_REQUESTS_READ = "portal.mycarlos.device_approval.requests.read"
 PERMISSION_APPROVAL_CHALLENGES_PUBLISH = "portal.mycarlos.device_approval.challenges.publish"
@@ -122,7 +130,14 @@ SYSTEM_JOBS: Mapping[str, SystemJob] = MappingProxyType(
         JOB_KEY_PUBLISH: SystemJob(
             name=JOB_KEY_PUBLISH,
             display_name="Clinic signing keys",
-            permissions=frozenset({PERMISSION_CLINIC_KEYS_PUBLISH}),
+            permissions=frozenset({PERMISSION_CLINIC_KEYS_PUBLISH, PERMISSION_INBOX_KEY_PUBLISH}),
+        ),
+        # Collects patients' sends for the clinic (mycarlos-send/1). Only while
+        # PATIENT_PORTAL_MYCARLOS_SEND_ENABLED is on does a route accept it.
+        JOB_UPLOAD_SYNC: SystemJob(
+            name=JOB_UPLOAD_SYNC,
+            display_name="Patient uploads",
+            permissions=frozenset({PERMISSION_UPLOAD_REQUEST_COLLECT}),
         ),
         JOB_DEVICE_APPROVAL_SYNC: SystemJob(
             name=JOB_DEVICE_APPROVAL_SYNC,
@@ -155,6 +170,8 @@ JOB_ONLY_PERMISSIONS = APPROVAL_PERMISSIONS | frozenset(
         PERMISSION_REQUEST_PAYMENT,
         PERMISSION_SIGNUP_MANAGE,
         PERMISSION_CLINIC_KEYS_PUBLISH,
+        PERMISSION_INBOX_KEY_PUBLISH,
+        PERMISSION_UPLOAD_REQUEST_COLLECT,
         PERMISSION_DELIVERY_UPLOAD,
         PERMISSION_DELIVERY_EVENTS_READ,
         PERMISSION_DELIVERY_EVENTS_ACK,

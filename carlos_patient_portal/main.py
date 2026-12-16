@@ -1294,6 +1294,13 @@ def register_app_routes(app: FastAPI, runtime: PortalRuntime) -> None:
                 )
 
                 register_device_approval_routes(app, runtime)
+        if runtime.settings.mycarlos_send_enabled:
+            # Sending to the clinic (mycarlos-send/1), behind the deployment's ceiling.
+            from carlos_patient_portal.routes.mycarlos_send import (
+                register_mycarlos_send_device_routes,
+            )
+
+            register_mycarlos_send_device_routes(app, runtime)
         if runtime.settings.mycarlos_availability_enabled:
             # Enrollment, and queueing on each new mailbox copy. Sending needs the dispatch
             # worker, which starts only when the runtime also carries credentials.

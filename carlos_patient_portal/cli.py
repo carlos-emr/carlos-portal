@@ -690,6 +690,8 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"signup_requests={cleanup_result.signup_requests} "
                     f"signup_card_attempts={cleanup_result.signup_card_attempts} "
                     f"invite_proofs={cleanup_result.invite_proofs} "
+                    f"mycarlos_sends_expired={cleanup_result.mycarlos_sends_expired} "
+                    f"mycarlos_sends_emptied={cleanup_result.mycarlos_sends_emptied} "
                     f"{mailbox_label}={mailbox_count} total={cleanup_result.total + mailbox_count}"
                 )
                 return

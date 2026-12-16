@@ -55,10 +55,10 @@ EVERY_MODULE_FLAG = {
     "mycarlos_mailbox_enabled": True,
     "mycarlos_approval_enabled": True,
     "mycarlos_availability_enabled": True,
+    "mycarlos_send_enabled": True,
 }
 # The modules that own no route yet (modules.py, above ROUTE_MODULES).
 ROUTELESS_MODULES = {
-    PortalModule.PATIENT_SEND_REQUESTED,
     PortalModule.PATIENT_SEND_ANY_TIME,
     PortalModule.DOCUMENTS_TILE,
 }
@@ -325,8 +325,8 @@ def test_an_off_route_answers_exactly_like_a_never_registered_one(module):
     unknown_app = production_app()
     owned = [r for r in gated_app.router.routes if off_with(r, module)]
     unknown_app.router.routes[:] = [r for r in unknown_app.router.routes if not off_with(r, module)]
-    if module in (PortalModule.PATIENT_SEND_REQUESTED, PortalModule.PATIENT_SEND_ANY_TIME):
-        assert owned == [], "a send route exists now: drop this exception"
+    if module == PortalModule.PATIENT_SEND_ANY_TIME:
+        assert owned == [], "an any-time send route exists now: drop this exception"
         return
     assert owned, f"{module} gates no route"
     gated = TestClient(gated_app, base_url=HOST, follow_redirects=False)
