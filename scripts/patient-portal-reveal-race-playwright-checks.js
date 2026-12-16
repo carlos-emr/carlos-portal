@@ -18,7 +18,10 @@
  *
  * Optional environment:
  *   PORTAL_PYTHON=python        the interpreter with the portal's dependencies
- *   PORTAL_REVEAL_RACE_PORT=8441  first of the ports it uses (one per throwaway portal)
+ *   PORTAL_REVEAL_RACE_PORT=8441  first of the ports it uses (one per throwaway portal); by default
+ *                                 each portal gets a free port the system picks. A port that is
+ *                                 not free is refused with a message, never shared with a server
+ *                                 that is already there
  *   PORTAL_SCREENSHOT_DIR=/tmp  where reveal-race-summary.json goes
  *   PORTAL_CHROME_PATH=/path/to/chrome-or-chromium
  *   PORTAL_REVEAL_RACE_CONTROLS=1  also run the controls: portal.js served with its late-answer guard
@@ -43,13 +46,15 @@
  */
 
 const { spawn } = require('node:child_process');
-const { mkdirSync, readFileSync, writeFileSync, existsSync } = require('node:fs');
+const { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const pythonCommand = process.env.PORTAL_PYTHON || 'python';
-const firstPort = Number(process.env.PORTAL_REVEAL_RACE_PORT || 8441);
+// null: each throwaway portal gets a free port picked by the system.
+const firstPort = process.env.PORTAL_REVEAL_RACE_PORT ? Number(process.env.PORTAL_REVEAL_RACE_PORT) : null;
 const screenshotDir = path.resolve(process.env.PORTAL_SCREENSHOT_DIR || os.tmpdir());
 const chromePath = process.env.PORTAL_CHROME_PATH || process.env.CHROME_PATH || '';
 const withControls = process.env.PORTAL_REVEAL_RACE_CONTROLS === '1';
@@ -67,6 +72,59 @@ const SIZES = [
   { name: '390', viewport: { width: 390, height: 844 } },
 ].slice(0, only.length ? 1 : 2);
 let nextPort = firstPort;
+
+// Binds the port for a moment to learn whether it is free (0: any free port), and returns it.
+function probePort(port) {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(port, '127.0.0.1', () => {
+      const { port: got } = probe.address();
+      probe.close(() => resolve(got));
+    });
+  });
+}
+
+async function choosePort() {
+  if (firstPort === null) return probePort(0);
+  const port = nextPort;
+  nextPort += 1;
+  try {
+    return await probePort(port);
+  } catch (error) {
+    throw new Error(
+      `port ${port} is not free (${error.code || error.message}): stop whatever uses it, or set `
+      + 'PORTAL_REVEAL_RACE_PORT to another port, or unset it to let the system pick');
+  }
+}
+
+// The throwaway portals still running: they are stopped at exit and on a signal, so a run that is
+// interrupted never leaves one behind.
+const liveServers = new Set();
+function killLiveServers() {
+  for (const server of liveServers) {
+    try { server.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+}
+process.on('exit', killLiveServers);
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    killLiveServers();
+    process.exit(130);
+  });
+}
+
+// Stops one portal and waits until it has gone (SIGKILL if it ignores SIGTERM for 5 s).
+async function stopServer(server) {
+  if (server.exitCode === null && server.signalCode === null) {
+    const exited = new Promise((resolve) => server.once('exit', resolve));
+    server.kill('SIGTERM');
+    const forced = setTimeout(() => server.kill('SIGKILL'), 5000);
+    await exited;
+    clearTimeout(forced);
+  }
+  liveServers.delete(server);
+}
 // No scenario may hold the run: each has this long, then it fails with a sentence.
 const SCENARIO_LIMIT_MS = 120000;
 
@@ -105,8 +163,7 @@ async function waitForServer(url, server) {
 
 // One throwaway portal with a signed-in session, for as long as `scenario` runs.
 async function withPortal(scenario) {
-  const port = nextPort;
-  nextPort += 1;
+  const port = await choosePort();
   const origin = `http://127.0.0.1:${port}`;
   const fixturePath = path.join(os.tmpdir(), `patient-portal-reveal-race-${process.pid}-${port}.json`);
   const server = spawn(
@@ -114,12 +171,15 @@ async function withPortal(scenario) {
     [path.join(__dirname, '..', 'tests', 'serve_large_browser.py'), fixturePath, String(port)],
     { stdio: ['ignore', 'inherit', 'inherit'], cwd: path.join(__dirname, '..') },
   );
+  liveServers.add(server);
   try {
     await waitForServer(`${origin}/`, server);
     assert(existsSync(fixturePath), 'the throwaway portal wrote no session fixture');
     return await scenario(origin, JSON.parse(readFileSync(fixturePath, 'utf8')));
   } finally {
-    server.kill('SIGTERM');
+    await stopServer(server);
+    // The fixture holds the FAKE patient's session cookie: it goes with the portal that issued it.
+    rmSync(fixturePath, { force: true });
   }
 }
 
@@ -590,20 +650,27 @@ async function runScenario(browser, size, name, options = {}) {
 
 // A scenario that shows a bug already filed is expected to fail until the fix: it is reported as
 // "xfail" and does not fail the run. If it starts passing, the run fails, so the marker (and this
-// entry) get removed with the fix.
+// entry) get removed with the fix. Only the bug's own failure counts as expected: `symptom` is the
+// whole message the scenario's assertion throws when the bug is there (the password written into
+// the blanked page), so a timeout, a crashed portal or any other assertion is still a failure.
 const KNOWN_BUGS = {
-  G: 'idle sign-out does not conceal a held reveal answer; carlos-emr/carlos-portal#277',
+  G: {
+    link: 'idle sign-out does not conceal a held reveal answer; carlos-emr/carlos-portal#277',
+    symptom: /^G, after the held answer arrived on the blanked page: the password is in the page's markup$/,
+  },
 };
 
 function markKnown(result) {
-  const link = KNOWN_BUGS[result.scenario];
-  if (!link || only.length && !only.includes(result.scenario)) return;
+  const known = KNOWN_BUGS[result.scenario];
+  if (!known || only.length && !only.includes(result.scenario)) return;
   if (result.pass) {
     result.pass = false;
-    result.note = `XPASS: ${result.scenario} now passes; remove it from KNOWN_BUGS (${link})`;
-  } else {
+    result.note = `XPASS: ${result.scenario} now passes; remove it from KNOWN_BUGS (${known.link})`;
+  } else if (known.symptom.test(result.note)) {
     result.xfail = true;
-    result.note = `${result.note} (known bug, ${link})`;
+    result.note = `${result.note} (known bug, ${known.link})`;
+  } else {
+    result.note = `${result.note} (not the known bug's symptom, ${known.link})`;
   }
 }
 
