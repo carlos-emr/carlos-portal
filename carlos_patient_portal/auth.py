@@ -473,13 +473,20 @@ def revoke_account_sessions(
     *,
     reason: str,
     now: datetime,
+    except_session_id: int | None = None,
 ) -> None:
+    """Revoke the account's live sessions, all of them or all but `except_session_id`."""
     active_sessions = list(
         session.scalars(
             select(PatientPortalSession)
             .where(
                 PatientPortalSession.account_id == account_id,
                 PatientPortalSession.revoked_at.is_(None),
+                *(
+                    ()
+                    if except_session_id is None
+                    else (PatientPortalSession.id != except_session_id,)
+                ),
             )
             .with_for_update()
         )
