@@ -423,8 +423,10 @@ def test_reference_proxy_omits_raw_request_target_and_limits_expensive_routes() 
     ):
         assert route in configuration
     # 12 for the sign-in, reset, activation, MFA, sign-up and link routes (each also under
-    # /patient/), plus the two device-mailbox locations (/api/mycarlos/ and /patient/api/mycarlos/).
-    assert configuration.count("limit_req zone=") == 14
+    # /patient/), plus the two device-mailbox locations (/api/mycarlos/ and /patient/api/mycarlos/),
+    # plus the six bearer-token locations (/auth/session, /api/patient/ and /fhir/, each also
+    # under /patient/).
+    assert configuration.count("limit_req zone=") == 20
     # The sign-up page is limited on submission only, so reloading the form costs nothing.
     signup_key_map = configuration.split("map $request_method $portal_signup_limit_key {", 1)[1]
     signup_key_map = signup_key_map.split("}", 1)[0]
