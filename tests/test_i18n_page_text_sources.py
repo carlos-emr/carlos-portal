@@ -40,9 +40,10 @@ ENGLISH = i18n.TEXT_CATALOG["en"]
 WORDS = re.compile(r"[A-Za-zÀ-ɏ一-鿿]{2,}")
 VISIBLE_ATTRIBUTES = ("placeholder", "title", "aria-label", "alt")
 # The whole value of an attribute that is text from the catalog: `{{ text.key }}` or
-# `{{ text['key'] }}`, optionally through a filter.
+# `{{ text['key'] }}`, optionally filling its placeholders (`.format(...)`) or through a filter.
 CATALOG_VALUE = re.compile(
-    r"""^\{\{\s*text(?:\.([a-z0-9_]+)|\[['"]([a-z0-9_]+)['"]\])\s*(?:\|[^}]*)?\}\}$"""
+    r"""^\{\{\s*text(?:\.([a-z0-9_]+)|\[['"]([a-z0-9_]+)['"]\])"""
+    r"""(?:\.format\([^(){}]*\))?\s*(?:\|[^}]*)?\}\}$"""
 )
 
 
