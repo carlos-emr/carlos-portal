@@ -232,7 +232,11 @@ crashed app cannot hold a window shut.
    again; withdrawal ends it. The reservation's clock is **`reserved_at`, the time of the last part this
    send stored** (every accepted part, and the **first** `create`, set it; a retried `create` sets it only
    when it takes a lapsed reservation again, and otherwise changes nothing, so retrying `create` never keeps
-   a window held).
+   a window held). A part sent again with the bytes already held is accepted (200, nothing written) but is
+   not a newly stored part and does not set it either: a client repeating one part cannot hold a window.
+   A send whose **own** `expires_at` passes before `complete` (the device chooses it, at most 7 days)
+   runs out: a part or `complete` after it is 422 `expired`, the send goes to `expired`, its parts are
+   deleted and a request it held is open again, since no job would ever claim it.
 3. **`complete` needs the window.** It succeeds **only while the request is reserved by this message and
    the reservation has not lapsed**. In every other case (the clinic withdrew the request, the reservation
    went idle for more than `reservation_idle_seconds`, another send took the window, or another send already
@@ -711,10 +715,10 @@ with the bounded reader.
 |---|---|---|
 | `GET /api/mycarlos/send-capabilities` | what the clinic can receive (below) | 200; 404 when not enabled |
 | `POST /api/mycarlos/sends` | create: the outer record, naming a live `request_ref` | 201, 200, **404 (no live request: one answer for every closed window)**, 409, 410, 422 (including `request_required`, `request_limit`) |
-| `PUT /api/mycarlos/sends/{message_id}/envelope` | the sealed envelope | 200, 404 (window lost), 409, 413 |
-| `PUT /api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}` | one sealed chunk (`X-Chunk-SHA256`); each stored part refreshes the reservation | 200, 404 (window lost), 409, 413 |
+| `PUT /api/mycarlos/sends/{message_id}/envelope` | the sealed envelope | 200, 404 (window lost), 409, 413, 422 (`bad_size`, `hash_mismatch`, `expired`) |
+| `PUT /api/mycarlos/sends/{message_id}/attachments/{a}/chunks/{n}` | one sealed chunk (`X-Chunk-SHA256`); each stored part refreshes the reservation | 200, 404 (window lost), 409, 413, 422 (`bad_size`, `hash_mismatch`, `expired`) |
 | `GET /api/mycarlos/sends/{message_id}` | state, and each part held with its SHA-256 | 200; 404 |
-| `POST /api/mycarlos/sends/{message_id}/complete` | verify and close the upload, **only while the request is reserved by this message** | 200; **404 (window lost: the closed-window answer; the message is cancelled)**; 409; 422 |
+| `POST /api/mycarlos/sends/{message_id}/complete` | verify and close the upload, **only while the request is reserved by this message** | 200; **404 (window lost: the closed-window answer; the message is cancelled)**; 409; 422 (`chain_mismatch`, or `expired` once the send's own `expires_at` passed) |
 | `POST /api/mycarlos/sends/{message_id}/cancel` | cancel, **only before complete** | 200; 409 `use_recall` |
 | `POST /api/mycarlos/sends/{message_id}/recall` | the device-signed recall (compact) | 200 `recall_requested`; 409 |
 | `GET /api/mycarlos/sends` | list states (`?after&limit`, at most 50) | 200 |

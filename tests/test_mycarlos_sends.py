@@ -607,6 +607,112 @@ def test_a_cancel_releases_a_lapsed_reservation_it_still_names(portal) -> None: 
     assert (row.state, row.reserved_send_id) == ("open", None)
 
 
+def sender_of(app, device: Device) -> Sender:  # noqa: ANN001
+    """The verified sender a route would build for this FAKE device."""
+    with app.state.session_factory() as session:
+        row = session.scalars(
+            select(PatientPortalMyCarlosDevice).where(
+                PatientPortalMyCarlosDevice.device_key_id == device.keys.device_key_id
+            )
+        ).one()
+        return Sender(row.account_id, row.id, device.keys.device_key_id, device.recipient_id)
+
+
+def send_row(app, message: Message) -> PatientPortalMyCarlosSend:  # noqa: ANN001
+    with app.state.session_factory() as session:
+        row = session.scalars(
+            select(PatientPortalMyCarlosSend).where(
+                PatientPortalMyCarlosSend.message_id == message.message_id
+            )
+        ).one()
+        session.expunge(row)
+        return row
+
+
+def parts_held(app, message: Message) -> int:  # noqa: ANN001
+    with app.state.session_factory() as session:
+        return len(
+            session.scalars(
+                select(PatientPortalMyCarlosSendPart.id)
+                .join(
+                    PatientPortalMyCarlosSend,
+                    PatientPortalMyCarlosSend.id == PatientPortalMyCarlosSendPart.send_id,
+                )
+                .where(PatientPortalMyCarlosSend.message_id == message.message_id)
+            ).all()
+        )
+
+
+def test_a_complete_after_the_sends_own_time_ran_out_expires_it_and_frees_the_window(
+    portal,
+) -> None:  # noqa: ANN001
+    """An upload that straddles its own `expires_at` (the device chose it) is never received:
+    completed, it would be `received` and then never claimed, the window spent on a message no one
+    reads. It runs out instead, its parts go, and the request is open for another send."""
+    app, client, account = portal
+    request_id = add_request(app, account)
+    message = Message(A)
+    assert create(client, A, message).status_code == 201
+    upload_all(client, A, message)
+    sender = sender_of(app, A)
+    with app.state.session_factory() as session, session.begin():
+        answer = complete_send(
+            session,
+            sender=sender,
+            message_id=message.message_id,
+            now=message.outer["expires_at"],
+        )
+    assert (answer.status, answer.body) == (422, {"code": "expired"})
+    assert send_row(app, message).state == "expired"
+    assert parts_held(app, message) == 0
+    row = request_row(app, request_id)
+    assert (row.state, row.reserved_send_id, row.reserved_at) == ("open", None, None)
+    # Over: complete again is the same answer, a cancel has nothing to do, and the window is free.
+    again = complete(client, A, message)
+    assert (again.status_code, again.json()) == (422, {"code": "expired"})
+    cancelled = cancel(client, A, message)
+    assert (cancelled.status_code, cancelled.json()["state"]) == (200, "expired")
+    assert create(client, A, Message(A, seed_byte=0x5A)).status_code == 201
+
+
+def test_a_part_after_the_sends_own_time_ran_out_is_expired_then_the_one_404(portal) -> None:  # noqa: ANN001
+    app, client, account = portal
+    request_id = add_request(app, account)
+    message = Message(A)
+    assert create(client, A, message).status_code == 201
+    sender = sender_of(app, A)
+    with app.state.session_factory() as session, session.begin():
+        late = store_part(
+            session,
+            sender=sender,
+            message_id=message.message_id,
+            attachment=-1,
+            chunk=0,
+            data=message.envelope,
+            declared_sha256=None,
+            now=message.outer["expires_at"] + 1,
+        )
+    assert (late.status, late.body) == (422, {"code": "expired"})
+    assert request_row(app, request_id).state == "open"
+    after = put_envelope(client, A, message)
+    assert (after.status_code, after.json()) == (404, {"code": "not_found"})
+
+
+def test_a_bad_part_after_the_reservation_lapsed_is_the_one_404_and_ends_the_send(portal) -> None:  # noqa: ANN001
+    """Rule 3: the window is checked before the part, so a wrong-sized part after the lapse is
+    the closed-window 404 like any other, not a 422 that leaves the send waiting."""
+    app, client, account = portal
+    add_request(app, account)
+    message = Message(A)
+    assert create(client, A, message).status_code == 201
+    with app.state.session_factory() as session, session.begin():
+        row = session.scalars(select(PatientPortalMyCarlosUploadRequest)).one()
+        row.reserved_at = int(wall_time()) - contract.RESERVATION_IDLE_SECONDS - 5
+    bad = put_envelope(client, A, message, data=b"\x00")
+    assert (bad.status_code, bad.json()) == (404, {"code": "not_found"})
+    assert send_row(app, message).state == "cancelled"
+
+
 def test_a_cancel_after_complete_is_use_recall_and_an_unknown_send_the_one_404(portal) -> None:  # noqa: ANN001
     app, client, account = portal
     request_id = add_request(app, account)
