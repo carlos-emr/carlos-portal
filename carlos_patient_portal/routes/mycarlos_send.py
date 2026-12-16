@@ -95,9 +95,12 @@ from carlos_patient_portal.models import (
 from carlos_patient_portal.modules import PortalModule, effective_switches
 from carlos_patient_portal.mycarlos_sends import (
     NOT_FOUND_BODY,
+    RATE_CALLS,
+    RATE_PARTS,
     SendAnswer,
     Sender,
     cancel_send,
+    charge_rate,
     complete_send,
     create_send,
     send_status,
@@ -173,6 +176,13 @@ def _response(content: dict[str, object], status_code: int = 200) -> JSONRespons
     return JSONResponse(content=content, status_code=status_code, headers=NO_STORE)
 
 
+def _answer(answer: SendAnswer) -> JSONResponse:
+    response = _response(answer.body, answer.status)
+    if answer.retry_after is not None:
+        response.headers["Retry-After"] = str(answer.retry_after)
+    return response
+
+
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -232,7 +242,10 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
         with runtime.session_factory() as session, session.begin():
             if not lock_active_device_account(session, principal.account_id):
                 return _response(SEND_NOT_FOUND, 404)
-            content = operation(session, principal)
+            limited = charge_rate(
+                session, device_id=principal.device_id, bucket=RATE_CALLS, now=int(time())
+            )
+            content = _answer(limited) if limited else operation(session, principal)
         return content  # Context exited/COMMIT succeeded before exposing success.
 
     async def call(
@@ -318,6 +331,7 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
     def execute_send(
         request: Request,
         body: bytes,
+        bucket: str,
         operation: Callable[[Session, Sender, bytes], SendAnswer],
     ) -> Response:
         assertion = request.headers.get(DEVICE_ASSERTION_HEADER)
@@ -356,14 +370,19 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
                 device_key_id=principal.device_key_id,
                 recipient_id=recipient_id,
             )
-            # Some refusals write (a lost window cancels the send), so every answer commits.
-            answer = operation(session, sender, body)
-        return _response(answer.body, answer.status)  # COMMIT succeeded before answering.
+            # Some refusals write (a lost window cancels the send), so every answer commits; a
+            # 429 commits the count of the minute it refused in, which it did not raise.
+            limited = charge_rate(
+                session, device_id=sender.device_id, bucket=bucket, now=int(time())
+            )
+            answer = limited or operation(session, sender, body)
+        return _answer(answer)  # COMMIT succeeded before answering.
 
     async def call_send(
         request: Request,
         maximum: int,
         operation: Callable[[Session, Sender, bytes], SendAnswer],
+        bucket: str = RATE_CALLS,
     ) -> Response:
         if request.scope.get("query_string", b""):
             return _response(SEND_NOT_FOUND, 404)
@@ -374,7 +393,7 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
             body.extend(chunk)
         if request.method == "GET" and body:
             return _response(SEND_NOT_FOUND, 404)
-        return await run_in_threadpool(execute_send, request, bytes(body), operation)
+        return await run_in_threadpool(execute_send, request, bytes(body), bucket, operation)
 
     @app.post("/api/mycarlos/sends", include_in_schema=runtime.settings.is_development)
     async def create_send_route(request: Request) -> Response:
@@ -418,7 +437,7 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
                 now=int(time()),
             )
 
-        return await call_send(request, ENVELOPE_SEALED_MAX, operation)
+        return await call_send(request, ENVELOPE_SEALED_MAX, operation, RATE_PARTS)
 
     @app.put(
         "/api/mycarlos/sends/{message_id}/attachments/{attachment}/chunks/{chunk}",
@@ -447,7 +466,7 @@ def register_mycarlos_send_device_routes(app: FastAPI, runtime: PortalRuntime) -
                 now=int(time()),
             )
 
-        return await call_send(request, CHUNK_SEALED_MAX, operation)
+        return await call_send(request, CHUNK_SEALED_MAX, operation, RATE_PARTS)
 
     @app.get("/api/mycarlos/sends/{message_id}", include_in_schema=runtime.settings.is_development)
     async def get_send(request: Request, message_id: str) -> Response:

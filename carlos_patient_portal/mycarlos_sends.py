@@ -41,7 +41,7 @@ import hmac
 import secrets
 from dataclasses import dataclass, field
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from carlos_patient_portal import send_contract as contract
@@ -64,6 +64,7 @@ from carlos_patient_portal.models import (
     UPLOAD_REQUEST_STATE_RESERVED,
     PatientPortalMyCarlosSend,
     PatientPortalMyCarlosSendPart,
+    PatientPortalMyCarlosSendRate,
     PatientPortalMyCarlosUploadRequest,
     utc_now,
 )
@@ -90,13 +91,38 @@ _ABSENT_LEASE_HASH = hashlib.sha256(b"no such lease").hexdigest()
 
 NOT_FOUND_BODY: dict[str, object] = {"code": "not_found"}
 
+# Budgets (slice 2b; the contract's proposed quota defaults, "Limits"). A send waits, and counts,
+# from its create until the clinic has it for good or it is over: queued, received or collected,
+# and its own `expires_at` not yet passed. Each counts in full (`sealed_bytes`) from its create,
+# so a quota is never found full halfway through an upload. Breaching one is 429 `quota_exceeded`
+# with Retry-After.
+_GIB = 1024 * 1024 * 1024
+WAITING_SENDS_PER_DEVICE = 20
+WAITING_SENDS_PER_ACCOUNT = 50
+WAITING_SENDS_PER_CLINIC = 5000
+WAITING_BYTES_PER_DEVICE = 2 * _GIB
+WAITING_BYTES_PER_ACCOUNT = 4 * _GIB
+WAITING_BYTES_PER_CLINIC = 50 * _GIB
+WAITING_STATES = (SEND_STATE_QUEUED, SEND_STATE_RECEIVED, SEND_STATE_COLLECTED)
+# Room comes back only as the clinic collects and files, or as sends run out: a while, not a
+# moment.
+QUOTA_RETRY_AFTER_SECONDS = 900
+# Per-minute caps per device, in fixed UTC minutes. The contract sets 64 uploads a minute (each
+# part is at most one 4 MiB chunk); every other send device route, the 1b reads included,
+# shares a second cap.
+RATE_PARTS = "parts"
+RATE_CALLS = "calls"
+RATE_PER_MINUTE = {RATE_PARTS: 64, RATE_CALLS: 60}
+
 
 @dataclass(frozen=True)
 class SendAnswer:
-    """What a device or job route answers: the status and the JSON body."""
+    """What a device or job route answers: the status, the JSON body and, for a 429, the
+    seconds the route puts in Retry-After."""
 
     status: int
     body: dict[str, object] = field(default_factory=dict)
+    retry_after: int | None = None
 
 
 def _refusal(status: int, code: str) -> SendAnswer:
@@ -114,6 +140,70 @@ class Sender:
     device_id: int
     device_key_id: str
     recipient_id: str
+
+
+def _quota_exceeded(retry_after: int) -> SendAnswer:
+    return SendAnswer(429, {"code": "quota_exceeded"}, retry_after=max(1, retry_after))
+
+
+def charge_rate(session: Session, *, device_id: int, bucket: str, now: int) -> SendAnswer | None:
+    """Count one use of a per-minute cap; the 429 to answer instead, or None. A refused use is
+    not counted. Call under the device's account row lock (every device route takes it first),
+    which keeps two requests of one device from counting the same row at once."""
+    minute = now // 60
+    row = session.get(PatientPortalMyCarlosSendRate, (device_id, bucket), populate_existing=True)
+    if row is None:
+        row = PatientPortalMyCarlosSendRate(
+            device_id=device_id, bucket=bucket, minute=minute, count=0
+        )
+        session.add(row)
+    elif row.minute != minute:
+        row.minute, row.count = minute, 0
+    if row.count >= RATE_PER_MINUTE[bucket]:
+        return _quota_exceeded(60 - now % 60)
+    row.count += 1
+    return None
+
+
+def _over_quota(
+    session: Session, *, clinic_id: str, sender: Sender, sealed_bytes: int, now: int
+) -> bool:
+    """Whether one more send of `sealed_bytes` would breach a device, account or clinic quota.
+    Creates of one account take turns on its row lock, so its device and account counts are
+    exact; two accounts creating at once can pass the clinic's by one send each."""
+    for column, value, most_sends, most_bytes in (
+        (
+            PatientPortalMyCarlosSend.device_id,
+            sender.device_id,
+            WAITING_SENDS_PER_DEVICE,
+            WAITING_BYTES_PER_DEVICE,
+        ),
+        (
+            PatientPortalMyCarlosSend.account_id,
+            sender.account_id,
+            WAITING_SENDS_PER_ACCOUNT,
+            WAITING_BYTES_PER_ACCOUNT,
+        ),
+        (
+            PatientPortalMyCarlosSend.clinic_id,
+            clinic_id,
+            WAITING_SENDS_PER_CLINIC,
+            WAITING_BYTES_PER_CLINIC,
+        ),
+    ):
+        count, total = session.execute(
+            select(
+                func.count(PatientPortalMyCarlosSend.id),
+                func.coalesce(func.sum(PatientPortalMyCarlosSend.sealed_bytes), 0),
+            ).where(
+                column == value,
+                PatientPortalMyCarlosSend.state.in_(WAITING_STATES),
+                PatientPortalMyCarlosSend.expires_at > now,
+            )
+        ).one()
+        if count + 1 > most_sends or total + sealed_bytes > most_bytes:
+            return True
+    return False
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -280,6 +370,12 @@ def create_send(
         return NOT_FOUND
     if answer in ("request_required", "request_limit"):
         return _refusal(422, answer)
+    # After the window's answer, so a closed window is the one 404 whatever is waiting; a retry
+    # of a send already stored never gets here, so the quota never refuses the same send twice.
+    if _over_quota(
+        session, clinic_id=clinic_id, sender=sender, sealed_bytes=outer["total_size"], now=now
+    ):
+        return _quota_exceeded(QUOTA_RETRY_AFTER_SECONDS)
     send = PatientPortalMyCarlosSend(
         clinic_id=clinic_id,
         account_id=sender.account_id,
@@ -289,6 +385,7 @@ def create_send(
         outer_record=raw_outer,
         chain_head=outer["chain_head"],
         attachment_count=outer["attachment_count"],
+        sealed_bytes=outer["total_size"],
         created_at=outer["created_at"],
         expires_at=outer["expires_at"],
         state=SEND_STATE_QUEUED,
@@ -310,7 +407,9 @@ def _retried_create(
     anytime: bool,
     now: int,
 ) -> SendAnswer:
-    if send.state == SEND_STATE_CANCELLED:
+    if send.state in (SEND_STATE_CANCELLED, SEND_STATE_EXPIRED):
+        # A tombstone either way: an expired send's parts are gone too, and it is never
+        # recreated (or, holding no window, reserved again).
         return _refusal(410, "gone")
     if not hmac.compare_digest(send.outer_record, raw_outer):
         return _refusal(409, "send_conflict")
@@ -767,3 +866,91 @@ def record_result(
         reason=outcome,
     )
     return SendAnswer(200, {"state": send.state, "recorded": True})
+
+
+# --- cleanup (the maintenance command) ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SendCleanup:
+    """What one cleanup pass did, or in a dry run would do: sends that went to `expired`, and
+    collected sends whose parts went."""
+
+    expired: int
+    emptied: int
+
+
+def expire_uncollected_sends(
+    session: Session,
+    *,
+    now: int,
+    limit: int,
+    clinic_id: str | None = None,
+    dry_run: bool = False,
+) -> SendCleanup:
+    """End the sends whose own `expires_at` passed, so the portal holds ciphertext for at most
+    the send's time (7 days at most) even when nobody touches them again.
+
+    - A queued send (never completed) runs out as at its next part would (`_run_out`): parts
+      deleted, `expired`, a request it still holds open again.
+    - A received send the clinic never collected goes to `expired`, its parts deleted. The
+      portal may say `expired` only before a signed `collected`.
+    - A collected send keeps its state (only the clinic's signed answer ends it), but no claim
+      takes it once its time passed, so nothing can read its parts again: they go.
+
+    A send under a live lease is left to its job, and rows another transaction holds are skipped
+    (SKIP LOCKED), so this never waits on a device route or a claim. Locks: the send, then its
+    request, the order every route uses after the account row. At most `limit` of each kind."""
+
+    def due(*conditions: object) -> list[PatientPortalMyCarlosSend]:
+        query = select(PatientPortalMyCarlosSend).where(
+            PatientPortalMyCarlosSend.expires_at <= now, *conditions
+        )
+        if clinic_id is not None:
+            query = query.where(PatientPortalMyCarlosSend.clinic_id == clinic_id)
+        query = query.order_by(
+            PatientPortalMyCarlosSend.expires_at, PatientPortalMyCarlosSend.id
+        ).limit(limit)
+        if not dry_run:
+            query = query.with_for_update(
+                skip_locked=True, of=PatientPortalMyCarlosSend
+            ).execution_options(populate_existing=True)
+        return list(session.scalars(query))
+
+    lease_free = or_(
+        PatientPortalMyCarlosSend.lease_expires_at.is_(None),
+        PatientPortalMyCarlosSend.lease_expires_at <= now,
+    )
+    ending = due(
+        or_(
+            PatientPortalMyCarlosSend.state == SEND_STATE_QUEUED,
+            and_(PatientPortalMyCarlosSend.state == SEND_STATE_RECEIVED, lease_free),
+        )
+    )
+    emptying = due(
+        PatientPortalMyCarlosSend.state == SEND_STATE_COLLECTED,
+        lease_free,
+        select(PatientPortalMyCarlosSendPart.id)
+        .where(PatientPortalMyCarlosSendPart.send_id == PatientPortalMyCarlosSend.id)
+        .exists(),
+    )
+    if dry_run:
+        return SendCleanup(expired=len(ending), emptied=len(emptying))
+    for send in ending:
+        if send.state == SEND_STATE_QUEUED and send.request_id is not None:
+            request = _lock_request(session, send.request_id)
+            if (
+                request is not None
+                and request.state == UPLOAD_REQUEST_STATE_RESERVED
+                and request.reserved_send_id == send.id
+            ):
+                _apply_window(request, contract.release(window_of(request, "")))
+        _cancel(session, send)
+        send.state = SEND_STATE_EXPIRED
+    for send in emptying:
+        session.execute(
+            delete(PatientPortalMyCarlosSendPart).where(
+                PatientPortalMyCarlosSendPart.send_id == send.id
+            )
+        )
+    return SendCleanup(expired=len(ending), emptied=len(emptying))

@@ -2557,6 +2557,12 @@ class PatientPortalMyCarlosUploadRequest(Base):
             "closed_seq is null or (closed_seq >= 1 and state in ('declined', 'expired'))",
             name="ck_pp_upload_requests_closed_seq",
         ),
+        # A reserved request always names the send holding it and when that send last stored a
+        # part (slice 2b): without them no rule can tell the holder or the lapse.
+        CheckConstraint(
+            "state <> 'reserved' or (reserved_send_id is not null and reserved_at is not null)",
+            name="ck_pp_upload_requests_reserved_send",
+        ),
         Index(
             "ux_pp_upload_requests_clinic_closed_seq",
             "clinic_id",
@@ -2729,9 +2735,15 @@ class PatientPortalMyCarlosSend(Base):
             f"ack is null or length(ack) between 3 and {SEND_ACK_MAX_LENGTH}",
             name="ck_pp_mycarlos_sends_ack_length",
         ),
+        CheckConstraint("sealed_bytes >= 1", name="ck_pp_mycarlos_sends_sealed_bytes"),
         Index("ux_pp_mycarlos_sends_device_message", "device_id", "message_id", unique=True),
         Index("ix_pp_mycarlos_sends_clinic_state_received", "clinic_id", "state", "received_at"),
         Index("ix_pp_mycarlos_sends_request", "request_id"),
+        # The waiting quotas count a device's and an account's sends by state (slice 2b); the
+        # cleanup finds sends whose time ran out.
+        Index("ix_pp_mycarlos_sends_device_state", "device_id", "state"),
+        Index("ix_pp_mycarlos_sends_account_state", "account_id", "state"),
+        Index("ix_pp_mycarlos_sends_state_expires", "state", "expires_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -2755,6 +2767,9 @@ class PatientPortalMyCarlosSend(Base):
     outer_record: Mapped[bytes] = mapped_column(LargeBinary(SEND_OUTER_MAX_LENGTH), nullable=False)
     chain_head: Mapped[str] = mapped_column(String(64), nullable=False)
     attachment_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The outer record's `total_size`: every sealed byte the send will hold, envelope included.
+    # The waiting-bytes quotas sum it, so a send counts in full from its create.
+    sealed_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -2808,6 +2823,30 @@ class PatientPortalMyCarlosSendPart(Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     data: Mapped[bytes] = mapped_column(LargeBinary(SEND_PART_MAX_LENGTH), nullable=False)
     stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class PatientPortalMyCarlosSendRate(Base):
+    """One device's use of one per-minute cap of the send device routes (slice 2b).
+
+    `parts` counts envelope and chunk uploads, `calls` every other send device route. The window
+    is the fixed UTC minute `minute` (unix seconds // 60); a new minute starts the count again.
+    Updated only under the device's account row lock, which every device route takes first.
+    """
+
+    __tablename__ = "patient_portal_mycarlos_send_rates"
+    __table_args__ = (
+        CheckConstraint("bucket in ('parts', 'calls')", name="ck_pp_mycarlos_send_rates_bucket"),
+        CheckConstraint("count >= 0", name="ck_pp_mycarlos_send_rates_count"),
+    )
+
+    device_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(MYCARLOS_DEVICE_FOREIGN_KEY_TARGET, ondelete="CASCADE"),
+        primary_key=True,
+    )
+    bucket: Mapped[str] = mapped_column(String(16), primary_key=True)
+    minute: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 # myCarlos document-availability notifications (carlos-portal#78, myCarlos#192): the durable

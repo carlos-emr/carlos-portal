@@ -941,6 +941,7 @@ def test_every_admission_case_gets_its_answer_from_the_real_store(
                 outer_record=record,
                 chain_head=outer["chain_head"],
                 attachment_count=outer["attachment_count"],
+                sealed_bytes=outer["total_size"],
                 created_at=outer["created_at"],
                 expires_at=outer["expires_at"],
                 state="cancelled" if mine and case["message_cancelled"] else "queued",

@@ -227,6 +227,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.patient_portal_mycarlos_upload_request_copies,
   public.patient_portal_mycarlos_upload_requests,
   public.patient_portal_mycarlos_send_parts,
+  public.patient_portal_mycarlos_send_rates,
   public.patient_portal_mycarlos_sends,
   public.patient_portal_mycarlos_link_codes,
   public.patient_portal_mycarlos_link_failures,

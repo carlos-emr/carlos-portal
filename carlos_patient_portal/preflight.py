@@ -66,6 +66,7 @@ EXPECTED_TABLE_PRIVILEGES = {
     "patient_portal_mycarlos_upload_request_copies": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_upload_requests": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_send_parts": ORDINARY_TABLE_PRIVILEGES,
+    "patient_portal_mycarlos_send_rates": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_sends": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_link_codes": ORDINARY_TABLE_PRIVILEGES,
     "patient_portal_mycarlos_link_failures": ORDINARY_TABLE_PRIVILEGES,
@@ -94,6 +95,7 @@ TABLES_WITHOUT_SEQUENCES = frozenset(
         "patient_portal_mycarlos_mailbox_devices",
         "patient_portal_mycarlos_mailbox_rates",
         "patient_portal_mycarlos_recipients",
+        "patient_portal_mycarlos_send_rates",
         "patient_portal_staff_assertion_uses",
     }
 )
