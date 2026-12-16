@@ -137,14 +137,14 @@ def staff(*permissions: str, clinic_id: str = CLINIC) -> dict[str, str]:
     )
 
 
-def device_headers(device: Device, path: str) -> dict[str, str]:
+def device_headers(device: Device, path: str, *, recipient_id: str | None = None) -> dict[str, str]:
     raw, _, query = path.partition("?")
     now = int(wall_time())
     claims = {
         "aud": ref.DEVICE_AUDIENCE,
         "iss": "mycarlos",
         "kid": device.keys.device_key_id,
-        "recipient_id": device.recipient_id,
+        "recipient_id": device.recipient_id if recipient_id is None else recipient_id,
         "jti": str(uuid4()),
         "iat": now,
         "exp": now + 60,
@@ -492,6 +492,81 @@ def test_an_unsigned_or_foreign_listing_is_a_404(portal) -> None:  # noqa: ANN00
     assert client.get(DEVICE_LIST_PATH).status_code == 404
     signed_for_other_path = device_headers(A, CAPABILITIES_PATH)
     assert client.get(DEVICE_LIST_PATH, headers=signed_for_other_path).status_code == 404
+
+
+def test_both_listings_answer_an_open_request_past_its_expiry_as_expired(portal) -> None:  # noqa: ANN001
+    """The routes, not only `upload_request_state`: a listing that answered the stored state
+    would still say `open` here."""
+    app, client = portal
+    assert (
+        client.post(STAFF_PATH.format(7001), json=create_body(A), headers=staff()).status_code
+        == 201
+    )
+    now = int(wall_time())
+    with app.state.session_factory() as session, session.begin():
+        request = session.scalars(select(PatientPortalMyCarlosUploadRequest)).one()
+        request.created_at, request.expires_at = now - 7200, now - 60
+    (listed,) = client.get(DEVICE_LIST_PATH, headers=device_headers(A, DEVICE_LIST_PATH)).json()[
+        "requests"
+    ]
+    assert listed["state"] == "expired"
+    (by_staff,) = client.get(STAFF_PATH.format(7001), headers=staff()).json()
+    assert by_staff["state"] == "expired"
+    [stored], _copies = stored_rows(app)
+    assert stored.state == "open"  # nothing wrote it: the answer is computed
+
+
+def test_the_same_create_after_its_request_ran_out_is_the_same_request(portal, monkeypatch) -> None:  # noqa: ANN001
+    """CARLOS retrying after an outage that outlasted the request is told it exists (200), not
+    that it was refused; another body under the reference is still a conflict, and a new request
+    that has run out is still refused."""
+    import carlos_patient_portal.upload_requests as store
+
+    app, client = portal
+    body = create_body(A)
+    assert client.post(STAFF_PATH.format(7001), json=body, headers=staff()).status_code == 201
+    later = datetime.fromtimestamp(body["expires_at"] + 3600, tz=UTC)
+    monkeypatch.setattr(store, "utc_now", lambda: later)
+    again = client.post(STAFF_PATH.format(7001), json=body, headers=staff())
+    assert (again.status_code, again.json()["created"]) == (200, False), again.text
+    other = client.post(STAFF_PATH.format(7001), json={**body, "max_files": 2}, headers=staff())
+    assert (other.status_code, other.json()["detail"]) == (409, "request_conflict")
+    new = client.post(
+        STAFF_PATH.format(7001),
+        json={**body, "request_ref": "Rq9876543210ZyXwVuTsRq"},
+        headers=staff(),
+    )
+    assert (new.status_code, new.json()["detail"]) == (422, "expired")
+    assert len(stored_rows(app)[0]) == 1
+
+
+@pytest.mark.parametrize("path", [CAPABILITIES_PATH, DEVICE_LIST_PATH])
+def test_the_device_routes_refuse_a_removed_device_another_recipient_and_a_disabled_account(
+    portal,  # noqa: ANN001
+    path: str,
+) -> None:
+    app, client = portal
+    # Another recipient in the assertion: 403, as the contract says, with only the code.
+    mismatch = client.get(path, headers=device_headers(A, path, recipient_id="rcp-FAKE-other"))
+    assert (mismatch.status_code, mismatch.json()) == (403, {"code": "recipient_mismatch"})
+    # A removed device: 403 device_removed.
+    with app.state.session_factory() as session, session.begin():
+        device = session.scalars(
+            select(PatientPortalMyCarlosDevice).where(
+                PatientPortalMyCarlosDevice.device_key_id == A2.keys.device_key_id
+            )
+        ).one()
+        device.status = "removed"
+    removed = client.get(path, headers=device_headers(A2, path))
+    assert (removed.status_code, removed.json()) == (403, {"code": "device_removed"})
+    # A disabled account: the generic 404, whatever its device's assertion says.
+    with app.state.session_factory() as session, session.begin():
+        account = session.scalars(
+            select(PatientPortalAccount).where(PatientPortalAccount.demographic_no == 7001)
+        ).one()
+        account.status = "disabled"
+    disabled = client.get(path, headers=device_headers(A, path))
+    assert (disabled.status_code, disabled.json()) == (404, {"detail": "not found"})
 
 
 # --- the capabilities and the inbox key statement ------------------------------------------------
