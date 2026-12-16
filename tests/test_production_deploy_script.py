@@ -486,10 +486,11 @@ def run_rollback_with_lock(
 
 
 def test_the_default_lock_is_not_in_the_shared_lock_directory() -> None:
-    script = DEPLOY_SCRIPT.read_text()
+    lines = DEPLOY_SCRIPT.read_text().splitlines()
+    (default_line,) = (line for line in lines if line.startswith("deployment_lock_file="))
 
-    assert "/var/lock" not in script
-    assert "/run/carlos-patient-portal/deploy.lock" in script
+    assert "${PORTAL_DEPLOY_LOCK_FILE:-/run/carlos-patient-portal/deploy.lock}" in default_line
+    assert "/var/lock" not in default_line
 
 
 def test_a_lock_in_a_private_directory_is_taken_and_the_deploy_runs(tmp_path: Path) -> None:

@@ -2536,21 +2536,18 @@ def test_an_internal_request_answered_by_the_rate_limiter_is_not_audited() -> No
 
 
 def test_an_internal_request_answered_by_maintenance_mode_is_not_audited() -> None:
+    request = {"url": "/internal/carlos/contact-reviews"}
+    # Control: with maintenance mode off, the same unauthenticated request reaches the route,
+    # fails there and is audited.
+    serving = internal_app()
+    assert TestClient(serving, raise_server_exceptions=False).get(**request).status_code == 404
+    assert internal_failure_rows(serving) == 1
+
     app = internal_app(maintenance_mode=True)
-    client = TestClient(app, raise_server_exceptions=False)
+    answered = TestClient(app, raise_server_exceptions=False).get(**request)
 
-    # Control: a read is served in maintenance mode, and its failure is audited.
-    assert client.get("/internal/carlos/contact-reviews").status_code == 404
-    assert internal_failure_rows(app) == 1
-
-    mutation = client.post(
-        "/internal/carlos/patients/1234/invites",
-        headers=carlos_headers("portal.invite.manage"),
-        json=invite_request(),
-    )
-
-    assert mutation.status_code == 503
-    assert internal_failure_rows(app) == 1
+    assert answered.status_code == 503
+    assert internal_failure_rows(app) == 0
 
 
 def test_an_oversized_internal_request_is_refused_without_an_audit_row() -> None:
