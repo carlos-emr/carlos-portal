@@ -199,6 +199,7 @@ jobs:
           tests/test_mycarlos_availability_dispatch_postgresql.py
           tests/test_mycarlos_availability_revocations_postgresql.py
           tests/test_mycarlos_waiting_postgresql.py
+          tests/test_payment_request_retention_postgresql.py
 
       - name: Run patient portal Playwright browser checks
         env:
