@@ -30,6 +30,11 @@ from tests.test_clinic_footer import provider, vector
 PLAIN = "FAKE Clinic footer"
 
 
+def link_with(code_point):
+    """A footer link whose address ends in one character, given by its code point."""
+    return f'<a href="https://clinic.example.test/{chr(code_point)}">link</a>'
+
+
 def snapshot_of(html, plain=PLAIN, clinic_id="clinic-a"):
     return ClinicFooterSnapshot(clinic_id, html, plain, footer_revision(html, plain, None))
 
@@ -114,8 +119,8 @@ def test_snapshot_takes_a_plain_footer_with_links_and_self_closing_tags():
         "<!-- FAKE -->footer",
         "<!DOCTYPE html>footer",
         "<?php FAKE ?>footer",
-        '<a href="https://clinic.example.test/​">link</a>',  # a format character in the link
-        '<a href="https://clinic.example.test/�">link</a>',  # a replacement character
+        link_with(0x200B),  # a format character (zero-width space) in the link
+        link_with(0xFFFD),  # a replacement character in the link
         '<a href="http://clinic.example.test/">link</a>',  # not https
         '<a href="https://clinic.example.test/" title="x">link</a>',  # a second attribute
         "<script>FAKE</script>",
@@ -139,12 +144,21 @@ def test_snapshot_takes_a_plain_footer_with_links_and_self_closing_tags():
 )
 def test_snapshot_refuses_html_outside_the_footer_policy(html):
     plain = PLAIN
-    revision = (
-        footer_revision(html, plain, None) if isinstance(html, str) and html.isascii() else "0" * 64
-    )
+    # The revision is the footer's own, whatever its characters, so that only the policy under test
+    # can refuse it; a text that cannot be written out at all has no revision to compute.
+    try:
+        revision = footer_revision(html, plain, None)
+    except (AttributeError, UnicodeError):
+        revision = "0" * 64
     with pytest.raises(ClinicFooterUnavailableError) as refused:
         ClinicFooterSnapshot("clinic-a", html, plain, revision)
     assert refused.value.reason == "content"
+
+
+def test_a_link_whose_address_has_only_plain_characters_is_taken_as_the_control():
+    # The same shape as the refused link cases, with an ordinary last character: the revision is
+    # computed the same way, so the refusals above are about the character, not the revision.
+    assert snapshot_of(link_with(ord("x"))).html == link_with(ord("x"))
 
 
 @pytest.mark.parametrize("clinic_id", ["", "clinic a", "clinic/a", "a" * 65, None, 7])
