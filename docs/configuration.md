@@ -661,6 +661,7 @@ feature or credential is absent until it is given.
 | `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | `int` | `60` | 1–3600 | Window of the coarse per-client request limit. |
 | `PATIENT_PORTAL_MAINTENANCE_MODE` | `bool` | `false` |  | Answers every request with a 503 (a notice page in a browser, JSON for APIs, an OperationOutcome for FHIR), except health and readiness, the notice's static files and language selection. |
 | `PATIENT_PORTAL_MAINTENANCE_RETRY_AFTER_SECONDS` | `int` | `300` | 60–86400 | `Retry-After` sent in maintenance mode. |
+| `PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS` | `int` | `7` | 7–50 | Calendar years a paid, withdrawn or expired payment request is kept before `cleanup-transient-auth` deletes it. CRA requires business records for 6 years after the end of the tax year they relate to; 7 adds a year's margin and is also the floor. Open requests are never deleted. |
 | `PATIENT_PORTAL_RATE_LIMIT_MAX_BUCKETS` | `int` | `10000` | 100–1000000 | Most client buckets the in-memory limiter keeps. |
 | `PATIENT_PORTAL_TRUSTED_CLIENT_IP_HEADER` | `Optional[Literal['x-forwarded-for', 'x-real-ip']]` | unset |  | `x-forwarded-for` or `x-real-ip`: the header a trusted proxy sets with the client address. Set with the CIDRs, or neither. |
 | `PATIENT_PORTAL_TRUSTED_PROXY_CIDRS` | `str \| None` | unset |  | Comma-separated proxy networks whose client-IP header is believed. |

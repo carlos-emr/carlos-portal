@@ -137,8 +137,43 @@ unpaid payment request stays in the patient's messages. A payment request create
 from its confirm. After it, the payment request is `expired` and drops out of the patient's view;
 CARLOS still lists it.
 
-Scheduled cleanup has no age limit for stored payment requests, including requests that expired
-unseen. CARLOS uses the stored operation to recognize retries and reconcile late reports.
+## How long the portal keeps a payment request
+
+The portal keeps a payment request that was paid, withdrawn or has expired for
+`PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS` (default 7, from 7 to 50) calendar years, counted
+from the day it was paid, withdrawn, or (for one nobody paid or withdrew) expired, including a
+request that expired unseen because CARLOS never confirmed it. The scheduled
+`cleanup-transient-auth` then deletes it, and an old paid request stops appearing in the patient's
+messages when it goes. CARLOS, not the portal, is the clinic's record of the payment; the portal's
+row only lets the patient see what they were asked to pay.
+
+Why seven: the Canada Revenue Agency requires business records for six years after the end of the
+tax year they relate to, so a request made in January is needed until the end of that year plus six
+more, and seven years from the day it ended covers that with a year's margin. It is also the floor:
+a shorter window could delete something the clinic must still be able to produce, so a smaller
+value is refused at startup. A clinic whose own records policy is longer raises it.
+
+- A request that is still open (sent or read and not yet past its expiry) is never deleted, however
+  old, and neither is one that ended inside the window.
+- Each run deletes at most `--batch-size` requests (default 1000), lowest id first, which is the
+  order they were created in, not the order they ended in, so a first run over a large backlog
+  takes several scheduled runs. A run with nothing to delete changes nothing and writes nothing,
+  so repeating it is safe.
+- A withdrawn request that the settlement job replaced is deleted on its own date, like any other.
+  Its replacement is untouched and keeps working: the replacement's link to the deleted request is
+  cleared (the database sets it to empty). Only a retry of that replacement's create, years later,
+  is refused as naming no withdrawn request, as for any request the portal no longer holds.
+- A run that deletes any writes one `payment_request.purge` audit event with only the counts by
+  state (`paid=`, `withdrawn=`, `expired=`), never an invoice reference, a patient number or an
+  amount. `cleanup-transient-auth --dry-run` reports `payment_requests=` as what one live run would
+  delete now, so at most `--batch-size`, and writes nothing. The audit events of the requests themselves are pruned separately by
+  `prune-audit`.
+- A report that a deleted request was paid, or a create retried after its row went, answers
+  "not found", like any request the portal never held. CARLOS keeps the stored operation to
+  recognize retries and reconcile late reports for as long as the portal still holds the request.
+- The cleanup runs as the runtime database role, which therefore has `DELETE` on
+  `patient_portal_payment_requests` (see `deploy/postgresql-audit-roles.sql`); apply that file again
+  after upgrading, or the readiness check reports the missing privilege.
 
 ## Listing a patient's payment requests (CARLOS staff)
 
