@@ -81,6 +81,8 @@ from carlos_patient_portal.models import (
     PatientPortalSignupRequest,
     utc_now,
 )
+from carlos_patient_portal.mycarlos_sends import expire_uncollected_sends
+from carlos_patient_portal.payment_request_retention import purge_retained_payment_requests
 from carlos_patient_portal.self_signup import (
     MAX_SIGNUP_HEALTH_CARD_WINDOW,
     SIGNUP_CARD_PURGE_MARGIN,
@@ -118,6 +120,14 @@ class TransientCleanupResult:
     # Identity proofs of finished invites that a transition had not already wiped (not rows).
     invite_proofs: int = 0
     approval_codes: int = 0
+    # Paid, withdrawn and expired payment requests past their retention (#229), not a TTL: the
+    # window is PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS, so this is 0 unless the caller
+    # passes it.
+    payment_requests: int = 0
+    # myCarlos sends past their own time: queued or never collected, now `expired` (rows kept
+    # as tombstones, parts deleted); and collected ones whose parts went (not rows).
+    mycarlos_sends_expired: int = 0
+    mycarlos_sends_emptied: int = 0
 
     @property
     def total(self) -> int:
@@ -136,6 +146,9 @@ class TransientCleanupResult:
             + self.signup_card_attempts
             + self.invite_proofs
             + self.approval_codes
+            + self.payment_requests
+            + self.mycarlos_sends_expired
+            + self.mycarlos_sends_emptied
         )
 
 
@@ -243,6 +256,7 @@ def cleanup_transient_auth_rows(
     batch_size: int = DEFAULT_AUDIT_PRUNE_BATCH_SIZE,
     dry_run: bool = False,
     now: datetime | None = None,
+    payment_request_retention_years: int | None = None,
 ) -> TransientCleanupResult:
     """Delete expired transient rows, and appointment data the moment it is no longer needed.
 
@@ -257,6 +271,11 @@ def cleanup_transient_auth_rows(
     could otherwise delete a row a worker still counts. Each submission already deletes rows past
     its own window, so this only bounds what a quiet portal keeps. When a clinic is supplied,
     clear its expired approval codes independently of clinic polling and the retention cutoff.
+    When `payment_request_retention_years` is given, also delete paid, withdrawn and expired
+    payment requests that ended longer ago than that (see `payment_request_retention`).
+
+    myCarlos sends past their own `expires_at` end at the first run after it, whatever the
+    retention window (`expire_uncollected_sends`); their rows stay as tombstones.
     """
     normalized_batch_size = normalize_prune_batch_size(batch_size)
     current_time = now or utc_now()
@@ -516,6 +535,28 @@ def cleanup_transient_auth_rows(
             limit=normalized_batch_size,
             dry_run=dry_run,
         )
+    if payment_request_retention_years is not None:
+        # Not part of the transient-row retention above: paid, withdrawn and expired payment
+        # requests are kept for the configured number of years, and open ones are never deleted.
+        counts["payment_requests"] = purge_retained_payment_requests(
+            session,
+            retention_years=payment_request_retention_years,
+            batch_size=normalized_batch_size,
+            clinic_id=clinic_id,
+            dry_run=dry_run,
+            now=current_time,
+        ).total
+    # Whatever the retention window and whether sending is on: ciphertext is kept only for the
+    # send's own time (mycarlos_sends.expire_uncollected_sends).
+    sends = expire_uncollected_sends(
+        session,
+        now=int(current_time.timestamp()),
+        limit=normalized_batch_size,
+        clinic_id=clinic_id,
+        dry_run=dry_run,
+    )
+    counts["mycarlos_sends_expired"] = sends.expired
+    counts["mycarlos_sends_emptied"] = sends.emptied
     return TransientCleanupResult(**counts)
 
 

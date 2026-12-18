@@ -223,6 +223,12 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.patient_portal_mycarlos_mailbox_proofs,
   public.patient_portal_mycarlos_mailbox_rates,
   public.patient_portal_mycarlos_devices,
+  public.patient_portal_mycarlos_inbox_key_statements,
+  public.patient_portal_mycarlos_upload_request_copies,
+  public.patient_portal_mycarlos_upload_requests,
+  public.patient_portal_mycarlos_send_parts,
+  public.patient_portal_mycarlos_send_rates,
+  public.patient_portal_mycarlos_sends,
   public.patient_portal_mycarlos_link_codes,
   public.patient_portal_mycarlos_link_failures,
   public.patient_portal_mycarlos_push_handles,
@@ -230,6 +236,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.patient_portal_mycarlos_waiting_keys,
   public.patient_portal_outbound_deliveries,
   public.patient_portal_password_reset_tokens,
+  public.patient_portal_payment_requests,
   public.patient_portal_sessions,
   public.patient_portal_signup_card_attempts,
   public.patient_portal_signup_requests,
@@ -237,10 +244,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.patient_portal_unlock_secrets
 TO :"runtime_role";
 
--- The runtime creates, reads and updates payment requests. Withdrawal and payment retain the row.
-GRANT SELECT, INSERT, UPDATE ON TABLE
-  public.patient_portal_payment_requests
-TO :"runtime_role";
+-- Payment requests are in the list above. Withdrawal and payment retain the row; only the
+-- scheduled cleanup (`cleanup-transient-auth`, which runs as the runtime role, as it does for every
+-- other transient table) deletes one, and only a paid, withdrawn or expired one more than
+-- PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS (seven) past its end.
 
 GRANT USAGE, SELECT ON SEQUENCE
   public.patient_portal_accounts_id_seq,
@@ -259,6 +266,10 @@ GRANT USAGE, SELECT ON SEQUENCE
   public.patient_portal_mycarlos_mailbox_events_id_seq,
   public.patient_portal_mycarlos_mailbox_proofs_id_seq,
   public.patient_portal_mycarlos_devices_id_seq,
+  public.patient_portal_mycarlos_upload_request_copies_id_seq,
+  public.patient_portal_mycarlos_upload_requests_id_seq,
+  public.patient_portal_mycarlos_send_parts_id_seq,
+  public.patient_portal_mycarlos_sends_id_seq,
   public.patient_portal_mycarlos_link_codes_id_seq,
   public.patient_portal_mycarlos_link_failures_id_seq,
   public.patient_portal_mycarlos_push_handles_id_seq,

@@ -109,6 +109,14 @@ DEFAULT_AUDIT_RETENTION_DAYS = 25 * 366
 # Not zero: a clinic acting on a deletion obligation still needs enough trail to investigate a
 # live incident, and a value under a month makes the security log useless for that.
 MIN_AUDIT_RETENTION_DAYS = 30
+# How long a paid, withdrawn or expired payment request is kept before the cleanup job deletes it.
+# CRA requires business records for 6 years after the end of the tax year they relate to, so a
+# request made on 1 January is needed until the end of that year plus 6; seven calendar years from
+# the date the request ended covers that with a year's margin. The floor is the default: a shorter
+# window could delete a record the clinic still has to produce, so it is not offered. Open
+# requests are never deleted, whatever their age.
+DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS = 7
+MAX_PAYMENT_REQUEST_RETENTION_YEARS = 50
 # Loopback only: a Host header an attacker could poison into a patient-visible link is useless if
 # it points back at the patient's own machine. Real deployments add pod IPs/service names here.
 # "[::1]" was listed here and could never match. Starlette's TrustedHostMiddleware derives the host
@@ -396,6 +404,11 @@ class Settings(BaseSettings):
     # portal lists and takes only v1. Turn it on only once this clinic's CARLOS takes v2: an app
     # signs v2 when the portal lists it, and an older CARLOS can't approve a v2 request.
     mycarlos_approval_contract_v2_enabled: bool = False
+    # Patients send to the clinic from myCarlos (mycarlos-send/1, carlos-portal#282): the
+    # deployment's ceiling. Off by default, and while off none of its routes is registered, so
+    # the send capabilities answer 404 and the app offers no Send. It stays off until the whole
+    # flow works end to end. Needs delivery on (devices sign their requests the same way).
+    mycarlos_send_enabled: bool = False
     # myCarlos document-availability notifications (carlos-portal#78, myCarlos#192). Off by
     # default. With PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED it registers the device enrollment
     # and revocation routes (P1, P4); with _MAILBOX_ENABLED too, each new mailbox copy queues a
@@ -642,6 +655,12 @@ class Settings(BaseSettings):
     auth_rate_limit_window_seconds: int = Field(default=60, ge=1, le=60 * 60)
     auth_rate_limit_max_requests: int = Field(default=10, ge=1, le=100)
     rate_limit_max_buckets: int = Field(default=10_000, ge=100, le=1_000_000)
+    # A second, coarser tier of the request limiter: every IPv6 client address shares one bucket
+    # per network of this prefix length, at CLIENT_NETWORK_BUDGET_FACTOR times the per-address
+    # budget (#208). A client is usually handed a whole /64, so a per-address limit alone is spent
+    # by choosing another address. 128 turns the tier off. Never below /48: a shorter prefix would
+    # pool unrelated clinics' patients into one bucket.
+    client_ipv6_prefix: int = Field(default=64, ge=48, le=128)
     # Retention law cuts both ways: PHIPA/PIPEDA set a *minimum*, but privacy law and clinic policy
     # can create deletion obligations the portal must not make unimplementable. The default is the
     # safe one and shortening it requires an explicit, audited opt-in rather than direct SQL.
@@ -651,6 +670,13 @@ class Settings(BaseSettings):
         le=100 * 366,
     )
     allow_short_audit_retention: bool = False
+    # Whole calendar years, counted from the day a request was paid, withdrawn or expired. See
+    # DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS for why seven is both the default and the floor.
+    payment_request_retention_years: int = Field(
+        default=DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS,
+        ge=DEFAULT_PAYMENT_REQUEST_RETENTION_YEARS,
+        le=MAX_PAYMENT_REQUEST_RETENTION_YEARS,
+    )
     maintenance_mode: bool = False
     maintenance_retry_after_seconds: int = Field(default=5 * 60, ge=60, le=24 * 60 * 60)
 
@@ -1746,6 +1772,8 @@ class Settings(BaseSettings):
             from carlos_patient_portal.public_portal_base import normalize_portal
 
             normalize_portal(self.public_base_url)
+        if self.mycarlos_send_enabled and not self.mycarlos_delivery_enabled:
+            raise ValueError("myCarlos sending requires myCarlos delivery to be enabled")
         self.validate_audit_retention_policy()
         self.validate_secret_policy()
         self.validate_required_production_services()

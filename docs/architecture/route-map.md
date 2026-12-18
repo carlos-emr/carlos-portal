@@ -30,6 +30,7 @@ settings (see [Configuration](../configuration.md#every-setting)):
 | myCarlos mailbox routes | delivery and `PATIENT_PORTAL_MYCARLOS_MAILBOX_ENABLED=true` |
 | myCarlos device approval routes | delivery, mailbox and `PATIENT_PORTAL_MYCARLOS_APPROVAL_ENABLED=true` |
 | myCarlos availability (notification) routes | delivery and `PATIENT_PORTAL_MYCARLOS_AVAILABILITY_ENABLED=true` |
+| myCarlos send routes (upload requests, send capabilities, inbox key statement, sends and their upload-sync collection) | delivery and `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED=true` |
 
 A route that is not registered answers as an unknown path (404).
 
@@ -149,6 +150,15 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/api/mycarlos/device/remove` | `mycarlos_link_pickup` | `routes/mycarlos.py` `remove_mycarlos_device` |
 | GET | `/api/mycarlos/link` | `mycarlos_link_pickup` | `routes/mycarlos.py` `recover_mycarlos_link` |
 | POST | `/api/mycarlos/link` | `mycarlos_link_pickup` | `routes/mycarlos.py` `link_mycarlos_device` |
+| GET | `/api/mycarlos/send-capabilities` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `send_capabilities` |
+| POST | `/api/mycarlos/sends` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `create_send_route` |
+| GET | `/api/mycarlos/sends/{message_id}` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `get_send` |
+| PUT | `/api/mycarlos/sends/{message_id}/attachments/{attachment}/chunks/{chunk}` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `put_chunk` |
+| POST | `/api/mycarlos/sends/{message_id}/cancel` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `cancel_send_route` |
+| POST | `/api/mycarlos/sends/{message_id}/complete` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `complete_send_route` |
+| PUT | `/api/mycarlos/sends/{message_id}/envelope` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `put_envelope` |
+| GET | `/api/mycarlos/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `list_device_upload_requests` |
+| POST | `/api/mycarlos/upload-requests/{request_ref}/decline` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `decline_upload_request_route` |
 
 ### CARLOS-facing internal API (`/internal/carlos`)
 
@@ -173,6 +183,12 @@ The Module column below gives the `PortalModule` value, or "always on".
 | PUT | `/internal/carlos/mycarlos/device-approval-requests/{request_id}/codes/{attempt}/consumed` | `mycarlos_link_pickup` | `routes/mycarlos_approval.py` `consumed` |
 | PUT | `/internal/carlos/mycarlos/device-approval-requests/{request_id}/decision` | `mycarlos_link_pickup` | `routes/mycarlos_approval.py` `decision` |
 | GET | `/internal/carlos/mycarlos/device-approvals` | `mycarlos_link_pickup` | `routes/mycarlos_approval.py` `approvals` |
+| PUT | `/internal/carlos/mycarlos/send/inbox-key-statement` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `internal_publish_inbox_key_statement` |
+| POST | `/internal/carlos/mycarlos/sends/claim` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_claim_sends` |
+| GET | `/internal/carlos/mycarlos/sends/{send_id}/attachments/{attachment}/chunks/{chunk}` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_send_chunk` |
+| GET | `/internal/carlos/mycarlos/sends/{send_id}/envelope` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_send_envelope` |
+| POST | `/internal/carlos/mycarlos/sends/{send_id}/result` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_send_result` |
+| POST | `/internal/carlos/mycarlos/upload-requests/closed` | `mycarlos_link_pickup` | `routes/mycarlos_send_internal.py` `internal_closed_upload_requests` |
 | GET | `/internal/carlos/patients/{demographic_no}/booking-eligibility` | `clinic_messages` | `internal_routes.py` `internal_get_booking_eligibility` |
 | GET | `/internal/carlos/patients/{demographic_no}/booking-prompts` | `clinic_messages` | `internal_routes.py` `internal_list_booking_prompts` |
 | POST | `/internal/carlos/patients/{demographic_no}/booking-prompts` | `clinic_messages` | `internal_routes.py` `internal_create_booking_prompt` |
@@ -193,6 +209,8 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/internal/carlos/patients/{demographic_no}/unlock` | always on | `internal_routes.py` `internal_unlock_account` |
 | POST | `/internal/carlos/patients/{demographic_no}/system-payment-requests` | `payment_requests` | `routes/payment_requests_internal.py` `internal_job_create_payment_request` |
 | POST | `/internal/carlos/patients/{demographic_no}/unlock-secrets` | `document_passwords` | `internal_routes.py` `internal_create_unlock_secret` |
+| GET | `/internal/carlos/patients/{demographic_no}/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `internal_list_upload_requests` |
+| POST | `/internal/carlos/patients/{demographic_no}/upload-requests` | `patient_send_requested` | `routes/mycarlos_send.py` `internal_create_upload_request` |
 | POST | `/internal/carlos/payment-requests/{request_id}/confirm` | `payment_requests` | `routes/payment_requests_internal.py` `internal_confirm_payment_request` |
 | POST | `/internal/carlos/payment-requests/{request_id}/paid` | `payment_requests` | `routes/payment_requests_internal.py` `internal_mark_payment_request_paid` |
 | POST | `/internal/carlos/payment-requests/{request_id}/withdraw` | `payment_requests` | `routes/payment_requests_internal.py` `internal_withdraw_payment_request` |
@@ -204,6 +222,7 @@ The Module column below gives the `PortalModule` value, or "always on".
 | POST | `/internal/carlos/signup-requests/{request_id}/result` | `self_signup` | `routes/signup_internal.py` `internal_record_signup_result` |
 | POST | `/internal/carlos/unlock-secrets/{unlock_secret_id}/publish` | `document_passwords` | `internal_routes.py` `internal_publish_unlock_secret` |
 | POST | `/internal/carlos/unlock-secrets/{unlock_secret_id}/revoke` | `document_passwords` | `internal_routes.py` `internal_revoke_unlock_secret` |
+| POST | `/internal/carlos/upload-requests/{request_ref}/withdraw` | `mycarlos_link_pickup` | `routes/mycarlos_send.py` `internal_withdraw_upload_request` |
 
 ### FHIR read API (`/fhir`)
 

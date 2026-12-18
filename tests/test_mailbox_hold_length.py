@@ -27,7 +27,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from pydantic import ValidationError
-from sqlalchemy import inspect, select, text
+from sqlalchemy import event, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 from carlos_patient_portal.mailbox import device_max_hold
@@ -366,6 +366,40 @@ def test_every_404_on_the_holds_read_is_also_a_404_on_the_upload(mailbox):
     body = upload_body(7 * DAY)
     refused = client.post(other_upload, content=body, headers=job_headers(other_upload, body=body))
     assert refused.status_code == 404
+
+
+@pytest.mark.parametrize("number", [0, -1, 2147483648, 99999999999])
+def test_a_patient_number_outside_the_database_range_is_a_404_without_looking_it_up(
+    mailbox, number
+):
+    """A number a 32-bit column cannot hold must not reach the query (PostgreSQL would answer
+    with an error, not a 404, and CARLOS would read that as something other than "unknown")."""
+    app, client = mailbox
+    seen: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        # Only reads: the job-request log insert names the patient number as a column on every call.
+        if statement.lstrip().upper().startswith("SELECT"):
+            seen.append(statement)
+
+    event.listen(app.state.database_engine, "before_cursor_execute", record)
+    try:
+        in_range = read_holds(client, "/internal/carlos/patients/6002/mycarlos/device-holds")
+        in_range_lookups = [each for each in seen if "demographic_no" in each]
+        seen.clear()
+        out_of_range = read_holds(
+            client, f"/internal/carlos/patients/{number}/mycarlos/device-holds"
+        )
+        out_of_range_lookups = [each for each in seen if "demographic_no" in each]
+    finally:
+        event.remove(app.state.database_engine, "before_cursor_execute", record)
+
+    expected = (404, {"detail": "portal account not found"})
+    assert (in_range.status_code, in_range.json()) == expected
+    assert (out_of_range.status_code, out_of_range.json()) == expected
+    # Control: an in-range unknown number is looked up; an out-of-range one never is.
+    assert in_range_lookups
+    assert out_of_range_lookups == []
 
 
 def test_another_clinics_patient_is_not_found_on_the_holds_read(mailbox):

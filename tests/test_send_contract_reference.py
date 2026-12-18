@@ -15,9 +15,10 @@
 
 """The `mycarlos-send/1` contract draft: the fixture is reproducible and matches the document.
 
-Contract only: no server code exists. The reference validators in the generator are the contract in
-code; these tests re-run them over the fixture's lists, pin EXACTLY which cases are accepted, and
-check the one end-to-end vector and the properties the document claims.
+The reference validators in the generator are the contract in code (the portal's own upload
+request code is tested in test_mycarlos_send_requests.py); these tests re-run them over the
+fixture's lists, pin EXACTLY which cases are accepted, and check the one end-to-end vector and the
+properties the document claims.
 """
 
 import hashlib
@@ -1039,3 +1040,28 @@ def test_switching_requested_sending_back_on_does_not_revive_a_cancelled_retry()
     resumed = reask(previous_decision=cancelled, retries_issued=1, now=3700)
     assert resumed == "cancelled"
     assert reask(previous_decision=resumed, retries_issued=1, now=3701) == "cancelled"
+
+
+# Frozen at approval (14 Dec 2026): a change to any signed or sealed object is mycarlos-send/2.
+# `test_the_fixture_is_exactly_what_the_generator_makes` proves the file matches the generator,
+# but a generator change would move both together; this pin makes the freeze enforceable. myCarlos
+# (src-tauri/src/send_contract/fixture_tests.rs) and CARLOS
+# (PortalMyCarlosSendContractFixtureUnitTest) pin the same SHA-256 of their byte-identical copies.
+FROZEN_SHA256 = "931fea4110574fad981cb4a6b06c53af16f98341055c2e51c3f36b1d3c2ddb16"
+
+
+def test_the_fixture_is_the_frozen_v1_bytes_the_other_repositories_pin():
+    assert hashlib.sha256(FIXTURE_PATH.read_bytes()).hexdigest() == FROZEN_SHA256
+
+
+def test_identifiers_with_a_trailing_line_feed_are_refused():
+    # The patterns end in `$`, which `re.match` lets match before a final line feed; the
+    # reference uses `fullmatch`, so only the exact characters pass.
+    assert reference.id_text(reference.CLINIC_ID)
+    assert not reference.id_text(reference.CLINIC_ID + "\n")
+    assert reference.uuid4(reference.MESSAGE_ID)
+    assert not reference.uuid4(reference.MESSAGE_ID + "\n")
+    now = reference.REQUEST_CREATED_AT + 60
+    assert reference.check_request(reference.request_object(), now) is None
+    trailing = reference.request_object(request_ref=reference.REQUEST_REF + "\n")
+    assert reference.check_request(trailing, now) == "bad_ref"

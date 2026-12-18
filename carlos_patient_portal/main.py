@@ -22,6 +22,7 @@ and outbound delivery in `notifications.py`.
 
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -45,6 +46,10 @@ from starlette.types import Scope
 
 from carlos_patient_portal.accounts import ActivationRateLimit
 from carlos_patient_portal.audit import hash_sensitive_reference, record_audit_event
+from carlos_patient_portal.audit_budget import (
+    AUDIT_REASON_AUTHENTICATION_FAILED_SUPPRESSED,
+    AuditFailureBudget,
+)
 from carlos_patient_portal.auth import (
     AuthenticatedPortalSession,
     PasswordHashUnusableError,
@@ -65,7 +70,10 @@ from carlos_patient_portal.database import (
 )
 from carlos_patient_portal.email_delivery import PortalEmailSender, build_portal_email_sender
 from carlos_patient_portal.i18n import portal_text
-from carlos_patient_portal.internal_routes import register_carlos_internal_routes
+from carlos_patient_portal.internal_routes import (
+    register_carlos_internal_routes,
+    register_internal_failure_audit,
+)
 from carlos_patient_portal.invites import normalize_staff_actor
 from carlos_patient_portal.models import (
     AUDIT_ACTOR_TYPE_PATIENT,
@@ -101,6 +109,7 @@ from carlos_patient_portal.routes.portal import (
 from carlos_patient_portal.routes.public import register_public_routes
 from carlos_patient_portal.routes.signup import register_signup_routes
 from carlos_patient_portal.runtime import (
+    CLIENT_NETWORK_BUDGET_FACTOR,
     FhirApiError,
     InMemoryRateLimiter,
     PortalOperationalMetrics,
@@ -144,6 +153,7 @@ from carlos_patient_portal.web_support import (
     create_csrf_token,
     fhir_operation_outcome_response,
     first_form_value,
+    get_request_client_network,
     get_request_client_reference,
     get_urlencoded_form_values,
     index_template_context,
@@ -184,7 +194,34 @@ _AUTH_POST_RATE_LIMIT_FLOWS = {
     "/auth/password-reset/complete": "password-reset-complete",
     "/auth/mfa/verify": "mfa-verify",
     "/auth/mfa/resend": "mfa-resend",
+    # Signed in, but each checks the current password (Argon2id, under the account's row lock) or
+    # a code, or sends one, so each gets the auth budget in its own bucket instead of the general
+    # one (#194, #216).
+    "/portal/account/contact": "account-contact",
+    "/portal/account/contact/confirm-phone": "account-contact-confirm-phone",
+    "/portal/account/contact/resend-phone": "account-contact-resend-phone",
+    "/portal/account/password": "account-password",
+    "/portal/account/mfa": "account-mfa",
+    "/portal/mycarlos/mfa": "mycarlos-mfa",
 }
+# Revealing an email password checks the current password too; the record id is part of the path,
+# so these are matched by pattern. The page and the API share one bucket: one password check each.
+# The id is any one segment, not only digits: the route's int parameter also takes "+7", "7.0",
+# "1_0" and padded spellings, and a spelling it refuses costs one request of this budget, no more.
+_AUTH_POST_RATE_LIMIT_PATTERNS = (
+    (re.compile(r"/(?:api/patient|portal)/email-passwords/[^/]+/reveal"), "email-password-reveal"),
+)
+
+
+def _auth_post_rate_limit_flow(path: str) -> str | None:
+    """The auth-budget bucket name of a POST to `path`, or None for the general budget."""
+    flow = _AUTH_POST_RATE_LIMIT_FLOWS.get(path)
+    if flow is not None:
+        return flow
+    for pattern, name in _AUTH_POST_RATE_LIMIT_PATTERNS:
+        if pattern.fullmatch(path):
+            return name
+    return None
 
 
 class _PortalStaticFiles(StaticFiles):
@@ -265,6 +302,16 @@ def build_portal_runtime(
         max_requests=settings.auth_rate_limit_max_requests,
         max_buckets=settings.rate_limit_max_buckets,
     )
+    network_rate_limiter = InMemoryRateLimiter(
+        window_seconds=settings.global_rate_limit_window_seconds,
+        max_requests=settings.global_rate_limit_max_requests * CLIENT_NETWORK_BUDGET_FACTOR,
+        max_buckets=settings.rate_limit_max_buckets,
+    )
+    auth_network_rate_limiter = InMemoryRateLimiter(
+        window_seconds=settings.auth_rate_limit_window_seconds,
+        max_requests=settings.auth_rate_limit_max_requests * CLIENT_NETWORK_BUDGET_FACTOR,
+        max_buckets=settings.rate_limit_max_buckets,
+    )
     metrics = PortalOperationalMetrics()
     return PortalRuntime(
         settings=settings,
@@ -283,6 +330,8 @@ def build_portal_runtime(
         auth_policy=auth_policy,
         rate_limiter=rate_limiter,
         auth_rate_limiter=auth_rate_limiter,
+        network_rate_limiter=network_rate_limiter,
+        auth_network_rate_limiter=auth_network_rate_limiter,
         email_sender=(
             email_sender if email_sender is not None else build_portal_email_sender(settings)
         ),
@@ -716,9 +765,7 @@ def register_security_middleware(app: FastAPI, runtime: PortalRuntime) -> None:
             is_mycarlos_link = path == MYCARLOS_LINK_PATH
             # Classify the canonical path before parsing recovery or MFA bodies. Each flow
             # uses the existing per-process auth budget independently of login and linking.
-            auth_post_flow = (
-                _AUTH_POST_RATE_LIMIT_FLOWS.get(path) if request.method == "POST" else None
-            )
+            auth_post_flow = _auth_post_rate_limit_flow(path) if request.method == "POST" else None
             limiter = (
                 runtime.auth_rate_limiter
                 if is_login or is_mycarlos_link or auth_post_flow is not None
@@ -726,14 +773,29 @@ def register_security_middleware(app: FastAPI, runtime: PortalRuntime) -> None:
             )
             client_reference = get_request_client_reference(request, settings)
             if is_login:
-                bucket = f"login:{client_reference}"
+                bucket_prefix = "login:"
             elif is_mycarlos_link:
-                bucket = f"mycarlos-link:{client_reference}"
+                bucket_prefix = "mycarlos-link:"
             elif auth_post_flow is not None:
-                bucket = f"{auth_post_flow}:{client_reference}"
+                bucket_prefix = f"{auth_post_flow}:"
             else:
-                bucket = client_reference
+                bucket_prefix = ""
+            bucket = f"{bucket_prefix}{client_reference}"
             retry_after_seconds = limiter.consume(bucket)
+            network_limiter = (
+                runtime.auth_network_rate_limiter
+                if limiter is runtime.auth_rate_limiter
+                else runtime.network_rate_limiter
+            )
+            if retry_after_seconds is None and network_limiter is not None:
+                # The second tier (#208): an IPv6 client's address is one of 2**64 in its network,
+                # so the per-address bucket above is spent by choosing another. Charged only for
+                # a request the first tier let through, to the same flow's bucket name.
+                client_network = get_request_client_network(request, settings)
+                if client_network != client_reference:
+                    retry_after_seconds = network_limiter.consume(
+                        f"{bucket_prefix}{client_network}"
+                    )
             if retry_after_seconds is None:
                 response = await call_next(request)
             elif path.startswith(FHIR_PATH_PREFIX):
@@ -857,26 +919,127 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
             raise HTTPException(status_code=401, detail=AUTHENTICATION_REQUIRED_DETAIL)
         return supplied_token.strip()
 
-    def reject_portal_authentication(request: Request, session: Session) -> None:
-        record_audit_event(
-            session,
-            event_type=AUDIT_EVENT_LOGIN,
-            outcome=AUDIT_OUTCOME_FAILURE,
-            actor_type=AUDIT_ACTOR_TYPE_PATIENT,
-            client_reference_hash=hash_sensitive_reference(
-                runtime.audit_hash_secret,
-                "portal_client",
-                get_request_client_reference(request, settings),
-            ),
-            reason="authentication_failed",
+    portal_failure_budget = AuditFailureBudget()
+    fhir_failure_budget = AuditFailureBudget()
+    missing_header_log_budget = AuditFailureBudget(free_rows_per_client=1)
+
+    def note_request_without_authorization(request: Request) -> None:
+        """Count a request that carries no Authorization header; it writes no audit row (#209).
+
+        Such a request proves nothing about who sent it and costs nothing to repeat, so a row per
+        request let any client fill a 25-year table at the request limiter's rate. It is counted
+        in the operational metrics, and logged once per client per window.
+        """
+        runtime.operational_metrics.record_failure("authorization_header_missing")
+        # Keyed by the client's network, not its address: an IPv6 client sending each request
+        # from a new address in its /64 would otherwise get a fresh window every time (#208).
+        client_hash = hash_sensitive_reference(
+            runtime.audit_hash_secret,
+            "portal_client",
+            get_request_client_network(request, settings),
         )
+        decision = missing_header_log_budget.admit(client_hash)
+        for summary in decision.summaries:
+            logger.warning(
+                "Requests without an Authorization header: client=%s count=%d (window ended)",
+                summary.client[:12],
+                summary.count + 1,
+            )
+        if decision.write_row:
+            logger.warning(
+                "Request without an Authorization header refused: client=%s", client_hash[:12]
+            )
+
+    def record_refused_bearer(
+        session: Session,
+        *,
+        budget: AuditFailureBudget,
+        event_type: str,
+        client_domain: str,
+        request: Request,
+        resource_type: str | None,
+    ) -> None:
+        """Audit a refused bearer token within the client's budget (#209).
+
+        The first few refusals of a client in each window are ordinary rows. The rest are folded:
+        each ended window of a client gets one ``authentication_failed_suppressed`` row whose
+        ``resource_id`` carries the count (no schema change), written by the next refusal to
+        reach this process. The first suppression of a window is also logged, so a count held in
+        memory at a restart is not the only trace of it.
+        """
+        client_hash = hash_sensitive_reference(
+            runtime.audit_hash_secret,
+            client_domain,
+            get_request_client_reference(request, settings),
+        )
+        # The budget is keyed by the client's network (the address itself for IPv4), so rotating
+        # through the addresses of an IPv6 /64 spends one budget (#208). A written row keeps the
+        # per-address hash; a summary row carries the budget's key, the hash of the network.
+        budget_key = hash_sensitive_reference(
+            runtime.audit_hash_secret,
+            client_domain,
+            get_request_client_network(request, settings),
+        )
+        decision = budget.admit(budget_key)
+        for summary in decision.summaries:
+            record_audit_event(
+                session,
+                event_type=event_type,
+                outcome=AUDIT_OUTCOME_FAILURE,
+                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
+                client_reference_hash=summary.client,
+                resource_type=resource_type,
+                resource_id=f"suppressed={summary.count}",
+                reason=AUDIT_REASON_AUTHENTICATION_FAILED_SUPPRESSED,
+            )
+        if decision.write_row:
+            record_audit_event(
+                session,
+                event_type=event_type,
+                outcome=AUDIT_OUTCOME_FAILURE,
+                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
+                client_reference_hash=client_hash,
+                resource_type=resource_type,
+                reason="authentication_failed",
+            )
+        else:
+            runtime.operational_metrics.record_failure("audit_failure_suppressed")
+            if decision.first_suppressed:
+                logger.warning(
+                    "Refused bearer tokens past the audit budget: client=%s event=%s",
+                    client_hash[:12],
+                    event_type,
+                )
         session.commit()
+
+    def record_refused_fhir_bearer(request: Request, session: Session) -> None:
+        record_refused_bearer(
+            session,
+            budget=fhir_failure_budget,
+            event_type=AUDIT_EVENT_FHIR_SEARCH,
+            client_domain="fhir_client",
+            request=request,
+            resource_type=_request_application_path(request).split("/")[2][:64],
+        )
+
+    def reject_portal_authentication(request: Request, session: Session) -> None:
+        record_refused_bearer(
+            session,
+            budget=portal_failure_budget,
+            event_type=AUDIT_EVENT_LOGIN,
+            client_domain="portal_client",
+            request=request,
+            resource_type=None,
+        )
 
     def get_authenticated_portal_session(
         request: Request,
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         authorization: Annotated[str | None, Header()] = None,
     ) -> AuthenticatedPortalSession:
+        if not (authorization or "").strip():
+            note_request_without_authorization(request)
+            raise HTTPException(status_code=401, detail=AUTHENTICATION_REQUIRED_DETAIL)
         scheme, _, supplied_token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not supplied_token.strip():
             reject_portal_authentication(request, session)
@@ -902,22 +1065,16 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
         session: Annotated[Session, function_scoped_database_dependency(get_app_database_session)],
         authorization: Annotated[str | None, Header()] = None,
     ) -> AuthenticatedPortalSession:
+        if not (authorization or "").strip():
+            note_request_without_authorization(request)
+            raise FhirApiError(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                code="login",
+                diagnostics=AUTHENTICATION_REQUIRED_DETAIL,
+            )
         scheme, _, supplied_token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not supplied_token.strip():
-            record_audit_event(
-                session,
-                event_type=AUDIT_EVENT_FHIR_SEARCH,
-                outcome=AUDIT_OUTCOME_FAILURE,
-                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
-                client_reference_hash=hash_sensitive_reference(
-                    runtime.audit_hash_secret,
-                    "fhir_client",
-                    get_request_client_reference(request, settings),
-                ),
-                resource_type=_request_application_path(request).split("/")[2][:64],
-                reason="authentication_failed",
-            )
-            session.commit()
+            record_refused_fhir_bearer(request, session)
             raise FhirApiError(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 code="login",
@@ -932,20 +1089,7 @@ def build_route_dependencies(runtime: PortalRuntime) -> RouteDependencies:
                 idle_timeout=runtime.auth_policy.session_idle_timeout,
             )
         except (PortalSessionInvalidError, ValueError) as exc:
-            record_audit_event(
-                session,
-                event_type=AUDIT_EVENT_FHIR_SEARCH,
-                outcome=AUDIT_OUTCOME_FAILURE,
-                actor_type=AUDIT_ACTOR_TYPE_PATIENT,
-                client_reference_hash=hash_sensitive_reference(
-                    runtime.audit_hash_secret,
-                    "fhir_client",
-                    get_request_client_reference(request, settings),
-                ),
-                resource_type=_request_application_path(request).split("/")[2][:64],
-                reason="authentication_failed",
-            )
-            session.commit()
+            record_refused_fhir_bearer(request, session)
             raise FhirApiError(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 code="login",
@@ -1254,6 +1398,14 @@ def create_app(
         name="static",
     )
     register_exception_handlers(app, runtime)
+    # Registered BEFORE the security middleware: Starlette makes the last-registered middleware
+    # outermost, so this one must be innermost. Outside it, a 429 from the rate limiter, a
+    # maintenance 503 or a 413 from the body limit, all answered without reaching the route,
+    # would each write a permanent row to the 25-year audit table (#192). (A body over the limit
+    # whose length is not declared up front still reaches the route as a disconnect, and the audit
+    # records that route's own status before the body limit replaces it with a 413.)
+    if settings.is_internal_api_enabled:
+        register_internal_failure_audit(app, runtime)
     register_security_middleware(app, runtime)
     register_app_routes(app, runtime)
     # After the last route is registered, so every module route in app.router.routes is the one
@@ -1294,6 +1446,13 @@ def register_app_routes(app: FastAPI, runtime: PortalRuntime) -> None:
                 )
 
                 register_device_approval_routes(app, runtime)
+        if runtime.settings.mycarlos_send_enabled:
+            # Sending to the clinic (mycarlos-send/1), behind the deployment's ceiling.
+            from carlos_patient_portal.routes.mycarlos_send import (
+                register_mycarlos_send_device_routes,
+            )
+
+            register_mycarlos_send_device_routes(app, runtime)
         if runtime.settings.mycarlos_availability_enabled:
             # Enrollment, and queueing on each new mailbox copy. Sending needs the dispatch
             # worker, which starts only when the runtime also carries credentials.

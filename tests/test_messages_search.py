@@ -168,6 +168,14 @@ def test_a_search_lists_the_messages_whose_own_words_say_it_and_no_others() -> N
     assert found(patient, "annual exams") == []
 
 
+def test_a_search_for_the_words_of_an_open_request_lists_only_the_unpaid() -> None:
+    _, patient, rows = mixed_patient()
+
+    # "Payment requested" is what an unpaid request says of itself; the paid one says "received".
+    assert found(patient, "payment requested") == [rows["y0"], rows["y1"]]
+    assert found(patient, "payment received") == [rows["y2"]]
+
+
 def test_a_search_lists_both_kinds_newest_first_and_a_phrase_every_prompt_says_lists_each() -> None:
     _, patient, rows = mixed_patient()
     everything = hrefs(patient.get("/portal/messages").text)

@@ -11,7 +11,8 @@ const source = fs.readFileSync(
   'utf8',
 );
 
-function revealPage() {
+// `channels`: an array that collects the BroadcastChannels the page opens (none exists without it).
+function revealPage({ channels = null } = {}) {
   class Element {
     constructor(selector) {
       this.selector = selector;
@@ -74,8 +75,11 @@ function revealPage() {
     getElementById: (id) => elements[id] ?? null,
     querySelector: (selector) =>
       selector === '[data-reveal-password]' ? password : null,
-    querySelectorAll: (selector) =>
-      selector === '[data-password-toggle]' ? [toggle] : [],
+    querySelectorAll: (selector) => {
+      if (selector === '[data-password-toggle]') return [toggle];
+      if (selector === '[data-reveal-target]') return [reveal];
+      return [];
+    },
   };
   const window = {
     addEventListener: () => {},
@@ -83,12 +87,20 @@ function revealPage() {
       timers.push({ callback, milliseconds });
     },
   };
+  class FakeBroadcastChannel {
+    constructor(name) {
+      this.name = name;
+      channels.push(this);
+    }
+    postMessage() {}
+  }
   vm.runInNewContext(
     source,
     {
       document,
       window,
       navigator: {},
+      ...(channels ? { BroadcastChannel: FakeBroadcastChannel } : {}),
       URLSearchParams,
       Element,
       HTMLElement,
@@ -191,6 +203,62 @@ for (const succeeds of [true, false]) {
     }
   });
 }
+
+// What the session channel says ends the session: the string a sign-out posts, and the object the
+// idle sign-out posts (#277). A Reveal answer still on its way is then dropped, and the box is empty.
+for (const [label, message] of [
+  ['the string a sign-out posts', 'ended'],
+  ['the object the idle sign-out posts', { type: 'ended', reason: 'idle' }],
+]) {
+  test(`${label} conceals the page and drops a Reveal answer that arrives later`, async () => {
+    const channels = [];
+    const page = revealPage({ channels });
+    try {
+      assert.equal(channels.length, 1);
+      assert.equal(channels[0].name, 'carlos-portal-session');
+      page.password.value = 'FAKE current password';
+      page.click(page.reveal);
+      assert.equal(page.requests.length, 1);
+
+      channels[0].onmessage({ data: message });
+      page.finishFetch({
+        ok: true,
+        status: 200,
+        json: async () => ({ passphrase: 'FAKE revealed value' }),
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(page.secret.textContent, '');
+      assert.equal(page.copy.hidden, true);
+      assert.equal(page.reveal.hidden, false);
+      assert.equal(page.reveal.disabled, false);
+      assert.equal(page.reveal.textContent, 'FAKE reveal');
+    } finally {
+      page.finishFetch({ ok: false, status: 503 });
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  });
+}
+
+test('a message that is not an end of session leaves the page alone', async () => {
+  const channels = [];
+  const page = revealPage({ channels });
+  try {
+    page.password.value = 'FAKE current password';
+    page.click(page.reveal);
+    channels[0].onmessage({ data: { type: 'extended', remainingSeconds: 300 } });
+    channels[0].onmessage({ data: null });
+    page.finishFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({ passphrase: 'FAKE revealed value' }),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(page.secret.textContent, 'FAKE revealed value');
+  } finally {
+    page.finishFetch({ ok: false, status: 503 });
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+});
 
 // Relative times on the linked-device cards: whole units rounded down, and "now" for the future or under
 // a minute ago (a device clock ahead of the portal's must never read "in 3 minutes").

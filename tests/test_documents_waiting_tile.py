@@ -42,7 +42,6 @@ from carlos_patient_portal.mycarlos_waiting import (
 )
 from tests.support import browser_sign_in_seeded_patient, migrated_development_app
 
-NOW = datetime.now(UTC)
 SEQUENCES = count(1)
 KEY_NUMBERS = count(1)
 TILE_TEXT = re.compile(r'<p id="tile-documents-description">([^<]*)</p>')
@@ -77,6 +76,7 @@ def add_account(app, number: int) -> int:
 
 
 def add_device(app, account_id: int, *, removed: bool = False) -> int:
+    linked = datetime.now(UTC)
     number = next(KEY_NUMBERS)
     with app.state.session_factory() as session, session.begin():
         device = PatientPortalMyCarlosDevice(
@@ -86,8 +86,8 @@ def add_device(app, account_id: int, *, removed: bool = False) -> int:
             ed25519_public_key=bytes([(number + 1) % 251]) * 32,
             device_name="myCarlos on Linux",
             status="removed" if removed else "active",
-            linked_at=NOW - timedelta(days=3),
-            removed_at=NOW - timedelta(days=1) if removed else None,
+            linked_at=linked - timedelta(days=3),
+            removed_at=linked - timedelta(days=1) if removed else None,
             removed_by="patient" if removed else None,
         )
         session.add(device)
@@ -103,7 +103,12 @@ def add_copy(
     expires_in: int = 3600,
     status: str = "waiting",
     clinic_id: str = "clinic-a",
+    now: datetime | None = None,
 ) -> None:
+    # The times are worked out when the copy is added, never when this file is imported: a slow run
+    # would otherwise find "expires in an hour" already past. `now` fixes the moment for a test
+    # that compares against it.
+    moment = int((now or datetime.now(UTC)).timestamp())
     sequence = next(SEQUENCES)
     with app.state.session_factory() as session, session.begin():
         device = session.get(PatientPortalMyCarlosDevice, device_id)
@@ -120,10 +125,10 @@ def add_copy(
                 size=49,
                 ciphertext_sha256="c" * 64,
                 body_sha256="b" * 64,
-                created_at=int(NOW.timestamp()) - 60,
-                expires_at=int(NOW.timestamp()) + expires_in,
+                created_at=moment - 60,
+                expires_at=moment + expires_in,
                 status=status,
-                terminal_at=int(NOW.timestamp()) - 30 if terminal else None,
+                terminal_at=moment - 30 if terminal else None,
                 receipt_sha256="d" * 64 if status == "picked_up" else None,
             )
         )
@@ -366,8 +371,8 @@ def test_the_waiting_definition_is_shared_and_expiry_is_exclusive() -> None:
     app = tile_app()
     _, account_id = signed_in(app)
     device = add_device(app, account_id)
-    add_copy(app, device, expires_in=0)
-    expiry = datetime.fromtimestamp(int(NOW.timestamp()), tz=UTC)
+    expiry = datetime.fromtimestamp(int(datetime.now(UTC).timestamp()), tz=UTC)
+    add_copy(app, device, expires_in=0, now=expiry)
     with app.state.session_factory() as session:
         # A copy expiring this very second is no longer waiting, as in the waiting answer.
         assert count_waiting_for_account(session, account_id, now=expiry) == 0

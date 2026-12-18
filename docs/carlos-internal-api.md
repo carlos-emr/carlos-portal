@@ -60,6 +60,18 @@ Permissions are deliberately narrow:
   invoice can then be requested again. **Deploy the portal first:** an older portal refuses the
   `confirm_required` field (422 on every create), so upgrade the portal before a CARLOS that sends
   it.
+- `portal.upload_request.manage`: create (idempotently, by `request_ref`) and list a patient's
+  upload requests for sending to the clinic (only while `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED` is
+  on; see [the send contract](architecture/mycarlos-send.md#upload-requests-the-clinic-asks-first)). The portal stores
+  only the opaque fields and one sealed copy per accepted device: never who asks, what is needed or
+  why. 201 new, 200 the same create again, 409 `request_conflict` (the reference with other values)
+  or `module_disabled` (the clinic's `patient_send_requested` switch is off), 404 no active
+  account, 422 with the reason (`recipient_mismatch`, `device_not_accepted`, `expired`,
+  `bad_window`, ...). `POST /internal/carlos/upload-requests/{request_ref}/withdraw` takes a
+  request back, whatever the switch says: 200 with its state (`withdrawn`, now or before; or
+  `declined` or `expired` when there was nothing left to withdraw), 409 `already_submitted` (a
+  send used the window and goes on to the clinic), 404 for an unknown reference. A send still
+  uploading against a withdrawn request is cancelled at its next part or at `complete`.
 - `portal.booking_prompt.sync`: list patients' pending picks of offered times and report whether
   CARLOS booked them. Only the `booking-sync` CARLOS job holds it (see [CARLOS jobs](#carlos-jobs)), and
   the two sync endpoints take that job and nobody else. The job is refused by every other internal
@@ -70,6 +82,31 @@ Permissions are deliberately narrow:
 - `portal.mycarlos.clinic_keys.publish`: publish the clinic's signing public keys for Send to
   myCarlos. Only the `key-publish` CARLOS job holds it; a staff assertion carrying it is refused
   (`403`) on every route.
+- `portal.mycarlos.send.inbox_key.publish`: publish the clinic's signed inbox key statement, which
+  the portal relays to devices in the send capabilities. Only the `key-publish` CARLOS job holds
+  it; a staff assertion carrying it is refused (`403`) on every route. The portal keeps the latest
+  statement and refuses one whose serial is lower (409 `serial_rollback`) or equal but naming
+  another key (409 `serial_reused`); it does not check the signature, which the app does.
+- `portal.upload_request.collect`: collect what patients sent the clinic (only while
+  `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED` is on; see [the send contract](architecture/mycarlos-send.md#routes)).
+  Only the `upload-sync` CARLOS job holds it; a staff assertion carrying it is refused (`403`) on
+  every route. `POST /internal/carlos/mycarlos/sends/claim` `{"limit": 1..20, "lease_seconds":
+  30..3600}` leases completed sends (default 300 s), each with its outer record and a lease token
+  the portal returns once and keeps only as its SHA-256; the sealed envelope and chunks are read
+  under the lease (`X-MyCarlos-Lease-Token`) as `application/octet-stream`; and `POST
+  /internal/carlos/mycarlos/sends/{send_id}/result` `{lease_token, outcome, ack}` stores the
+  clinic's signed acknowledgement (`collected`, `filed` or `refused`), which the portal relays to
+  the device byte for byte and does not verify. An unknown send, a wrong token and a lapsed lease
+  on a read are the same 404; a result after the lease ran out is 409 `lease_expired` and the send
+  is claimable again; a different outcome for a finished send is 409 `conflict`; an
+  acknowledgement naming another message, chain head or outcome is 422 `bad_ack`. Parts are
+  deleted once the send is filed or refused. `POST /internal/carlos/mycarlos/upload-requests/closed`
+  `{"after": 0.., "limit": 1..100}` (default 50) answers the requests that closed without a send,
+  each with `request_ref`, `state` (`declined` or `expired`), `closed_at` and `seq`, in `seq` order
+  after `after`, and `after` for the next call. The same call is the expiry sweep: it marks the
+  requests whose time ran out `expired` and numbers them with the newly declined, one call at a
+  time, so a cursor never skips a request that closed late. Withdrawals are not listed: CARLOS
+  made them.
 
 ### CARLOS jobs
 
@@ -82,8 +119,9 @@ one another permission, is a reviewed code change:
 | `payment-settlement` | Clinic payment settlement | `portal.payment.report_paid`, `portal.payment.confirm` | reports a previously recorded payment for an existing request; `POST /internal/carlos/patients/{demographic_no}/payment-confirmations` (CARLOS has saved its own record) |
 | `booking-sync` | Clinic booking | `portal.booking_prompt.sync` | the two booking sync endpoints |
 | `signup-poll` | Patient self sign-up | `portal.signup.manage`, `portal.invite.manage` | the six sign-up request endpoints under `/internal/carlos/signup-requests/`: `claim`, `{id}/result`, and the request's own invite: `invite/prepare`, `invite/commit-delivery`, `invite/resend` and `invite/resend/commit-delivery`; the staff invite routes still take staff only |
-| `key-publish` | Clinic signing keys | `portal.mycarlos.clinic_keys.publish` | `PUT /internal/carlos/mycarlos/clinic-keys`, only while Send to myCarlos is on |
+| `key-publish` | Clinic signing keys | `portal.mycarlos.clinic_keys.publish`, `portal.mycarlos.send.inbox_key.publish` | `PUT /internal/carlos/mycarlos/clinic-keys`, only while Send to myCarlos is on; `PUT /internal/carlos/mycarlos/send/inbox-key-statement`, only while sending to the clinic is also on |
 | `delivery-sync` | Clinic document delivery | `portal.mycarlos.delivery.upload`, `portal.mycarlos.delivery.events.read`, `portal.mycarlos.delivery.events.ack`, `portal.mycarlos.delivery.holds.read` | `POST /internal/carlos/patients/{demographic_no}/mycarlos/deliveries`, `GET /internal/carlos/mycarlos/delivery-events`, `POST /internal/carlos/mycarlos/delivery-events/ack`, `GET /internal/carlos/patients/{demographic_no}/mycarlos/device-holds` (how long CARLOS may seal a copy for each device) |
+| `upload-sync` | Patient uploads | `portal.upload_request.collect` | `POST /internal/carlos/mycarlos/sends/claim`, `GET /internal/carlos/mycarlos/sends/{send_id}/envelope` and `.../attachments/{attachment}/chunks/{chunk}`, `POST /internal/carlos/mycarlos/sends/{send_id}/result`, `POST /internal/carlos/mycarlos/upload-requests/closed`, only while sending to the clinic is on |
 | `device-approval-sync` | Clinic device approval | the seven `portal.mycarlos.device_approval.*` permissions | `GET /internal/carlos/mycarlos/device-approval-requests`, `device-approvals` and `device-approval-codes`; `PUT .../device-approval-requests/{request_id}/challenge`, `.../decision` and `.../codes/{attempt}/consumed` |
 
 A job call carries the same Bearer service token and, instead of the staff header, an

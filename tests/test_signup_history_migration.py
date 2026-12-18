@@ -196,7 +196,9 @@ def _seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mai
             {"login"}
             | ({"signup.request"} if signup and signup_audit else set())
             | ({"job.auth_refused"} if job else set())
-            | (MYCARLOS if link else set())
+            # Only the myCarlos events the seeded revision knows: later ones (such as sending to
+            # the clinic's) its event type check refuses.
+            | (MYCARLOS & audit_event_types(sa.inspect(connection)) if link else set())
         )
         for kind in sorted(kinds):
             values = dict(

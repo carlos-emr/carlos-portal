@@ -378,12 +378,26 @@ Pilot hardening defaults:
   `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_MAX_REQUESTS`,
   `PATIENT_PORTAL_AUTH_RATE_LIMIT_WINDOW_SECONDS`, and
   `PATIENT_PORTAL_AUTH_RATE_LIMIT_MAX_REQUESTS`. The bucket cache is bounded by
-  `PATIENT_PORTAL_RATE_LIMIT_MAX_BUCKETS`. Keep shared edge/load-balancer throttles in front of
+  `PATIENT_PORTAL_RATE_LIMIT_MAX_BUCKETS`. An IPv6 client is also counted against its whole network
+  (`PATIENT_PORTAL_CLIENT_IPV6_PREFIX`, a /64 by default) at 5 times these budgets, so choosing a
+  new address inside a /64 does not restart the count, while devices sharing a /64 on one Wi-Fi
+  still have room. Keep shared edge/load-balancer throttles in front of
   every production deployment because worker-local counters are not distributed. The packaged
   [`deploy/nginx.conf`](../carlos_patient_portal/deploy/nginx.conf) provides route-specific limits,
   PHI-safe access logging, and CARLOS-header isolation. Tune it from a representative host run of
   `carlos-patient-portal-maintenance benchmark-password-hashing`; do not copy example rates into
   production without validating worker count, CPU, and memory limits.
+- Refused bearer tokens on `/auth/session`, `/api/patient/` and `/fhir/` are audited within a
+  per-client budget (an IPv6 client is one client per `PATIENT_PORTAL_CLIENT_IPV6_PREFIX` network,
+  so its addresses share it; the IPv4-compatible `::a.b.c.d` and NAT64 `64:ff9b::/96` forms would
+  pool many IPv4 hosts, which matters only if a proxy forwards them), because every audit row is
+  kept for the retention period below: the first 5
+  refusals of a client in each 5-minute window are written as usual, and the rest are folded into
+  one `authentication_failed_suppressed` row per client per window whose `resource_id` is
+  `suppressed=<count>`, written by the next refusal the process handles. The budget is per process
+  and in memory. A request with no `Authorization` header at all writes no row; it is counted in
+  `/internal/metrics` (`authorization_header_missing`, `audit_failure_suppressed`) and logged once
+  per client per window. The packaged nginx configuration also throttles these three routes.
 - `PATIENT_PORTAL_MAINTENANCE_MODE=true` returns `503` and `Retry-After` on patient-facing routes
   while keeping `/health`, `/internal/health/db`, and `/internal/readiness` available. Tune the
   retry hint with `PATIENT_PORTAL_MAINTENANCE_RETRY_AFTER_SECONDS`.
@@ -634,6 +648,7 @@ feature or credential is absent until it is given.
 | `PATIENT_PORTAL_MYCARLOS_MAILBOX_HOLD_DAYS` | `int` | `30` | 7–90 | The clinic's hold: how long a sealed copy may wait for a device that says it takes that long. A device that says less, or nothing (7 days), is held to its own. The floor stays 7 days while CARLOS seals every copy for 7 days. |
 | `PATIENT_PORTAL_MYCARLOS_MAILBOX_ORDINARY_EVENT_BYTES` | `int` | `536870912` | 16384– | Mailbox limit on the bytes of ordinary feed events kept. |
 | `PATIENT_PORTAL_MYCARLOS_NOTICE_TOKEN_KEY` | `SecretStr \| None` | unset |  | The portal's own HMAC key for the opaque notice token a push carries (URL-safe base64 of at least 32 random bytes). Never leaves the portal. |
+| `PATIENT_PORTAL_MYCARLOS_SEND_ENABLED` | `bool` | `false` |  | Sending to the clinic from myCarlos (`mycarlos-send/1`, carlos-portal#282), the deployment's ceiling over the clinic's two send switches. Off by default; while off, no send route exists (404) and the app offers no Send. Needs PATIENT_PORTAL_MYCARLOS_DELIVERY_ENABLED. Slice 1b registers the upload requests, the send capabilities and the inbox key statement; nothing a patient sends is accepted yet. |
 
 ### Network, limits, maintenance and retention
 
@@ -641,10 +656,12 @@ feature or credential is absent until it is given.
 |---|---|---|---|---|
 | `PATIENT_PORTAL_ALLOW_SHORT_AUDIT_RETENTION` | `bool` | `false` |  | Opt-in needed to set the audit retention below its default (25 years); recorded when used. |
 | `PATIENT_PORTAL_AUDIT_RETENTION_DAYS` | `int` | `9150` | 30–36600 | Retention law cuts both ways: PHIPA/PIPEDA set a *minimum*, but privacy law and clinic policy can create deletion obligations the portal must not make unimplementable. The default is the safe one and shortening it requires an explicit, audited opt-in rather than direct SQL. |
+| `PATIENT_PORTAL_CLIENT_IPV6_PREFIX` | `int` | `64` | 48–128 | Prefix length of the IPv6 network that shares one coarser request bucket, at 5 times the per-address budget (both the general and the login/recovery/MFA limits). IPv4 clients and the per-address bucket are unchanged; `128` turns the network bucket off. |
 | `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_MAX_REQUESTS` | `int` | `300` | 1–10000 | Requests per client per window, all routes. |
 | `PATIENT_PORTAL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | `int` | `60` | 1–3600 | Window of the coarse per-client request limit. |
 | `PATIENT_PORTAL_MAINTENANCE_MODE` | `bool` | `false` |  | Answers every request with a 503 (a notice page in a browser, JSON for APIs, an OperationOutcome for FHIR), except health and readiness, the notice's static files and language selection. |
 | `PATIENT_PORTAL_MAINTENANCE_RETRY_AFTER_SECONDS` | `int` | `300` | 60–86400 | `Retry-After` sent in maintenance mode. |
+| `PATIENT_PORTAL_PAYMENT_REQUEST_RETENTION_YEARS` | `int` | `7` | 7–50 | Calendar years a paid, withdrawn or expired payment request is kept before `cleanup-transient-auth` deletes it. CRA requires business records for 6 years after the end of the tax year they relate to; 7 adds a year's margin and is also the floor. Open requests are never deleted. |
 | `PATIENT_PORTAL_RATE_LIMIT_MAX_BUCKETS` | `int` | `10000` | 100–1000000 | Most client buckets the in-memory limiter keeps. |
 | `PATIENT_PORTAL_TRUSTED_CLIENT_IP_HEADER` | `Optional[Literal['x-forwarded-for', 'x-real-ip']]` | unset |  | `x-forwarded-for` or `x-real-ip`: the header a trusted proxy sets with the client address. Set with the CIDRs, or neither. |
 | `PATIENT_PORTAL_TRUSTED_PROXY_CIDRS` | `str \| None` | unset |  | Comma-separated proxy networks whose client-IP header is believed. |

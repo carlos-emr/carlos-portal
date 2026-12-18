@@ -389,3 +389,66 @@ def test_an_update_notice_outcome_is_marked_as_one_and_does_not_move_notified_at
             .order_by(PatientPortalAuditEvent.id)
         ).all()
         assert reasons[-2:] == ["update_notice", "update_notice:x"]
+
+
+def deliver_update_notice(app, prompt_id: int, account_id: int):  # noqa: ANN001, ANN201
+    """Queues the update notice for a prompt and runs the outbox on it once: (sender, row)."""
+    with app.state.session_factory.begin() as session:
+        delivery = outbox._enqueue_booking_notice(
+            session,
+            kind=OUTBOX_KIND_BOOKING_PROMPT_UPDATE,
+            account_id=account_id,
+            booking_prompt_id=prompt_id,
+            sign_in_url="https://portal.example.test/x",
+            encryption_secret=OUTBOX_ENCRYPTION_SECRET,
+            encryption_key_id=outbox.OUTBOX_KEY_ID,
+        )
+        delivery_id = delivery.id
+    sender = RecordingPortalEmailSender()
+    result = outbox.process_one_delivery(
+        app.state.session_factory,
+        email_sender=sender,
+        encryption_secret=OUTBOX_ENCRYPTION_SECRET,
+        max_attempts=3,
+        lease_seconds=60,
+        delivery_id=delivery_id,
+    )
+    assert result is not None
+    with app.state.session_factory() as session:
+        row = session.get(PatientPortalOutboundDelivery, delivery_id)
+        session.expunge(row)
+    return sender, row
+
+
+def test_an_update_notice_goes_to_the_accounts_current_email_while_there_is_something_to_act_on(
+    prompt,  # noqa: ANN001
+) -> None:
+    app, prompt_id, account_id = prompt
+    change_account(app, account_id, email="changed.fake@example.test")
+    sender, row = deliver_update_notice(app, prompt_id, account_id)
+    assert [(each["type"], each["recipient"], each["sign_in_url"]) for each in sender.messages] == [
+        (
+            "booking_prompt_update_notice",
+            "changed.fake@example.test",
+            "https://portal.example.test/x",
+        )
+    ]
+    assert row.status == "delivered"
+    assert row.last_failure_code is None
+
+
+def test_an_update_notice_is_dropped_at_send_time_when_the_prompt_was_withdrawn_meanwhile(
+    prompt,  # noqa: ANN001
+) -> None:
+    app, prompt_id, account_id = prompt
+    change_prompt(
+        app,
+        prompt_id,
+        status=BOOKING_PROMPT_STATUS_WITHDRAWN,
+        withdrawn_at=utc_now(),
+        withdrawn_by="FAKE Staff",
+    )
+    sender, row = deliver_update_notice(app, prompt_id, account_id)
+    assert sender.messages == []
+    assert row.last_failure_code == outbox.OUTBOX_FAILURE_BOOKING_PROMPT_NOT_NEEDED
+    assert row.status != "delivered"

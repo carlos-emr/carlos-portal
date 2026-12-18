@@ -573,6 +573,25 @@ def test_an_unknown_or_other_clinic_request_is_a_404() -> None:
     assert stored_requests(app)[0].status == "sent"
 
 
+def test_marking_an_unknown_request_paid_is_a_404_and_leaves_the_real_one_alone() -> None:
+    # The same clinic, an id that is not a request: the route's own refusal, not the clinic check
+    # that the "elsewhere" case above stops at.
+    app = payment_app()
+    client = TestClient(app)
+    activate_seeded_patient_account(app, client)
+    request_id = client.post(PATH, headers=headers(), json=request_body()).json()["id"]
+
+    unknown = client.post(
+        f"/internal/carlos/payment-requests/{request_id + 1000}/paid", headers=headers()
+    )
+
+    assert unknown.status_code == 404
+    assert unknown.json() == {"detail": "payment request not found"}
+    kept = stored_requests(app)
+    assert [row.status for row in kept] == ["sent"]
+    assert kept[0].paid_at is None
+
+
 # --- what the patient sees ---------------------------------------------------------------------
 
 
@@ -916,8 +935,10 @@ def test_payment_requests_are_the_one_line_head_after_the_mfa_outcome() -> None:
     # Whichever of this and the sign-up invite pair (0029, 0030) merges second renumbers; this
     # pin makes that a visible test change rather than a silent second head. 0036 (spent invite
     # proofs) follows them, then 0031 (the confirm), 0037 (the mailbox hold length), 0032 (the
-    # sign-up card counter), 0033 (blanked audit card hashes), 0038 (the replacement link) and
-    # 0044 (the account's last language).
+    # sign-up card counter), 0033 (blanked audit card hashes), 0038 (the replacement link), 0040
+    # (myCarlos upload requests), 0041 (myCarlos sends), 0042 (requests closing without a send),
+    # 0043 (send budgets), then 0039 (the payment request purge audit event, which merged
+    # after them) and 0044 (the account's last language).
     assert head == "0044_account_last_locale"
     assert revision is not None
     assert revision.down_revision == "0027_mfa_resumed_outcome"

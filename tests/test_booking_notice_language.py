@@ -178,7 +178,7 @@ def test_0044_adds_the_column_empty_and_the_downgrade_drops_it(tmp_path) -> None
     }
     assert columns["last_locale"]["nullable"] is True
 
-    command.downgrade(config, "0038_payment_request_replaces")
+    command.downgrade(config, "0039_payment_request_purge_audit")
 
     engine.dispose()
     names = {column["name"] for column in sa.inspect(engine).get_columns("patient_portal_accounts")}

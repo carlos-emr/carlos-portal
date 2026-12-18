@@ -474,13 +474,20 @@ def revoke_account_sessions(
     *,
     reason: str,
     now: datetime,
+    except_session_id: int | None = None,
 ) -> None:
+    """Revoke the account's live sessions, all of them or all but `except_session_id`."""
     active_sessions = list(
         session.scalars(
             select(PatientPortalSession)
             .where(
                 PatientPortalSession.account_id == account_id,
                 PatientPortalSession.revoked_at.is_(None),
+                *(
+                    ()
+                    if except_session_id is None
+                    else (PatientPortalSession.id != except_session_id,)
+                ),
             )
             .with_for_update()
         )
@@ -574,18 +581,24 @@ def clear_expired_automation_lock(
     *,
     now: datetime,
 ) -> None:
-    """Release an expired automated lockout and reset the counters that produced it.
+    """Release an expired automated lockout and reset the password-failure count.
 
     force_password_reset is deliberately left set. The lockout was reached through failed attempts,
     so the account has been under guessing pressure and requiring a credential refresh on the next
     successful sign-in is the conservative read. That flow is recoverable in-band, unlike the lock
     itself, so it restores access without discarding the signal.
+
+    failed_mfa_count is deliberately kept (#206). It is the cumulative budget of wrong MFA codes,
+    which only a passed check, a password reset or change, or a staff unlock may restore. Clearing
+    it here let anyone holding the password spend all but one code, trip a password-failure
+    lockout on purpose, wait it out, and start the MFA budget again, for ever. An expired MFA
+    lockout loses nothing by keeping it: that lockout already requires a password reset, and the
+    reset clears the count.
     """
     account.locked_at = None
     account.locked_by = None
     account.locked_by_id = None
     account.failed_login_count = 0
-    account.failed_mfa_count = 0
     account.updated_at = now
     record_audit_event(
         session,

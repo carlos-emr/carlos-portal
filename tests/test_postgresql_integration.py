@@ -87,7 +87,11 @@ from carlos_patient_portal.models import (
     PatientPortalStaffAssertionUse,
     utc_now,
 )
-from carlos_patient_portal.preflight import query_runtime_role_policy
+from carlos_patient_portal.preflight import (
+    query_declared_database_roles,
+    query_runtime_database_allowlist,
+    query_runtime_role_policy,
+)
 from carlos_patient_portal.self_signup import (
     SelfSignupPolicy,
     SignupQueueFullError,
@@ -319,6 +323,35 @@ def clean_postgresql_database() -> None:
                 connection.execute(text(f"TRUNCATE TABLE {quoted_names} CASCADE"))
     finally:
         engine.dispose()
+
+
+def test_postgresql_database_preflight_catalog_queries_run_and_name_their_checks() -> None:
+    """The allowlist and declared-role preflight SQL runs on a real PostgreSQL catalog.
+
+    Their evaluators are unit-tested on made-up rows; nothing else sends their SQL to PostgreSQL,
+    so a catalog function or column that a PostgreSQL version does not have would only show on a
+    deployment. The connecting test account is not the runtime role, so what these report is not
+    asserted beyond what the roles named here cannot be: declared roles that do not exist.
+    """
+    assert POSTGRES_URL is not None
+    engine = create_portal_engine(POSTGRES_URL)
+    try:
+        with Session(engine) as session:
+            allowlist = query_runtime_database_allowlist(session)
+            declared = query_declared_database_roles(
+                session,
+                schema_owner_role="portal_test_no_such_owner",
+                maintenance_role="portal_test_no_such_maintenance",
+            )
+    finally:
+        engine.dispose()
+    assert allowlist.name == "runtime_database_allowlist"
+    assert isinstance(allowlist.passed, bool)
+    # Two declared roles are not there, so the roles cannot all be declared valid (the control:
+    # the query read the catalog and the evaluator saw a false value, not a missing one).
+    assert declared.name == "declared_database_roles"
+    assert not declared.passed
+    assert "declared_roles_valid" in declared.detail
 
 
 def test_postgresql_consumes_one_staff_assertion_once_across_workers() -> None:

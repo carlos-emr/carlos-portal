@@ -656,6 +656,7 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     clinic_id=settings.clinic_id,
                     batch_size=args.batch_size,
                     dry_run=args.dry_run,
+                    payment_request_retention_years=settings.payment_request_retention_years,
                 )
                 session.commit()
                 # A clinic can turn off pickup with sealed copies still under hold. The
@@ -690,6 +691,9 @@ def maintenance(argv: Sequence[str] | None = None) -> None:
                     f"signup_requests={cleanup_result.signup_requests} "
                     f"signup_card_attempts={cleanup_result.signup_card_attempts} "
                     f"invite_proofs={cleanup_result.invite_proofs} "
+                    f"payment_requests={cleanup_result.payment_requests} "
+                    f"mycarlos_sends_expired={cleanup_result.mycarlos_sends_expired} "
+                    f"mycarlos_sends_emptied={cleanup_result.mycarlos_sends_emptied} "
                     f"{mailbox_label}={mailbox_count} total={cleanup_result.total + mailbox_count}"
                 )
                 return

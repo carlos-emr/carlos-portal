@@ -77,6 +77,7 @@ from carlos_patient_portal.models import (
     EMAIL_CHANGE_STATUS_REVOKED,
     MFA_DELIVERY_METHOD_SMS,
     SESSION_REVOKED_REASON_CONTACT_CHANGE,
+    SESSION_REVOKED_REASON_MFA_CHANGE,
     SESSION_REVOKED_REASON_PASSWORD_CHANGE,
     PatientPortalAccount,
     PatientPortalContactReviewRequest,
@@ -642,7 +643,15 @@ def update_account_mfa_method(
     preferred_mfa_method: str,
     max_failed_password_attempts: int,
     allow_email_mfa: bool = True,
+    current_session_id: int | None = None,
 ) -> None:
+    """Change the account's MFA method after the current password is confirmed.
+
+    A change cancels the codes already sent by the old method and revokes the account's other
+    sessions (#191), as a password or contact change does: a session elsewhere was signed in
+    through the old factor. `current_session_id`, the session making the change, stays signed in;
+    its route clears the browser's proof of the old factor.
+    """
     normalized_method = normalize_mfa_delivery_method(preferred_mfa_method)
     account = lock_account_for_settings(session, account.id)
     verify_current_password(
@@ -681,6 +690,13 @@ def update_account_mfa_method(
     # authorizing sign-ins, so codes already delivered there are cancelled with the preference.
     if method_changed:
         cancel_pending_mfa_challenges(session, account.id, now=now)
+        revoke_account_sessions(
+            session,
+            account.id,
+            reason=SESSION_REVOKED_REASON_MFA_CHANGE,
+            now=now,
+            except_session_id=current_session_id,
+        )
     record_account_settings_audit_event(
         session,
         account,

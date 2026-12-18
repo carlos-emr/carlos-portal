@@ -2347,7 +2347,8 @@ def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> N
     """Register the CARLOS-facing internal API, one registrar per permission domain."""
     if not runtime.settings.is_internal_api_enabled:
         return
-    register_internal_failure_audit(app, runtime)
+    # The failure-audit middleware is registered by create_app, ahead of the security middleware,
+    # so that it is the innermost one (#192); do not register it again here.
     deps = build_internal_dependencies(runtime)
     register_internal_invite_routes(app, runtime, deps)
     register_internal_account_routes(app, deps)
@@ -2371,6 +2372,18 @@ def register_carlos_internal_routes(app: FastAPI, runtime: InternalRuntime) -> N
             deps,
             hold_days=runtime.settings.mycarlos_mailbox_hold_days,
         )
+        if runtime.settings.mycarlos_send_enabled:
+            from carlos_patient_portal.routes.mycarlos_send import (
+                register_internal_mycarlos_send_routes,
+            )
+
+            register_internal_mycarlos_send_routes(app, runtime, deps)
+
+            from carlos_patient_portal.routes.mycarlos_send_internal import (
+                register_internal_mycarlos_send_job_routes,
+            )
+
+            register_internal_mycarlos_send_job_routes(app, runtime, deps)
         if runtime.settings.mycarlos_mailbox_enabled:
             from carlos_patient_portal.routes.mycarlos_mailbox import (
                 register_internal_mailbox_routes,

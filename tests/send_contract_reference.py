@@ -147,6 +147,11 @@ REQUEST_PROVIDER = "Dr. FAKE Provider"
 REQUEST_NEED = "FAKE: a recent blood test result, as a PDF or a photo."
 REQUEST_WHY = "FAKE: so the doctor can review it before your next visit."
 
+# Used with `fullmatch`, never `match`: these patterns end in `$`, which also matches before a
+# trailing line feed, so `match` took "clinic-FAKE0001\n" as an id and a 22-character reference
+# plus a line feed as a request_ref, though the contract allows exactly the characters named
+# (found porting this reference to Rust, 15 Dec 2026). No case has a trailing line feed, so the
+# fixture's bytes are the same either way.
 UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 B64URL = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -267,7 +272,7 @@ def b64url_decode(text):
     last character are zero; otherwise two texts would carry the same bytes, and anything compared
     or hashed as text (a request_hash over a body, a stored acknowledgement re-issued byte for byte,
     a manifest copied unchanged) would have more than one form. Returns the bytes, or None."""
-    if not isinstance(text, str) or not B64URL.match(text) or len(text) % 4 == 1:
+    if not isinstance(text, str) or not B64URL.fullmatch(text) or len(text) % 4 == 1:
         return None
     try:
         raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
@@ -864,15 +869,15 @@ def version_ok(obj):
 
 
 def id_text(value):
-    return isinstance(value, str) and bool(ID_TEXT.match(value))
+    return isinstance(value, str) and bool(ID_TEXT.fullmatch(value))
 
 
 def uuid4(value):
-    return isinstance(value, str) and bool(UUID4.match(value))
+    return isinstance(value, str) and bool(UUID4.fullmatch(value))
 
 
 def hex64(value):
-    return isinstance(value, str) and bool(HEX64.match(value))
+    return isinstance(value, str) and bool(HEX64.fullmatch(value))
 
 
 def check_text(text, *, name=False):
@@ -926,7 +931,7 @@ def check_request_ref(value, anytime):
     off by default and off with no stored value)."""
     if value is None:
         return None if anytime else "request_required"
-    if not isinstance(value, str) or not OPAQUE_REF.match(value):
+    if not isinstance(value, str) or not OPAQUE_REF.fullmatch(value):
         return "bad_ref"
     return None
 
@@ -1056,7 +1061,9 @@ def check_envelope(obj, working=PHASES["phase1"], anytime=False):
     items = obj["attachments"]
     if not isinstance(items, list) or len(items) > LIMITS["attachments_max"]:
         return "too_many_attachments"
-    # Empty means only White_Space characters (Python's str.strip), in a body with no attachment.
+    # Empty means only White_Space characters, in a body with no attachment. Python's str.strip
+    # is not exactly Unicode White_Space: it also strips U+001C to U+001F. Those are controls,
+    # which check_text has already refused above, so no answer here depends on the difference.
     if not body.strip() and not items:
         return "empty_message"
     seen = set()
@@ -1111,7 +1118,7 @@ def check_envelope(obj, working=PHASES["phase1"], anytime=False):
             if (
                 not isinstance(manifest, str)
                 or len(manifest.encode()) > LIMITS["manifest_max_bytes"]
-                or not MANIFEST_RE.match(manifest)
+                or not MANIFEST_RE.fullmatch(manifest)
             ):
                 return "bad_manifest"
             if item["media_type"] != "application/pdf":
@@ -1177,7 +1184,7 @@ def check_ack(obj):
         if not id_text(obj[field]):
             return "bad_id"
     # The handle is the clinic's own and random: never derived from a chart or message id.
-    if not isinstance(obj["ref"], str) or not OPAQUE_REF.match(obj["ref"]):
+    if not isinstance(obj["ref"], str) or not OPAQUE_REF.fullmatch(obj["ref"]):
         return "bad_ref"
     if not hex64(obj["chain_head"]):
         return "bad_hash"
@@ -1294,7 +1301,7 @@ def check_request(
         return "object_too_large"
     if obj["typ"] != "mycarlos-send-request":
         return "bad_type"
-    if not isinstance(obj["request_ref"], str) or not OPAQUE_REF.match(obj["request_ref"]):
+    if not isinstance(obj["request_ref"], str) or not OPAQUE_REF.fullmatch(obj["request_ref"]):
         return "bad_ref"
     for field in ("clinic_id", "recipient_id", "kid"):
         if not id_text(obj[field]):
@@ -1314,6 +1321,10 @@ def check_request(
         return "provider_" + reason
     for field in ("need", "why"):
         words = obj[field]
+        # str.strip also strips U+001C to U+001F, which are not Unicode White_Space. So words of
+        # only those controls are `<field>_empty` here, where an implementation that follows the
+        # contract's White_Space says `<field>_forbidden_character`. Both refuse; the reason name
+        # differs, and no case in the fixture has such words.
         if not isinstance(words, str) or not words.strip():
             return field + "_empty"
         if len(words.encode("utf-8")) > LIMITS["request_words_max_bytes"]:
