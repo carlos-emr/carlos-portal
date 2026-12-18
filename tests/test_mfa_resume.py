@@ -451,9 +451,9 @@ def test_the_audit_outcome_resumed_has_its_own_migration_and_a_refusing_downgrad
     # length), then 0032 (the sign-up card counter), 0033 (blanked audit card hashes), 0038 (the
     # payment request replacement link), 0040 (myCarlos upload requests), 0041 (myCarlos sends),
     # 0042 (requests closing without a send), 0043 (send budgets) and 0039 (the payment request
-    # purge audit event, which merged after them and so follows 0043); this test is about 0027
-    # itself.
-    assert head == "0039_payment_request_purge_audit"
+    # purge audit event, which merged after them and so follows 0043), then 0044 (the account's last
+    # language); this test is about 0027 itself.
+    assert head == "0044_account_last_locale"
     revision = script.get_revision("0027_mfa_resumed_outcome")
     assert revision is not None
     assert revision.down_revision == "0026_mycarlos_push_handles"

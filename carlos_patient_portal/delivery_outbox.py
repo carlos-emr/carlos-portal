@@ -82,7 +82,11 @@ from carlos_patient_portal.models import (
     PatientPortalPasswordResetToken,
     utc_now,
 )
-from carlos_patient_portal.outbound_messages import sender_locale_kwargs, stored_outbound_locale
+from carlos_patient_portal.outbound_messages import (
+    DEFAULT_OUTBOUND_LOCALE,
+    sender_locale_kwargs,
+    stored_outbound_locale,
+)
 
 logger = logging.getLogger(__name__)
 # Both booking notices say only that something is waiting in the portal, and both name their prompt.
@@ -727,6 +731,26 @@ def _booking_prompt_update_recipient(
     return _deliverable_email(account)
 
 
+def _booking_notice_locale(session: Session, booking_prompt_id: int | None) -> str:
+    """The language a booking notice is written in: the one the patient last signed in with.
+
+    Read at send time, like the address, so a patient who signs in in another language before the
+    notice goes out gets it in that one. The default language when none is kept (no sign-in since
+    the language was first kept) or the kept one is no longer offered.
+    """
+    if booking_prompt_id is None:
+        return DEFAULT_OUTBOUND_LOCALE
+    kept = session.scalar(
+        select(PatientPortalAccount.last_locale)
+        .join(
+            PatientPortalBookingPrompt,
+            PatientPortalBookingPrompt.account_id == PatientPortalAccount.id,
+        )
+        .where(PatientPortalBookingPrompt.id == booking_prompt_id)
+    )
+    return stored_outbound_locale(kept)
+
+
 def _deliverable_email(account: PatientPortalAccount | None) -> str | None:
     if (
         account is None
@@ -1184,6 +1208,9 @@ def process_one_delivery(
                             validation_session,
                             booking_prompt_id,
                         )
+                        notice_locale = _booking_notice_locale(
+                            validation_session, booking_prompt_id
+                        )
                     if current_recipient is None:
                         raise _BookingPromptNoticeNotNeeded()
                     sign_in_url = payload.get("sign_in_url")
@@ -1193,12 +1220,16 @@ def process_one_delivery(
                         recipient=current_recipient,
                         sign_in_url=sign_in_url,
                         message_id=message_id,
+                        **sender_locale_kwargs(notice_locale),
                     )
                 elif kind == OUTBOX_KIND_BOOKING_PROMPT_UPDATE:
                     with session_factory() as validation_session:
                         current_recipient = _booking_prompt_update_recipient(
                             validation_session,
                             booking_prompt_id,
+                        )
+                        notice_locale = _booking_notice_locale(
+                            validation_session, booking_prompt_id
                         )
                     if current_recipient is None:
                         raise _BookingPromptNoticeNotNeeded()
@@ -1209,6 +1240,7 @@ def process_one_delivery(
                         recipient=current_recipient,
                         sign_in_url=sign_in_url,
                         message_id=message_id,
+                        **sender_locale_kwargs(notice_locale),
                     )
                 else:
                     raise OutboxPayloadError("delivery kind is invalid")

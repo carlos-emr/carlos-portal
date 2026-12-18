@@ -342,6 +342,7 @@ def register_login_routes(
                 clinic_id=deps.settings.clinic_id,
                 delivery_method=payload.mfa_delivery_method,
                 resume_challenge_token=pending_cookie,
+                locale=request_locale(request),
             )
         except InvalidCredentialsError:
             return auth_error_response(
@@ -638,6 +639,7 @@ def register_mfa_routes(
                 challenge_token_secret=runtime.token_keys.mfa,
                 session_token_secret=runtime.token_keys.session,
                 code_secret=runtime.token_keys.mfa,
+                locale=request_locale(request),
             )
         except InvalidMfaCodeError:
             if is_browser_form:

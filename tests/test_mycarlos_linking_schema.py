@@ -43,7 +43,7 @@ from carlos_patient_portal.models import (
     PatientPortalSession,
     utc_now,
 )
-from tests.support import alembic_config_for_tests
+from tests.support import alembic_config_for_tests, lent_last_locale
 
 MYCARLOS_TABLES = {
     "patient_portal_clinic_keys",
@@ -435,7 +435,8 @@ def test_the_downgrade_is_refused_while_mycarlos_rows_exist(migrated) -> None:
 
     with engine.begin() as connection:
         connection.execute(text("delete from patient_portal_audit_events"))
-    with Session(engine) as session:
+    # The account model is today's; this revision's table is lent its newest column for the seeding.
+    with lent_last_locale(engine), Session(engine) as session:
         session.add(device(add_account(session, 1701), "FAKE device kept"))
         session.commit()
     with pytest.raises(RuntimeError, match="myCarlos devices are linked"):

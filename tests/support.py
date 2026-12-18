@@ -8,6 +8,8 @@ flow, and records what the outbound senders were asked to deliver.
 import json
 import re
 from base64 import urlsafe_b64encode
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from urllib.parse import unquote
 from uuid import uuid4
@@ -18,7 +20,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from jinja2 import meta
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, inspect, select
 from sqlalchemy.orm import Session
 
 from carlos_patient_portal import main, web_support
@@ -408,6 +410,28 @@ def migrated_development_app(
     return app
 
 
+@contextmanager
+def lent_last_locale(engine: Engine) -> Iterator[None]:
+    """Lend an older revision the accounts' `last_locale` column while a test seeds accounts.
+
+    Today's account model writes the sign-in language (0044), so an insert through it fails on a
+    database migrated only to an earlier revision. The column is added for the seeding and dropped
+    again on the way out, so what is migrated afterwards is that revision's own schema. On a
+    database that already has the column nothing is changed.
+    """
+    table, column = "patient_portal_accounts", "last_locale"
+    if column in {existing["name"] for existing in inspect(engine).get_columns(table)}:
+        yield
+        return
+    with engine.begin() as connection:
+        connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} VARCHAR(16)")
+    try:
+        yield
+    finally:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {column}")
+
+
 def _sent_messages(sender: object) -> list[dict[str, object]]:
     messages = getattr(sender, "messages", None)
     assert messages is not None, "this test's email sender does not record what it sends"
@@ -561,7 +585,12 @@ class RecordingPortalEmailSender:
             raise PortalEmailDeliveryError("simulated delivery failure")
 
     def send_booking_prompt_notice(
-        self, *, recipient: str, sign_in_url: str, message_id: str | None = None
+        self,
+        *,
+        recipient: str,
+        sign_in_url: str,
+        message_id: str | None = None,
+        locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
         message: dict[str, object] = {
             "recipient": recipient,
@@ -570,12 +599,19 @@ class RecordingPortalEmailSender:
         }
         if message_id is not None:
             message["message_id"] = message_id
+        if locale != DEFAULT_OUTBOUND_LOCALE:
+            message["locale"] = locale
         self.messages.append(message)
         if self.fail:
             raise PortalEmailDeliveryError("simulated delivery failure")
 
     def send_booking_prompt_update_notice(
-        self, *, recipient: str, sign_in_url: str, message_id: str | None = None
+        self,
+        *,
+        recipient: str,
+        sign_in_url: str,
+        message_id: str | None = None,
+        locale: str = DEFAULT_OUTBOUND_LOCALE,
     ) -> None:
         message: dict[str, object] = {
             "recipient": recipient,
@@ -584,6 +620,8 @@ class RecordingPortalEmailSender:
         }
         if message_id is not None:
             message["message_id"] = message_id
+        if locale != DEFAULT_OUTBOUND_LOCALE:
+            message["locale"] = locale
         self.messages.append(message)
         if self.fail:
             raise PortalEmailDeliveryError("simulated delivery failure")

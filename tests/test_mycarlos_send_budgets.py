@@ -33,7 +33,6 @@ from sqlalchemy.orm import Session
 from carlos_patient_portal import mycarlos_sends
 from carlos_patient_portal.maintenance import cleanup_transient_auth_rows
 from carlos_patient_portal.models import (
-    PatientPortalAccount,
     PatientPortalMyCarlosDevice,
     PatientPortalMyCarlosSend,
     PatientPortalMyCarlosSendRate,
@@ -376,20 +375,29 @@ def test_migration_0043_fills_the_sealed_size_adds_the_checks_and_downgrades(tmp
     command.upgrade(config, "0042_mycarlos_request_close")
     engine = sa.create_engine(database_url)
     outer = Message(A).outer
-    # The send's account and device, through the models: neither table changes in 0043.
-    with Session(engine) as session, session.begin():
-        account = PatientPortalAccount(
-            clinic_id=CLINIC,
-            demographic_no=7001,
-            username=A.username,
-            email=f"{A.username}@example.test",
-            password_hash="FAKE-unused",
-            status="active",
+    # The send's account in plain SQL: a later revision (0044, the account's last language) adds an
+    # account column this database does not have yet, so the account model cannot write it here.
+    created = datetime.now(UTC)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "insert into patient_portal_accounts (id, clinic_id, demographic_no, username, "
+                "email, preferred_mfa_method, password_hash, status, failed_login_count, "
+                "force_password_reset, created_at, updated_at, password_updated_at) values "
+                "(1, :clinic, 7001, :username, :email, 'email', 'FAKE-unused', 'active', 0, "
+                "false, :created, :created, :created)"
+            ),
+            {
+                "clinic": CLINIC,
+                "username": A.username,
+                "email": f"{A.username}@example.test",
+                "created": created,
+            },
         )
-        session.add(account)
-        session.flush()
+    # The send's device, through the model: its table does not change in 0043 or later.
+    with Session(engine) as session, session.begin():
         device = PatientPortalMyCarlosDevice(
-            account_id=account.id,
+            account_id=1,
             device_key_id=A.keys.device_key_id,
             ed25519_public_key=A.keys.ed25519_public,
             x25519_public_key=A.keys.x25519_public,
@@ -399,7 +407,7 @@ def test_migration_0043_fills_the_sealed_size_adds_the_checks_and_downgrades(tmp
         )
         session.add(device)
         session.flush()
-        owner = (account.id, device.id)
+        owner = (1, device.id)
     with engine.begin() as connection:
         connection.execute(
             sa.text(

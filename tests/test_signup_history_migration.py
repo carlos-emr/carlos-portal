@@ -39,7 +39,7 @@ from carlos_patient_portal.self_signup import (
     encrypt_signup_details,
 )
 from tests import delivery_contract_reference as ref
-from tests.support import alembic_config_for_tests
+from tests.support import alembic_config_for_tests, lent_last_locale
 from tests.test_device_identity import STATE
 from tests.test_mycarlos_mailbox import ASSERTION, LIMITS, NOW, RECEIPT, VALUE, target
 
@@ -119,7 +119,14 @@ def lend_hold_length(engine):
     return True
 
 
-def seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mailbox=False):
+def seed(engine, **choices):
+    # Today's account model writes the sign-in language (0044). On an older revision the column is
+    # lent for the seeding only, as the hold length is above, so the history stays that revision's.
+    with lent_last_locale(engine):
+        _seed(engine, **choices)
+
+
+def _seed(engine, *, signup=False, signup_audit=True, job=False, link=False, mailbox=False):
     with Session(engine) as session, session.begin():
         account = PatientPortalAccount(
             clinic_id="clinic-a",
